@@ -105,6 +105,11 @@ class Financials:
         if period=='ytd':
             return self.get(metric,year,quarter,'ytd')
         if period=='ttm':
+            # At fiscal year end the reported annual YTD is exactly the trailing
+            # twelve months. Annual-only collections must remain usable for EWS.
+            if quarter==4:
+                annual=self.get(metric,year,4,'ytd')
+                if annual is not None:return annual
             return plus(*(self.value(metric,*shift(year,quarter,-i),'quarter') for i in range(4)))
         direct = self.get(metric,year,quarter,'quarter')
         if direct is not None:

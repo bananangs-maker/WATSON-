@@ -56,3 +56,10 @@ class AnalysisAPI(unittest.TestCase):
   out=self.client.get('/api/filing-analysis/jaewon?year=2025&as_of=2026-12-15').json()
   self.assertEqual(out['note_tables'][0]['periods'],[2024,2025]);self.assertEqual(out['statements'][0]['account_nm'],'자산총계')
   self.assertEqual(self.client.get('/api/filing-analysis/jaewon?year=2026&as_of=2026-12-15').json()['coverage']['notes'],0)
+
+class AnnualRiskCoverage(unittest.TestCase):
+ def test_annual_ytd_equals_year_end_ttm_but_not_interim_ttm(self):
+  from ci_studio.finance import Financials
+  f=Financials([{'id':1,'metric':'cfo','fiscal_year':2025,'quarter':4,'basis':'ytd','value':-200,'document_id':1,'published_at':'2026-03-19'}])
+  self.assertEqual(f.value('cfo',2025,4,'ttm'),-200)
+  self.assertIsNone(f.value('cfo',2025,3,'ttm'))
