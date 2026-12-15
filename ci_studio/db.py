@@ -117,6 +117,7 @@ def init():
                 ALTER TABLE companies_new RENAME TO companies;
                 COMMIT;''')
             db.execute('PRAGMA foreign_keys=ON')
+        db.execute('CREATE INDEX IF NOT EXISTS companies_name_lookup ON companies(name)')
 
 
 def rows(db, sql, args=()):

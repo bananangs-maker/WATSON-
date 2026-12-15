@@ -129,10 +129,17 @@ def add_company(payload:CompanyIn):
 
 
 @app.get('/api/companies/search')
-async def search_companies(q:str=Query(min_length=1,max_length=100)):
+async def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_length=100)):
     term=q.strip()
     if not term:raise ValueError('기업명 또는 종목코드를 입력하십시오.')
-    await DartClient().ensure_catalog()
+    if not db.setting('dart_catalog_synced_at'):
+        if not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):raise DartError('실행 서버에 DART_API_KEY가 없습니다. Render에서 저장 후 재배포하십시오.')
+        with db.connection() as conn:
+            old=conn.execute("SELECT id FROM jobs WHERE operation='OpenDART 기업 목록' AND status='running'").fetchone()
+            job_id=old['id'] if old else conn.execute('INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)',
+                (db.now(),'OpenDART 기업 목록','running',json.dumps({'phase':'공식 기업 목록 다운로드 중','results':[]}))).lastrowid
+        if not old:tasks.add_task(catalog_job,job_id)
+        return {'status':'indexing','job_id':job_id,'results':[],'source':'OpenDART 공식 기업 고유번호 목록'}
     escaped=term.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
     with db.connection() as conn:
         found=db.rows(conn,"""SELECT * FROM companies WHERE demo=0 AND corp_code IS NOT NULL
@@ -141,6 +148,14 @@ async def search_companies(q:str=Query(min_length=1,max_length=100)):
             CASE WHEN stock_code<>'' THEN 0 ELSE 1 END,name LIMIT 50""",
             ('%'+escaped+'%',term,term,term,term,escaped+'%'))
     return {'results':found,'catalog_synced_at':db.setting('dart_catalog_synced_at'),'source':'OpenDART 공식 기업 고유번호 목록'}
+
+
+async def catalog_job(job_id):
+    try:
+        result=await DartClient().companies();status='completed'
+    except Exception as e:
+        result={'reason':str(e) if isinstance(e,(DartError,ValueError)) else '기업 목록 처리 오류. 다시 시도하십시오.'};status='failed'
+    with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',(status,db.now(),json.dumps(result,ensure_ascii=False),job_id))
 
 
 @app.get('/api/data-status')

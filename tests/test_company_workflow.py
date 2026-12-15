@@ -22,6 +22,7 @@ class CompanyWorkflowTests(unittest.TestCase):
     def test_first_search_loads_catalog_and_stock_code_search_is_not_fixed_list(self):
         async def populate():self.catalog();return {'count':3}
         with patch.object(DartClient,'companies',side_effect=populate) as sync:
+            first=self.client.get('/api/companies/search',params={'q':'검색검증'}).json();self.assertEqual(first['status'],'indexing')
             result=self.client.get('/api/companies/search',params={'q':'검색검증'}).json()
             self.assertEqual([x['id'] for x in result['results']],['lookup-a','lookup-b'])
             second=self.client.get('/api/companies/search',params={'q':'123456'}).json()
@@ -42,6 +43,11 @@ class CompanyWorkflowTests(unittest.TestCase):
         with connection() as conn:conn.execute("INSERT INTO companies(id,name,corp_code,stock_code,watched) VALUES('lookup-d','검색검증기업','98765434','654321',0)")
         rows=self.client.get('/api/companies/search',params={'q':'검색검증기업'}).json()['results']
         self.assertEqual({r['corp_code'] for r in rows if r['name']=='검색검증기업'},{'98765431','98765434'})
+    def test_catalog_name_matching_has_an_index_for_full_official_directory(self):
+        with connection() as conn:
+            plan=conn.execute("EXPLAIN QUERY PLAN SELECT id FROM companies WHERE corp_code=? OR (name=? AND demo=0 AND corp_code IS NULL)",('98765431','검색검증기업')).fetchall()
+            self.assertTrue(any('USING INDEX' in row['detail'] for row in plan))
+            self.assertFalse(any('SCAN companies' in row['detail'] for row in plan))
     def test_legacy_name_constraint_migration_preserves_company_and_relations(self):
         self.catalog()
         with connection() as conn:conn.execute('CREATE UNIQUE INDEX legacy_company_name ON companies(name)')

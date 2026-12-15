@@ -47,14 +47,15 @@ class DartClient:
             owns=client is None
             if owns: client=httpx.AsyncClient(timeout=30,follow_redirects=False)
             try:
-                for attempt in range(3):
+                attempts=1 if binary else 3
+                for attempt in range(attempts):
                     with connection() as db:
                         count=db.execute('SELECT calls FROM usage WHERE day=?',(today,)).fetchone()[0]
                         if count>=int(os.getenv('DART_DAILY_LIMIT','500')): raise DartError('앱 일일 호출 상한 도달')
                         db.execute('UPDATE usage SET calls=calls+1 WHERE day=?',(today,))
                     try:
-                        r=await client.get('https://opendart.fss.or.kr/api/'+endpoint,params={**params,'crtfc_key':key})
-                        if r.status_code>=500 and attempt<2:
+                        r=await asyncio.wait_for(client.get('https://opendart.fss.or.kr/api/'+endpoint,params={**params,'crtfc_key':key}),timeout=60 if binary else 35)
+                        if r.status_code>=500 and attempt<attempts-1:
                             await asyncio.sleep(.5*(2**attempt)); continue
                         if r.status_code!=200: raise DartError(f'OpenDART HTTP 오류({r.status_code})')
                         if len(r.content)>30_000_000: raise DartError('응답 크기 한도 초과')
@@ -78,8 +79,8 @@ class DartClient:
                                 db.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',
                                     (cachekey,time.time()+3600,json.dumps(data,ensure_ascii=False)))
                         return data
-                    except httpx.TransportError:
-                        if attempt==2: raise DartError('OpenDART 네트워크 오류. 인증키는 로그에 기록하지 않았습니다.') from None
+                    except (httpx.TransportError,asyncio.TimeoutError):
+                        if attempt==attempts-1: raise DartError('OpenDART 응답 지연 또는 네트워크 오류. 잠시 후 다시 시도하십시오. 인증키는 로그에 기록하지 않았습니다.') from None
                         await asyncio.sleep(.5*(2**attempt))
             finally:
                 if owns: await client.aclose()
