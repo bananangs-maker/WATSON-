@@ -1,0 +1,58 @@
+import json,os,tempfile,unittest
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+from ci_studio.app import app
+from ci_studio.parsing import parse_notes
+from ci_studio.filing_analysis import extract_note_tables,period_of
+from ci_studio.db import connection
+
+DOC='''<h2>연결재무제표 주석</h2><p>1. 비용의 성격별 분류</p><p>당기 (단위 : 천원)</p><table><thead><tr><th>구분</th><th>공시금액</th></tr></thead><tr><td>원재료</td><td>600</td></tr><tr><td>인건비</td><td>300</td></tr><tr><td>합계</td><td>900</td></tr></table><p>전기 (단위 : 천원)</p><table><thead><tr><th>구분</th><th>공시금액</th></tr></thead><tr><td>원재료</td><td>500</td></tr><tr><td>인건비</td><td>250</td></tr><tr><td>합계</td><td>750</td></tr></table>'''
+def tables(content=DOC):
+ ns=[n|{'document_id':99,'id':i,'receipt':'20260319000264'} for i,n in enumerate(parse_notes(content))]
+ return extract_note_tables(ns,2025)
+class NoteExtraction(unittest.TestCase):
+ def test_separate_current_prior_tables_and_reconcile(self):
+  ts,_=tables();self.assertEqual(len(ts),1);t=ts[0]
+  self.assertEqual(t['rows'][0]['values'],[500000,600000]);self.assertTrue(t['sum_verified'])
+  self.assertAlmostEqual(t['rows'][0]['shares'][1],600/900*100)
+  self.assertIn('td[2]',t['rows'][0]['evidence'][0]['locator'])
+ def test_missing_unit_or_period_never_assumed(self):
+  self.assertEqual(tables(DOC.replace('(단위 : 천원)',''))[0],[])
+  self.assertEqual(tables(DOC.replace('당기','해당').replace('전기','이전'))[0],[])
+ def test_dash_is_unknown_not_zero(self):
+  ts,_=tables(DOC.replace('<td>600</td>','<td>-</td>'))
+  self.assertIsNone(next(r for r in ts[0]['rows'] if r['label']=='원재료')['values'][1]);self.assertFalse(ts[0]['sum_verified'])
+ def test_merged_headers_expand_with_original_cell_paths(self):
+  n=parse_notes('<h2>주석</h2><table><thead><tr><th rowspan="2">계정</th><th colspan="2">당기</th></tr><tr><th>원가</th><th>판매비</th></tr></thead><tr><td>인건비</td><td>20</td><td>10</td></tr></table>')[0]['tables'][0]
+  self.assertEqual(n['expanded_rows'][1],['계정','원가','판매비'])
+  self.assertEqual(n['cell_paths'][0][0],n['cell_paths'][1][0])
+ def test_no_ambiguous_period(self):
+  self.assertIsNone(period_of('당기 및 전기',2025));self.assertEqual(period_of('전기',2025),2024)
+class AnalysisAPI(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.env=patch.dict(os.environ,{'CI_DATA_DIR':self.tmp.name,'CI_REQUIRE_AUTH':'false'})
+  self.env.start();self.client=TestClient(app);self.client.__enter__()
+ def tearDown(self):self.client.__exit__(None,None,None);self.env.stop();self.tmp.cleanup()
+ def test_empty_company_has_gaps_not_invented_findings(self):
+  r=self.client.get('/api/filing-analysis/jaewon?year=2025').json()
+  self.assertEqual(r['findings'],[]);self.assertTrue(r['gaps']);self.assertEqual(r['statements'],[])
+ def test_bounds_and_scope(self):
+  self.assertEqual(self.client.get('/api/filing-analysis/dongjin?quarter=5').status_code,422)
+  self.assertEqual(self.client.get('/api/filing-analysis/dongjin?year=2025&start_year=2026').status_code,422)
+ def test_source_excerpt_is_not_full_statement_or_notes(self):
+  r=self.client.get('/api/filing-analysis/dongjin?year=2025').json()
+  self.assertTrue(r['findings']);self.assertEqual(r['coverage']['notes'],0)
+  for f in r['findings']:
+   self.assertTrue(f['evidence_ids'])
+   for eid in f['evidence_ids']:self.assertIn(eid,r['evidence'])
+  again=self.client.get('/api/filing-analysis/dongjin?year=2025').json()
+  self.assertEqual(r['fingerprint'],again['fingerprint'])
+ def test_receipt_links_filing_year_to_fiscal_year(self):
+  with connection() as conn:
+   doc=conn.execute("INSERT INTO documents(company_id,provider,title,url,external_id,source_type,reference_date,published_at,collected_at,scope,unit,checksum,content,demo) VALUES('jaewon','OpenDART','test financial','','20260319000264','기업 공시','2025-12-31','2026-03-19T00:00:00Z','2026-03-19','CFS','원','test-fin',?,0)",(json.dumps({'list':[{'sj_div':'BS','account_nm':'자산총계','thstrm_amount':'123'}]}),)).lastrowid
+   conn.execute("INSERT INTO facts(company_id,document_id,metric,fiscal_year,quarter,basis,scope,value,state,unit,locator) VALUES('jaewon',?,'revenue',2025,4,'ytd','CFS',123,'확인','원','list[0]')",(doc,))
+  body={'document':{'company_id':'jaewon','provider':'OpenDART 원문','title':'test notes','url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260319000264','external_id':'20260319000264:test.xml','source_type':'기업 공시','reference_date':'2026-03-19','published_at':'2026-03-19','scope':'CFS','unit':'원','content':DOC},'parse_notes':True}
+  self.assertEqual(self.client.post('/api/import',json=body).status_code,200)
+  out=self.client.get('/api/filing-analysis/jaewon?year=2025&as_of=2026-12-15').json()
+  self.assertEqual(out['note_tables'][0]['periods'],[2024,2025]);self.assertEqual(out['statements'][0]['account_nm'],'자산총계')
+  self.assertEqual(self.client.get('/api/filing-analysis/jaewon?year=2026&as_of=2026-12-15').json()['coverage']['notes'],0)

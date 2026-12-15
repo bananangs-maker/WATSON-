@@ -7,7 +7,7 @@ from fastapi import FastAPI,HTTPException,Request,Query,BackgroundTasks
 from fastapi.responses import JSONResponse,FileResponse,Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
-from . import db,store,reports,note_analysis
+from . import db,store,reports,note_analysis,filing_analysis
 from .models import StrictModel,CompanyIn,BundleIn,SyncIn,StressIn,timestamp
 from .dart import DartClient,DartError
 from .risk import evaluate,DEFAULT,backtest,GRADE_ORDER
@@ -220,6 +220,14 @@ def financial_report(cid:str,as_of:str='2026-12-14',year:int=2025,quarter:int=4,
     return out
 
 
+@app.get('/api/filing-analysis/{cid}')
+def filing_summary(cid:str,as_of:str='2026-12-15',year:int=Query(default=2025,ge=1990,le=2100),
+        quarter:int=Query(default=4,ge=1,le=4),period:Literal['annual','quarter','ttm','ytd']='annual',
+        scope:Literal['CFS','OFS']='CFS',demo:bool=False,start_year:int|None=None):
+    context_company(cid,demo)
+    return filing_analysis.build(cid,as_of,year,quarter,period,scope,demo,start_year)
+
+
 def dataset_rows(cid,as_of,scope,demo):
     docs=store.documents(cid,as_of,True,demo);ids=[d['id'] for d in docs if d['scope']==scope and d['source_type'] in ('기업 공시','공공기관 공식 데이터')]
     if not ids:return []
@@ -239,7 +247,10 @@ def risk_result(cid,as_of,year,quarter,scope,demo):
 
 @app.get('/api/risk/{cid}')
 def risk_report(cid:str,as_of:str='2026-12-14',year:int=2025,quarter:int=4,scope:Literal['CFS','OFS']='CFS',demo:bool=False):
-    return risk_result(cid,as_of,year,quarter,scope,demo)
+    result=risk_result(cid,as_of,year,quarter,scope,demo)
+    analysis=filing_analysis.build(cid,as_of,year,quarter,'annual' if quarter==4 else 'ytd',scope,demo)
+    result['note_review']=[f for f in analysis['findings'] if f['tone']=='negative' and f['topic']!='financial']
+    return result
 
 
 class RiskRun(StrictModel):
@@ -440,6 +451,7 @@ class CollectRequest(StrictModel):
     end_year:int=Field(ge=2015,le=2100)
     scope:Literal['CFS','OFS']='CFS'
     include_notes:bool=True
+    quarter:int=Field(default=4,ge=1,le=4)
 
 
 async def collect_range(payload:CollectRequest,job_id=None):
@@ -450,7 +462,7 @@ async def collect_range(payload:CollectRequest,job_id=None):
         try:
             if job_id:
                 with db.connection() as conn:conn.execute('UPDATE jobs SET detail=? WHERE id=?',(json.dumps({'company_id':payload.company_id,'current_year':year,'results':results},ensure_ascii=False),job_id))
-            r=await client.sync(payload.company_id,year,4,payload.scope)
+            r=await client.sync(payload.company_id,year,payload.quarter,payload.scope)
             if payload.include_notes and r.get('receipt'):
                 try:r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope)
                 except (DartError,ValueError) as e:r['notes_error']=str(e) if isinstance(e,DartError) else '공시 원문 크기 또는 형식 처리 실패. 재무 수치는 보존했습니다.'

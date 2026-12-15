@@ -1,0 +1,349 @@
+"""Evidence-first synthesis of financial statements AND all available notes.
+
+Numbers are calculated in Python, never supplied by a language model. A note's
+fiscal period is linked through its receipt to financial facts, not filing date.
+Ambiguous periods, currencies, classifications and duplicate values are withheld.
+"""
+import hashlib
+import json
+import re
+import time
+from collections import defaultdict
+from . import db, store
+from .finance import Financials, LABELS, PERCENT
+from .models import timestamp
+from .parsing import number, parse_notes
+from .note_analysis import TOPICS, UNITS, classify
+
+VERSION='filings-1.0'
+
+
+def compact(s):return re.sub(r'\s+','',str(s))
+
+
+def rate(cur,old):
+    return (cur-old)/abs(old)*100 if cur is not None and old not in (None,0) else None
+
+
+def money(v):return '미확인' if v is None else f'{v/1e8:,.1f}억원'
+
+
+def period_of(text,year):
+    """Only explicit period labels. No first-column/current-period guessing."""
+    s=compact(text)
+    years=set(re.findall(r'(?<!\d)(20\d{2})(?:년|[./-]\d|$)',s))
+    if len(years)==1:return int(next(iter(years)))
+    if len(years)>1:return None
+    if '전분기' in s:return None
+    if '전전기' in s:return year-2
+    current=bool(re.search(r'당기|당분기|당반기|당사업연도',s))
+    previous=bool(re.search(r'전기|전분기|전반기|전사업연도',s))
+    return year if current and not previous else year-1 if previous and not current else None
+
+
+def clean_header(s):
+    return re.sub(r'20\d{2}(?:년|[./-]\d{1,2}(?:[./-]\d{1,2})?)?|전전기|당기|전기|당분기|전분기|당반기|전반기|말|초','',compact(s))
+
+
+def extract_note_tables(notes,year):
+    """Match explicit comparative columns or same-shape 당기/전기 tables.
+
+    Raw rows remain available in the evidence panel. No assumption that a dash
+    is zero; no merging of accounts into financial facts without confirmation.
+    """
+    groups={};skipped=defaultdict(int);seen=set()
+    for n in notes:
+        title=re.sub(r'^\d+[.\s]*','',n['title']).replace('(연결)','').replace('(별도)','')
+        for t in n.get('tables',[]):
+            grid=t.get('expanded_rows') or t['rows']
+            if not grid or t.get('layout'):continue
+            context=t.get('context','')
+            # Unit must be explicit and local; mixed currencies do not inherit KRW.
+            units=re.findall(r'단위\s*[:：]\s*(백만원|천원|억원|원)',context+' '+str(grid[:2]))
+            unit=units[-1] if units else None
+            if not unit:skipped['단위 미식별']+=1;continue
+            h=t.get('header_rows',0)
+            if not h:
+                for row in grid[:10]:
+                    vals=[number(x) for x in row[1:]]
+                    if any(v is not None and not (1900<=v<=2100 and v==int(v)) for v in vals):break
+                    h+=1
+            if h>=len(grid) or h==0:skipped['표 머리글 미식별']+=1;continue
+            width=max(map(len,grid));headers=[]
+            for col in range(width):
+                headers.append(' / '.join(dict.fromkeys(row[col] for row in grid[:h] if col<len(row) and row[col])))
+            label_rows=[compact(r[0]) for r in grid[h:] if r and r[0]]
+            signature=hashlib.sha256(json.dumps([title,label_rows,[clean_header(x) for x in headers]],ensure_ascii=False).encode()).hexdigest()[:16]
+            # The nearest local period marker wins only if it is unambiguous.
+            context_period=None
+            for line in reversed(context.splitlines()):
+                candidate=period_of(line,year)
+                if candidate is not None:context_period=candidate;break
+            for ci in range(1,width):
+                p=period_of(headers[ci],year) or context_period
+                if p not in (year,year-1):skipped['기간 미식별 또는 범위 밖']+=1;continue
+                header=clean_header(headers[ci])
+                # Units embedded in column headers can override a generic context.
+                if any(x in header for x in ('USD','JPY','EUR','CNY','SEK','TWD','%','이자율','만기일')):
+                    skipped['혼합 통화·비금액 열']+=1;continue
+                key=signature+':'+header
+                # Current/prior headers differ in text only; remove that before pairing.
+                shape=hashlib.sha256(json.dumps([title,label_rows,header],ensure_ascii=False).encode()).hexdigest()[:16]
+                g=groups.setdefault(shape,{'id':shape,'title':n['title'],'topic':(classify(title) or ['other'])[0],
+                    'column':header,'unit':'원','rows':{},'sources':set(),'checks':[], 'definition':context[:800]})
+                g['sources'].add(n['document_id'])
+                for ri,row in enumerate(grid[h:],h):
+                    if not row or ci>=len(row) or not row[0]:continue
+                    label=row[0]
+                    if any(x in label for x in ('이자율','만기일','기초통화금액','[USD','[JPY','[EUR','[CNY','[SEK','[TWD')):continue
+                    val=number(row[ci])
+                    if val is None:continue
+                    loc=(t.get('cell_paths') or [])
+                    xpath=loc[ri][ci] if ri<len(loc) and ci<len(loc[ri]) else f'{t["locator"]}/row[{ri+1}]/cell[{ci+1}]'
+                    fingerprint=(title,header,label,p,val*UNITS[unit])
+                    if fingerprint in seen:continue
+                    seen.add(fingerprint)
+                    item=g['rows'].setdefault(compact(label),{'label':label,'observations':{}})
+                    item['observations'].setdefault(p,[]).append({'value':val*UNITS[unit],'raw':row[ci],
+                        'original_unit':unit,'document_id':n['document_id'],'note_id':n.get('id'),
+                        'receipt':n.get('receipt',''),'note_title':n['title'],'table_locator':t['locator'],
+                        'locator':xpath,'year':p,'period_basis':'공시 접수번호와 재무제표 회계연도 연결',
+                        'url':n.get('url','')})
+    tables=[]
+    for g in groups.values():
+        out=[]
+        for r in g['rows'].values():
+            values=[];evidence=[]
+            for p in (year-1,year):
+                obs=r['observations'].get(p,[]);unique={o['value'] for o in obs}
+                values.append(next(iter(unique)) if len(unique)==1 else None)
+                evidence.extend(obs)
+                if len(unique)>1:g['checks'].append(r['label']+': 동일 항목 복수 수치. 비교 유보')
+            old,cur=values
+            out.append({'label':r['label'],'values':values,'change':cur-old if old is not None and cur is not None else None,
+                        'rate':rate(cur,old),'evidence':evidence,'shares':[None,None]})
+        if not any(r['values'][1] is not None for r in out):continue
+        # Composition only for a single explicit total, with additive reconciliation.
+        totals=[r for r in out if compact(r['label']) in ('합계','총계','계','매출원가및영업비용의합계')]
+        g['sum_verified']=False
+        if len(totals)==1:
+            total=totals[0];detail=[r for r in out if r is not total]
+            checks=[]
+            for i in range(2):
+                vals=[r['values'][i] for r in detail];tv=total['values'][i]
+                valid=bool(vals) and all(v is not None for v in vals) and tv is not None and abs(sum(vals)-tv)<=max(len(vals)*1000,abs(tv)*1e-6)
+                checks.append(valid)
+                if valid and tv>0 and all(v>=0 for v in vals):
+                    for r in detail:r['shares'][i]=r['values'][i]/tv*100
+            g['sum_verified']=checks[1]
+            g['checks'].append('당기 세부행 합계 일치' if checks[1] else '당기 합계 검증 불가 또는 계층형 중복. 구성비 산출 유보')
+        for r in out:r['share_pp']=r['shares'][1]-r['shares'][0] if all(v is not None for v in r['shares']) else None
+        g['rows']=out;g['source_ids']=sorted(g.pop('sources'));g['periods']=[year-1,year]
+        g['status']='원문 수치 자동 추출 · '+('합계 확인' if g['sum_verified'] else '합계 미확정')
+        tables.append(g)
+    return tables,dict(skipped)
+
+
+def load_evidence(cid,as_of,year,quarter,scope,demo):
+    docs=[d for d in store.documents(cid,as_of,True,demo) if d['scope']==scope and d['source_type'] in ('기업 공시','공공기관 공식 데이터')]
+    facts=store.facts(cid,as_of,scope,True,demo,True)
+    anchors={};latest={}
+    byid={d['id']:d for d in docs}
+    for f in facts:
+        d=byid.get(f['document_id'])
+        if not d:continue
+        receipt=d['external_id'].split(':')[0]
+        if not re.fullmatch(r'\d{14}',receipt):continue
+        key=(f['fiscal_year'],f['quarter'])
+        anchors[receipt]=key
+        if key not in latest or (d['published_at'],d['id'])>(latest[key]['published_at'],latest[key]['id']):latest[key]=d
+    chosen=latest.get((year,quarter));receipt=chosen['external_id'].split(':')[0] if chosen else None
+    note_docs=[d for d in docs if d['external_id'].split(':')[0]==receipt] if receipt else []
+    notes=[];unknown=[];statements=[]
+    with db.connection() as conn:
+        for d in note_docs:
+            content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]
+            if d['provider']=='OpenDART':
+                try:
+                    payload=json.loads(content)
+                    for i,row in enumerate(payload.get('list',[])):
+                        if row.get('sj_div') not in ('BS','IS','CIS','CF'):continue
+                        statements.append({k:row.get(k,'') for k in ('sj_div','sj_nm','account_id','account_nm','account_detail','currency','thstrm_nm','frmtrm_nm','bfefrmtrm_nm','thstrm_amount','frmtrm_amount','bfefrmtrm_amount','thstrm_add_amount','frmtrm_add_amount')}|{'document_id':d['id'],'locator':f'list[{i}]','receipt':receipt})
+                except (ValueError,AttributeError):pass
+                continue
+            old=db.rows(conn,'SELECT id,locator FROM notes WHERE document_id=?',(d['id'],))
+            if not old:continue
+            ids={x['locator']:x['id'] for x in old}
+            # Reparse legacy documents with the improved context/span extractor.
+            for n in parse_notes(content,scope):
+                if n['scope']!=scope:continue
+                notes.append(n|{'id':ids.get(n['locator']),'document_id':d['id'],'receipt':receipt,'url':d['url']})
+    unknown=[d['id'] for d in docs if d['provider']=='OpenDART 원문' and d['external_id'].split(':')[0] not in anchors]
+    return facts,notes,statements,docs,unknown
+
+
+def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_year=None):
+    c=store.company(cid)
+    if bool(c['demo'])!=demo:raise ValueError('실제/가상 데이터 영역 불일치')
+    if period=='annual':quarter=4
+    start_year=start_year if start_year is not None else year-4
+    if not 0<=year-start_year<=9:raise ValueError('분석 기간은 최대 10개년입니다.')
+    docs=[d for d in store.documents(cid,as_of,True,demo) if d['scope']==scope and d['source_type'] in ('기업 공시','공공기관 공식 데이터')]
+    fingerprint=hashlib.sha256(json.dumps([VERSION,cid,as_of,start_year,year,quarter,period,scope,[(d['id'],d['checksum']) for d in docs]],sort_keys=True).encode()).hexdigest()
+    cache_key='filing-analysis:'+fingerprint
+    with db.connection() as conn:
+        cached=conn.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(cache_key,time.time())).fetchone()
+    if cached:return json.loads(cached[0])
+    facts,notes,statements,docs,unmatched=load_evidence(cid,as_of,year,quarter,scope,demo)
+    fin=Financials(facts);current=fin.report(year,quarter,period);previous=fin.report(year-1,quarter,period)
+    v=current['values'];old=previous['values'];evidence={};findings=[]
+    def fact_evidence(metric,y):
+        fs=[f for f in facts if f['metric']==metric and f['fiscal_year']==y and (f['quarter']==quarter or period=='ttm')]
+        # Keep latest evidence per quarter/basis, consistent with Financials.
+        idx={}
+        for f in sorted(fs,key=lambda x:(x['published_at'],x['document_id'],x['id'])):idx[(f['quarter'],f['basis'])]=f
+        ids=[]
+        for f in idx.values():
+            eid='F'+str(f['id']);ids.append(eid)
+            evidence[eid]={'id':eid,'kind':'financial','label':LABELS[metric],'value':f['value'],'unit':'원','year':y,
+                'document_id':f['document_id'],'locator':f['locator'],'url':f['url'],'title':f['title'],'basis':f['basis']}
+        return ids
+    def finding(title,fact,meaning,followup,metrics,tone='neutral',priority=50,topic='financial'):
+        ids=list(dict.fromkeys(e for m in metrics for y in (year-1,year) for e in fact_evidence(m,y)))
+        if not ids:return
+        findings.append({'id':'insight-'+str(len(findings)+1),'title':title,'fact':fact,'interpretation':meaning,
+            'follow_up':followup,'tone':tone,'priority':priority,'topic':topic,'evidence_ids':ids,
+            'source_ids':sorted({evidence[e]['document_id'] for e in ids}),'classification':'산출 사실 / 조건부 해석'})
+    rev,op,cf=v['revenue'],v['operating_profit'],v['cfo']
+    if rev is not None and old['revenue'] is not None:
+        gr=rate(rev,old['revenue']);og=rate(op,old['operating_profit'])
+        detail=f'매출 {money(old["revenue"])} → {money(rev)}'+(f' ({gr:+.1f}%)' if gr is not None else '')
+        if v['operating_margin'] is not None and old['operating_margin'] is not None:
+            pp=v['operating_margin']-old['operating_margin']
+            detail+=f', 영업이익률 {old["operating_margin"]:.1f}% → {v["operating_margin"]:.1f}% ({pp:+.1f}%p).'
+            meaning='매출 확대가 이익률 개선으로 이어졌습니다.' if (gr or 0)>0 and pp>0 else '매출이 늘었지만 매출 1원당 영업이익은 줄었습니다.' if (gr or 0)>0 and pp<0 else '매출과 영업이익률의 방향을 함께 확인해야 합니다.'
+            finding('매출 성장과 수익성',detail,meaning,'비용 성격별 주석과 사업부문 손익에서 원가·제품 구성 변화를 확인하십시오.',['revenue','operating_profit'], 'negative' if pp<0 else 'positive' if pp>0 else 'neutral',90)
+        else:finding('매출 변화',detail+'.','매출 변동 원인은 부문·지역·가격·물량 근거가 필요합니다.','영업이익과 부문별 수익을 추가 확인하십시오.',['revenue'],priority=70)
+    if cf is not None and v['net_income'] is not None:
+        ni=v['net_income'];gap=cf-ni
+        finding('회계이익과 현금창출력',f'순이익 {money(ni)}, 영업현금흐름 {money(cf)}. 현금흐름과 순이익 차이 {money(gap)}.',
+            '순이익이 발생했으나 영업에서 현금이 유출됐습니다.' if ni>0 and cf<0 else '영업현금흐름이 순이익보다 작습니다. 이익의 현금 전환이 제한적입니다.' if ni>0 and cf<ni else '영업현금흐름이 순이익 이상입니다. 비현금 비용과 운전자본 영향을 구분해야 합니다.',
+            '현금흐름 관련 주석의 비현금 조정·매출채권·재고·매입채무 변동을 확인하십시오.',['cfo','net_income'],'negative' if cf<0 or (ni>0 and cf<ni*.7) else 'positive',95 if cf<0 else 78)
+    for m,label in [('inventory','재고자산'),('receivables','매출채권')]:
+        gr=rate(v[m],old[m]);rg=rate(rev,old['revenue'])
+        if gr is None or rg is None:continue
+        excess=gr-rg
+        if abs(excess)<10:continue
+        finding(label+'과 매출의 증가 속도',f'{label} {money(old[m])} → {money(v[m])} ({gr:+.1f}%), 매출 증감률 {rg:+.1f}%. 증가율 차이 {excess:+.1f}%p.',
+            ('매출보다 자금이 더 빠르게 묶이고 있습니다. ' if excess>0 else '매출 대비 자금 부담이 완화되는 방향입니다. ')+('선제 생산·수요 둔화·평가손실 가능성은 주석으로 구분해야 합니다.' if m=='inventory' else '회수 지연·매출 시점 변화·거래조건 변경은 구분해야 합니다.'),
+            '재고 구성·평가충당금을 확인하십시오.' if m=='inventory' else '채권 연령·연체·손실충당금을 확인하십시오.',[m,'revenue'],'negative' if excess>0 else 'positive',85)
+    if v['current_ratio'] is not None:
+        cr=v['current_ratio'];pcr=old['current_ratio']
+        finding('단기 유동성',f'유동자산 {money(v["current_assets"])}, 유동부채 {money(v["current_liabilities"])}, 유동비율 {cr:.1f}%'+(f' (전기 {pcr:.1f}%, {cr-pcr:+.1f}%p).' if pcr is not None else '.'),
+            '장부상 유동자산이 유동부채보다 적습니다. 단기 지급능력 점검이 필요합니다.' if cr<100 else '장부상 유동자산이 유동부채를 상회합니다. 재고·채권의 현금화 가능성과 만기 집중은 별도 확인 대상입니다.',
+            '차입금 만기·사용제한 현금·미사용 약정한도·지급보증을 대조하십시오.',['current_assets','current_liabilities'],'negative' if cr<100 else 'neutral',88 if cr<100 else 52)
+    if v['equity'] is not None and v['equity']<=0:
+        finding('자본 잠식 상태 확인 필요',f'자본총계 {money(v["equity"])}.','자본총계가 0 이하입니다. 재무구조와 계속기업 관련 공시를 우선 검토해야 합니다.','자본금 대비 잠식률, 감사의견 및 자금조달 계획을 확인하십시오.',['equity','liabilities'],'negative',100)
+    if v['capex'] is not None and cf is not None:
+        finding('투자와 내부 현금조달',f'영업현금흐름 {money(cf)}, CAPEX 현금지출 {money(v["capex"])}, FCF {money(v["fcf"])}.',
+            '영업현금으로 설비·무형자산 취득액을 충당하지 못했습니다.' if v['fcf']<0 else '영업현금이 설비·무형자산 취득액을 상회합니다.',
+            '유형자산·건설중인자산의 증감과 차입·증자·현금잔액 변동을 연결해 확인하십시오.',['cfo','capex'],'negative' if v['fcf']<0 else 'positive',80)
+    tables,skipped=extract_note_tables(notes,year)
+    # Explain material note movements; do not promote every keyword to a warning.
+    note_changes=[];base=v['revenue'] or v['assets']
+    for t in tables:
+        for ri,r in enumerate(t['rows']):
+            if r['values'][1] is None:continue
+            eid=f'N{t["id"]}-{ri}';r['evidence_id']=eid
+            evidence[eid]={'id':eid,'kind':'note','label':r['label'],'value':r['values'][1],'prior_value':r['values'][0],
+                'year':year,'unit':'원','title':t['title'],'column':t['column'],'cells':r['evidence'],
+                'document_id':r['evidence'][-1]['document_id'],'locator':r['evidence'][-1]['locator'],'url':r['evidence'][-1]['url']}
+            if r['rate'] is None or r['change'] is None or abs(r['change'])<max(1e8,(base or 0)*.001):continue
+            score=min(95,45+abs(r['rate'])*.12+abs(r['change'])/(base or max(abs(r['values'][1]),1))*200)
+            loss=any(w in r['label'] for w in ('평가손실','손상차손','대손','연체','지급보증'))
+            tone=('negative' if r['change']>0 else 'positive') if loss and all(v>=0 for v in r['values']) else 'neutral'
+            note_changes.append((score,t,r,eid,tone))
+    selected=[];topic_counts=defaultdict(int)
+    for change in sorted(note_changes,key=lambda x:-x[0]):
+        topic=change[1]['topic']
+        if topic_counts[topic]>=3:continue
+        selected.append(change);topic_counts[topic]+=1
+        if len(selected)>=14:break
+    for score,t,r,eid,tone in selected:
+        label=r['label']+((' / '+t['column']) if t['column'] not in ('','공시금액','구분') else '')
+        fact=f'{label}: {money(r["values"][0])} → {money(r["values"][1])} ({r["rate"]:+.1f}%, 증감 {money(r["change"])}).'
+        if r['share_pp'] is not None:fact+=f' 구성비 {r["shares"][1]:.1f}% ({r["share_pp"]:+.1f}%p).'
+        meaning={'cost':'원가·인건비 등 비용 구성의 변화입니다. 매출 증가율과 비교해 수익성에 미친 영향을 검토해야 합니다.',
+            'ppe':'유형자산 구성의 변화입니다. 취득·대체·처분·감가상각·환산 차이를 구분해야 하며 잔액 증가만으로 생산능력 확대를 확정할 수 없습니다.',
+            'debt':'차입·만기 구조와 관련한 변화입니다. 장부금액과 계약상 원리금 현금흐름을 구분해야 합니다.',
+            'geography':'지역별 사업 노출의 변화입니다. 고객 소재지·판매법인 소재지 집계 기준이 확인되기 전에는 최종 수요 지역으로 해석할 수 없습니다.',
+            'segment':'사업부문 구성의 변화입니다. 내부거래 제거 전후와 중단영업·부문 재분류 여부를 함께 확인해야 합니다.',
+            'receivable':'채권과 회수위험 관련 변화입니다. 총액·순액·손실충당금 및 상환 여부를 구분해 확인해야 합니다.',
+            'inventory':'재고 관련 변화입니다. 수량 증가·원가 상승·충당금 변동의 영향은 별도 검증이 필요합니다.'}.get(t['topic'],'해당 주석의 금액이 변했습니다. 공시의 집계 기준과 변동 사유를 확인해야 합니다.')
+        findings.append({'id':'note-'+eid,'title':t['title']+' · '+r['label'],'fact':fact,'interpretation':meaning,
+            'follow_up':'해당 표와 전후 설명에서 발생 원인·일회성 여부를 확인하십시오. '+('합계는 확인됐습니다.' if t['sum_verified'] else '계층형 합계 또는 전체 구성은 미확정입니다.'),
+            'tone':tone,'priority':round(score,1),'topic':t['topic'],'evidence_ids':[eid],
+            'source_ids':sorted({e['document_id'] for e in r['evidence']}),'classification':'원문 추출 / 증감 산출'})
+    # Connect the income statement to explicit cost/segment notes, using the same
+    # reported periods and source cells. Causes remain hypotheses, not facts.
+    cost_rows=[(t,r) for t in tables if t['topic']=='cost' and t['sum_verified'] for r in t['rows'] if r['change'] is not None and r['label'] not in ('매출원가 및 영업비용의 합계',)]
+    drivers=sorted(cost_rows,key=lambda x:abs(x[1]['change']),reverse=True)[:3]
+    if drivers and rev is not None and op is not None:
+        ids=[r['evidence_id'] for t,r in drivers];cost_total=next((r['values'][1] for t in tables if t['topic']=='cost' and t['sum_verified'] for r in t['rows'] if compact(r['label'])=='매출원가및영업비용의합계'),None)
+        reconciled=cost_total is not None and abs(cost_total-(rev-op))<=max(10000,abs(rev)*1e-6)
+        findings.insert(0,{'id':'cost-bridge','title':'손익과 비용 주석 연결','fact':'주요 비용 증감: '+', '.join(r['label']+' '+money(r['change']) for t,r in drivers)+'. '+('비용 주석 합계가 매출액−영업이익과 일치합니다.' if reconciled else '비용 합계와 손익 본문의 범위 대조가 추가로 필요합니다.'),
+            'interpretation':'비용 증가·감소의 규모를 보여줍니다. 가격·물량·재고 변동 및 연결범위 변화가 섞일 수 있어 개별 비용을 이익 변동의 단독 원인으로 단정하지 않습니다.',
+            'follow_up':'원재료 사용액·인건비·제품 및 재공품 변동을 매출 증감, 생산량 및 부문 손익과 함께 검토하십시오.',
+            'tone':'neutral','priority':94,'topic':'cost','evidence_ids':ids+fact_evidence('revenue',year)+fact_evidence('operating_profit',year),
+            'source_ids':sorted({evidence[e]['document_id'] for e in ids}|set(current['source_ids'])),'classification':'재무제표·주석 교차분석'})
+    for t in tables:
+        if t['topic']!='segment' or any(x in t['column'] for x in ('부문간','합계')):continue
+        loss=next((r for r in t['rows'] if '영업이익' in r['label'] and all(v is not None for v in r['values']) and r['values'][1]<0),None)
+        sales=next((r for r in t['rows'] if r['label']=='수익(매출액)'),None)
+        if loss and sales:
+            ids=[loss['evidence_id'],sales['evidence_id']]
+            findings.append({'id':'segment-'+t['id'],'title':'사업부문 손실 · '+t['column'].split('/')[-1],
+                'fact':t['column']+': 매출 '+money(sales['values'][1])+', 영업손익 '+money(loss['values'][0])+' → '+money(loss['values'][1])+'.',
+                'interpretation':'전기 흑자에서 당기 적자로 전환했습니다.' if loss['values'][0]>0 else '해당 부문의 영업적자가 지속되고 있습니다.',
+                'follow_up':'내부거래 제거·중단영업·부문 재분류와 구조조정 공시를 확인하십시오.',
+                'tone':'negative','priority':96,'topic':'segment','evidence_ids':ids,
+                'source_ids':sorted({evidence[e]['document_id'] for e in ids}),'classification':'부문 매출·손익 교차분석'})
+    # Narrative disclosures: quoted evidence, not invented explanation or keyword risk.
+    narrative=[];seen_text=set()
+    for n in notes:
+        for line in n['body'].splitlines():
+            if not 30<=len(line)<=2000:continue
+            if not re.search(r'물적분할|인적분할|사업양도|매각.{0,20}결의|계속기업.{0,60}중요한\s*불확실성|기한.{0,8}이익.{0,8}상실|채무불이행|약정.{0,8}위반',line):continue
+            text=' '.join(line.split())
+            if text in seen_text:continue
+            seen_text.add(text)
+            narrative.append({'title':n['title'],'excerpt':text,'document_id':n['document_id'],'locator':n['locator'],'receipt':n['receipt'],'url':n['url'],
+                'status':'공시 문장 발췌 · 발생 여부·조건·부정문 확인 필요'})
+    findings.sort(key=lambda f:-f['priority'])
+    gaps=[]
+    if any(re.search(r'재분류|부문.{0,20}변경|표시방법.{0,20}변경',n['body']) for n in notes):gaps.append('재분류·부문 또는 표시방법 변경 관련 문장이 있습니다. 전기 재작성 여부와 비교 범위를 원문에서 확인하십시오.')
+    if not notes:gaps.append('선택 회계연도의 주석 원문을 확보하지 못했습니다. 재무·주석 수집 후 다시 분석하십시오.')
+    if not statements:gaps.append('전체 재무제표 계정 원문이 없습니다. 현재 지표는 저장된 확인 수치만 사용합니다.')
+    missing=[LABELS[m] for m in ('revenue','operating_profit','cfo','capex','debt','debt_due_12m','restricted_cash','receivables') if v[m] is None]
+    if missing:gaps.append('표준계정에서 확정하지 못한 항목: '+', '.join(missing)+'. 관련 주석으로 보완 검증이 필요합니다.')
+    if skipped:gaps.append('주석 자동 계산 제외: '+', '.join(f'{k} {v}개 열·표' for k,v in skipped.items())+'. 원문 표는 근거 화면에서 확인할 수 있습니다.')
+    if unmatched:gaps.append(f'회계연도와 연결되지 않은 원문 {len(unmatched)}건은 연도별 비교에서 제외했습니다.')
+    series=[fin.report(y,quarter,period)|{'label':str(y)} for y in range(start_year,year+1)]
+    topic_coverage=[]
+    for key,(label,words) in TOPICS.items():
+        matched=[n for n in notes if key in classify(n['title']+' '+n['body'])]
+        topic_coverage.append({'key':key,'label':label,'notes':len(matched),'tables':sum(t['topic']==key for t in tables),
+            'status':'수치 추출' if any(t['topic']==key for t in tables) else '문장 확인 가능' if matched else '미확보'})
+    for t in tables:
+        for r in t['rows']:r.pop('evidence',None)
+    result={'version':VERSION,'fingerprint':fingerprint,'company':c['name'],'company_id':cid,'year':year,'quarter':quarter,'period':period,
+        'start_year':start_year,'scope':scope,'as_of':as_of,'generated_at':db.now(),'engine':'공식 수치·주석 근거 기반 자동분석',
+        'financials':current,'series':series,'statements':statements,'findings':findings,'evidence':evidence,'note_tables':tables,
+        'narratives':narrative[:20],'coverage':{'notes':len(notes),'tables':len(tables),'statements':len(statements),'topics':topic_coverage},
+        'gaps':gaps,'checks':current['checks'],'source_ids':sorted({e['document_id'] for e in evidence.values()}),
+        'limits':['분석 해석은 수치 관계에 대한 조건부 설명입니다. 원인·사업 전망을 확정하지 않습니다.',
+                  '분기·누적·TTM 선택 시 재무제표는 해당 기준, 주석 비교는 동일 분기 공시의 당기·전기 표시 기준입니다.']}
+    with db.connection() as conn:
+        conn.execute('DELETE FROM cache WHERE key LIKE ? AND expires_at<?',('filing-analysis:%',time.time()))
+        conn.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',(cache_key,time.time()+3600,json.dumps(result,ensure_ascii=False)))
+    return result

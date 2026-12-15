@@ -79,10 +79,43 @@ def parse_notes(content, default_scope="CFS"):
                 current={'title':'제목 미식별 표','standard_key':'기타','body':'','tables':[],
                     'review_status':'사용자 검토 필요','locator':root.getroottree().getpath(el),'scope':active_scope}
                 result.append(current)
-            current['tables'].append({'rows':table,'merged_cells':has_spans,
+            nearby=[]
+            for sibling in el.itersiblings(preceding=True):
+                text=' '.join(' '.join(sibling.itertext()).split())
+                if not text:continue
+                # A previous numeric table is a boundary, not this table's unit/period.
+                if str(sibling.tag).lower()=='table' and sibling.xpath('.//th'):break
+                nearby.insert(0,text[:1800])
+                if len(nearby)>=3:break
+            expanded,cell_paths=expand_table(el)
+            context='\n'.join(nearby)[-3500:]
+            is_layout=not el.xpath('.//th') and len(table)<=5 and not any(number(v) is not None for row in table for v in row)
+            if is_layout:
+                narrative=' '.join(' '.join(row) for row in table).strip()
+                if narrative:current['body']+=(narrative+'\n')
+            current['tables'].append({'rows':table,'expanded_rows':expanded,'cell_paths':cell_paths,
+                'header_rows':len(el.xpath('./thead/tr')),'context':context,'layout':is_layout,'merged_cells':has_spans,
                 'locator':root.getroottree().getpath(el),
                 'status':'병합 셀 수동 확인' if has_spans else '표 추출 / 수치 검증 전'})
     return result
+
+
+def expand_table(el):
+    """Expand spans without losing the original cell XPath. Bound malformed spans."""
+    grid={};paths={};tree=el.getroottree();height=0;width=0
+    for ri,tr in enumerate(el.xpath('.//tr[not(ancestor::table[2])]')):
+        ci=0
+        for cell in tr.xpath('./td|./th|./te'):
+            while (ri,ci) in grid:ci+=1
+            try:rs=max(1,min(100,int(cell.get('rowspan','1'))));cs=max(1,min(100,int(cell.get('colspan','1'))))
+            except ValueError:rs=cs=1
+            text=' '.join(' '.join(cell.itertext()).split());path=tree.getpath(cell)
+            for r in range(ri,ri+rs):
+                for c in range(ci,ci+cs):grid[(r,c)]=text;paths[(r,c)]=path
+            height=max(height,ri+rs);width=max(width,ci+cs);ci+=cs
+        if height*width>200000:return [],[]
+    return ([[grid.get((r,c),'') for c in range(width)] for r in range(height)],
+            [[paths.get((r,c),'') for c in range(width)] for r in range(height)])
 
 
 def number(s):

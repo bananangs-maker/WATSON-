@@ -177,6 +177,16 @@ def draft_sections(ctx,template_sections=None):
         summary.append(paragraph(f'{end}년 매출액은 {fmt(v["revenue"])}억원, 영업이익은 {fmt(v["operating_profit"])}억원, 영업이익률은 {fmt(v["operating_margin"],"operating_margin")}입니다.','calculated',base['source_ids']))
     summary.append(paragraph(f'재무위험 평가는 {risk["grade"]}이며 평가 가능 범위는 {risk["coverage"]}%입니다. '+('주요 신호: '+', '.join(s['title'] for s in signals) if signals else '탐지 신호가 없는 경우에도 미확인 위험의 부재를 의미하지 않습니다.'),'calculated'))
     summary.append(paragraph(f'추가 확인 항목 {gaps}건. 항목별 근거를 보완한 뒤 경영 판단에 활용해야 합니다.','interpretation'))
+    from .filing_analysis import build
+    analysis=build(cid,asof,end,4,'annual',scope,demo,start)
+    linked=[]
+    for f in analysis['findings'][:8]:
+        linked.extend([paragraph(f['title']+': '+f['fact'],'calculated',f['source_ids']),
+                       paragraph(f['interpretation'],'interpretation',f['source_ids']),
+                       paragraph('추가 확인: '+f['follow_up'],'interpretation',f['source_ids'])])
+    summary=summary[:1]+linked[:12]+summary[1:]
+    for item in result:
+        if item['key']=='financial':item['blocks']=linked+item['blocks'];item['missing']+=analysis['gaps']
     result.insert(0,{'key':'executive_summary','title':'Executive Summary','blocks':summary,'missing':[], 'edited':False,'generated_at':now(),'engine':'규칙 기반 요약'})
     used=sorted(set(i for section in result for block in section['blocks'] for i in block.get('source_ids',[])))
     return result,used
