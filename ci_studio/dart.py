@@ -1,6 +1,6 @@
 """Fixed-host OpenDART adapter. Credentials never enter URLs stored in DB/logs."""
 import asyncio,hashlib,json,os,time,logging
-from datetime import date
+from datetime import date,timedelta
 import httpx
 from lxml import etree
 from .db import connection,rows,now
@@ -14,6 +14,12 @@ logging.getLogger('httpcore').setLevel(logging.WARNING)
 REPORT_CODES={1:'11013',2:'11012',3:'11014',4:'11011'}
 ALLOWED={'corpCode.xml','list.json','company.json','fnlttSinglAcntAll.json','empSttus.json','document.xml'}
 GATE=asyncio.Lock()
+CATALOG_GATE=asyncio.Lock()
+
+
+def remember(key,value):
+    with connection() as db:
+        db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(key,json.dumps(value,ensure_ascii=False)))
 
 
 class DartError(Exception):
@@ -52,12 +58,21 @@ class DartClient:
                             await asyncio.sleep(.5*(2**attempt)); continue
                         if r.status_code!=200: raise DartError(f'OpenDART HTTP 오류({r.status_code})')
                         if len(r.content)>30_000_000: raise DartError('응답 크기 한도 초과')
-                        if binary and r.content.startswith(b'PK'): return r.content
+                        if binary and r.content.startswith(b'PK'):
+                            remember('dart_verified_at',now())
+                            return r.content
                         try: data=r.json()
-                        except ValueError: raise DartError('OpenDART 비정상 응답(XML 오류 또는 비JSON)') from None
+                        except ValueError:
+                            try:
+                                xml=etree.fromstring(r.content,parser=etree.XMLParser(resolve_entities=False,no_network=True))
+                                data={'status':xml.findtext('status')}
+                            except (etree.XMLSyntaxError,ValueError):raise DartError('OpenDART 비정상 응답') from None
                         status=data.get('status')
+                        if status not in ('000','013'):
+                            explanation={'010':'등록되지 않은 인증키','011':'사용이 중지된 인증키','012':'허용되지 않은 IP','020':'OpenDART 요청 한도 초과','800':'OpenDART 점검 중'}.get(status,'인증 설정 또는 제공기관 응답 확인 필요')
+                            raise DartError(f'OpenDART 오류 {status}: {explanation}')
+                        remember('dart_verified_at',now())
                         if status=='013': return {'status':'013','list':[]}
-                        if status!='000': raise DartError(f'OpenDART 오류 코드 {status}; 설정/한도 확인 필요')
                         if not binary:
                             with connection() as db:
                                 db.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',
@@ -81,13 +96,24 @@ class DartClient:
             for node in root.findall('list'):
                 code=node.findtext('corp_code');name=node.findtext('corp_name');stock=(node.findtext('stock_code') or '').strip()
                 if not code or not name: continue
-                existing=db.execute('SELECT id FROM companies WHERE corp_code=? OR (name=? AND demo=0)',(code,name)).fetchone()
+                existing=db.execute('SELECT id FROM companies WHERE corp_code=? OR (name=? AND demo=0 AND corp_code IS NULL)',(code,name)).fetchone()
                 if existing:
                     db.execute("UPDATE companies SET corp_code=?,stock_code=?,identity_status='공식 고유번호 확인' WHERE id=?",(code,stock,existing[0]))
                 else:
-                    db.execute("INSERT OR IGNORE INTO companies(id,name,corp_code,stock_code,identity_status,watched) VALUES(?,?,?,?,'공식 고유번호 확인',0)",('dart-'+code,name,code,stock))
+                    db.execute("INSERT OR IGNORE INTO companies(id,name,corp_code,stock_code,identity_status,watched,industry) VALUES(?,?,?,?,'공식 고유번호 확인',0,'미확인')",('dart-'+code,name,code,stock))
                 count+=1
+        remember('dart_catalog_synced_at',now())
         return {'count':count}
+
+    async def ensure_catalog(self):
+        from .db import setting
+        async with CATALOG_GATE:
+            if not setting('dart_catalog_synced_at'):await self.companies()
+
+    async def check(self):
+        today=date.today()
+        await self.request('list.json',{'bgn_de':(today-timedelta(days=7)).strftime('%Y%m%d'),'end_de':today.strftime('%Y%m%d'),'page_count':'1'})
+        return {'status':'connected','message':'OpenDART 실제 응답으로 인증을 확인했습니다.'}
 
     async def disclosures(self,corp_code,start,end):
         result=[]

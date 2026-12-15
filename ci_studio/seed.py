@@ -11,7 +11,7 @@ REAL=[('jaewon','재원산업'),('dongjin','동진쎄미켐'),('soulbrain','솔�
 def seed():
     with connection() as db:
         for cid,name in REAL:
-            db.execute('INSERT OR IGNORE INTO companies(id,name) VALUES(?,?)',(cid,name))
+            db.execute('INSERT OR IGNORE INTO companies(id,name,watched) VALUES(?,?,0)',(cid,name))
     setup()
     # A small, attributed public filing excerpt; this is not a live API connection.
     from pathlib import Path

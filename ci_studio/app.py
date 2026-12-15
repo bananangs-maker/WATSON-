@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Literal
-from fastapi import FastAPI,HTTPException,Request,Query
+from fastapi import FastAPI,HTTPException,Request,Query,BackgroundTasks
 from fastapi.responses import JSONResponse,FileResponse,Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
@@ -126,6 +126,46 @@ def add_company(payload:CompanyIn):
         cid='custom-'+uuid.uuid4().hex[:12]
         conn.execute('INSERT INTO companies(id,name,industry) VALUES(?,?,?)',(cid,payload.name.strip(),payload.industry))
     return store.company(cid)
+
+
+@app.get('/api/companies/search')
+async def search_companies(q:str=Query(min_length=1,max_length=100)):
+    term=q.strip()
+    if not term:raise ValueError('기업명 또는 종목코드를 입력하십시오.')
+    await DartClient().ensure_catalog()
+    escaped=term.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
+    with db.connection() as conn:
+        found=db.rows(conn,"""SELECT * FROM companies WHERE demo=0 AND corp_code IS NOT NULL
+            AND (name LIKE ? ESCAPE '\\' OR stock_code=? OR corp_code=?)
+            ORDER BY CASE WHEN name=? OR stock_code=? THEN 0 WHEN name LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END,
+            CASE WHEN stock_code<>'' THEN 0 ELSE 1 END,name LIMIT 50""",
+            ('%'+escaped+'%',term,term,term,term,escaped+'%'))
+    return {'results':found,'catalog_synced_at':db.setting('dart_catalog_synced_at'),'source':'OpenDART 공식 기업 고유번호 목록'}
+
+
+@app.get('/api/data-status')
+def data_status(company_id:str|None=None):
+    with db.connection() as conn:
+        catalog=conn.execute('SELECT COUNT(*) FROM companies WHERE corp_code IS NOT NULL AND demo=0').fetchone()[0]
+        selected=None
+        if company_id:
+            c=store.company(company_id)
+            sources=db.rows(conn,"""SELECT d.provider,COUNT(DISTINCT d.id) documents,COUNT(f.id) facts,MAX(d.collected_at) collected_at
+                FROM documents d LEFT JOIN facts f ON f.document_id=d.id WHERE d.company_id=? GROUP BY d.provider""",(company_id,))
+            periods=db.rows(conn,"""SELECT DISTINCT f.fiscal_year year,f.quarter,f.scope FROM facts f
+                JOIN documents d ON d.id=f.document_id WHERE f.company_id=? AND d.provider='OpenDART' ORDER BY f.fiscal_year,f.quarter""",(company_id,))
+            live=sum(s['facts'] for s in sources if s['provider']=='OpenDART')
+            sample=sum(s['facts'] for s in sources if s['provider']!='OpenDART')
+            selected={'company_id':company_id,'name':c['name'],'corp_code':c['corp_code'],
+                'mode':'demo' if c['demo'] else 'live' if live else 'reference_only' if sample else 'empty',
+                'live_facts':live,'other_facts':sample,'sources':sources,'periods':periods}
+    return {'key_configured':bool(os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')),
+        'verified_at':db.setting('dart_verified_at'),'catalog_count':catalog,'catalog_synced_at':db.setting('dart_catalog_synced_at'),
+        'selected':selected,'ai_connected':False}
+
+
+@app.post('/api/dart/check')
+async def check_dart():return await DartClient().check()
 
 
 @app.post('/api/companies/{cid}/watch')
@@ -387,17 +427,60 @@ class CollectRequest(StrictModel):
     include_notes:bool=True
 
 
-@app.post('/api/dart/collect')
-async def collect(payload:CollectRequest):
+async def collect_range(payload:CollectRequest,job_id=None):
     if not 0<=payload.end_year-payload.start_year<=9:raise ValueError('최대 10개년 수집')
     client=DartClient();results=[]
+    if not store.company(payload.company_id)['corp_code']:await client.ensure_catalog()
     for year in range(payload.start_year,payload.end_year+1):
         try:
+            if job_id:
+                with db.connection() as conn:conn.execute('UPDATE jobs SET detail=? WHERE id=?',(json.dumps({'company_id':payload.company_id,'current_year':year,'results':results},ensure_ascii=False),job_id))
             r=await client.sync(payload.company_id,year,4,payload.scope)
-            if payload.include_notes and r.get('receipt'):r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope)
+            if payload.include_notes and r.get('receipt'):
+                try:r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope)
+                except DartError as e:r['notes_error']=str(e)
             results.append({'year':year,**r})
         except DartError as e:results.append({'year':year,'status':'failed','reason':str(e)});break
-    return {'results':results,'status':'completed' if len(results)==payload.end_year-payload.start_year+1 and all(r['status']!='failed' for r in results) else 'partial_or_pending'}
+    return {'results':results,'status':'completed' if len(results)==payload.end_year-payload.start_year+1 and all(r['status']!='failed' and not r.get('notes_error') for r in results) else 'partial_or_pending'}
+
+
+@app.post('/api/dart/collect')
+async def collect(payload:CollectRequest):return await collect_range(payload)
+
+
+async def collect_job(job_id,payload):
+    try:
+        result=await collect_range(payload,job_id)
+        status=result['status']
+    except Exception as e:
+        result={'status':'failed','results':[],'reason':str(e) if isinstance(e,(DartError,ValueError)) else '수집 처리 오류. 완료된 자료는 보존했습니다.'}
+        status='failed'
+    with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',(status,db.now(),json.dumps(result,ensure_ascii=False),job_id))
+
+
+@app.post('/api/dart/collect/start')
+async def start_collect(payload:CollectRequest,tasks:BackgroundTasks):
+    if not 0<=payload.end_year-payload.start_year<=9:raise ValueError('최대 10개년 수집')
+    context_company(payload.company_id,False)
+    if not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):raise DartError('실행 서버에 DART_API_KEY가 없습니다. Render에서 저장 후 재배포하십시오.')
+    with db.connection() as conn:
+        running=conn.execute("SELECT id FROM jobs WHERE operation=? AND status='running'",('OpenDART 기간 수집 '+payload.company_id,)).fetchone()
+        if running:raise HTTPException(409,'이 기업의 수집 작업이 진행 중입니다. 완료 후 다시 요청하십시오.')
+        job=conn.execute('INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)',
+            (db.now(),'OpenDART 기간 수집 '+payload.company_id,'running',json.dumps({'company_id':payload.company_id,'results':[]}))).lastrowid
+    tasks.add_task(collect_job,job,payload)
+    return {'job_id':job,'status':'running'}
+
+
+@app.get('/api/jobs/{job_id}')
+def get_job(job_id:int):
+    with db.connection() as conn:
+        row=conn.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+    if not row:raise HTTPException(404,'수집 작업을 찾지 못했습니다. 무료 서버가 재시작됐는지 확인하십시오.')
+    result=dict(row)
+    try:result['detail']=json.loads(result['detail'])
+    except ValueError:pass
+    return result
 
 
 @app.get('/api/jobs')

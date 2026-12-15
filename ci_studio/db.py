@@ -10,7 +10,7 @@ SCHEMA = '''
 CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
 INSERT OR IGNORE INTO schema_version VALUES(1);
 CREATE TABLE IF NOT EXISTS companies(
- id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, corp_code TEXT UNIQUE,
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, corp_code TEXT UNIQUE,
  stock_code TEXT, identity_status TEXT NOT NULL DEFAULT '미검증',
  industry TEXT NOT NULL DEFAULT '소재 제조업', demo INTEGER NOT NULL DEFAULT 0,
  watched INTEGER NOT NULL DEFAULT 1, profile TEXT NOT NULL DEFAULT '{}');
@@ -104,6 +104,19 @@ def connection():
 def init():
     with connection() as db:
         db.executescript(SCHEMA)
+        # Different legal entities can have the same Korean company name.
+        legacy=any(row['unique'] and [x['name'] for x in db.execute('PRAGMA index_info('+row['name']+')')]==['name'] for row in db.execute('PRAGMA index_list(companies)'))
+        if legacy:
+            db.execute('PRAGMA foreign_keys=OFF')
+            db.executescript('''BEGIN IMMEDIATE;
+                CREATE TABLE companies_new(id TEXT PRIMARY KEY,name TEXT NOT NULL,corp_code TEXT UNIQUE,
+                  stock_code TEXT,identity_status TEXT NOT NULL DEFAULT '미검증',industry TEXT NOT NULL DEFAULT '소재 제조업',
+                  demo INTEGER NOT NULL DEFAULT 0,watched INTEGER NOT NULL DEFAULT 1,profile TEXT NOT NULL DEFAULT '{}');
+                INSERT INTO companies_new SELECT * FROM companies;
+                DROP TABLE companies;
+                ALTER TABLE companies_new RENAME TO companies;
+                COMMIT;''')
+            db.execute('PRAGMA foreign_keys=ON')
 
 
 def rows(db, sql, args=()):
