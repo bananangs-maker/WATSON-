@@ -1,0 +1,557 @@
+import base64,hashlib,hmac,io,json,os,re,secrets,time,uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlsplit
+from typing import Literal
+from fastapi import FastAPI,HTTPException,Request,Query
+from fastapi.responses import JSONResponse,FileResponse,Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import Field
+from . import db,store,reports,note_analysis
+from .models import StrictModel,CompanyIn,BundleIn,SyncIn,StressIn,timestamp
+from .dart import DartClient,DartError
+from .risk import evaluate,DEFAULT,backtest,GRADE_ORDER
+from .exports import export_report,MIMES,safe_cell
+from .seed import seed
+
+STATIC=Path(__file__).parent/'static'
+SECRET=os.getenv('CI_APP_SECRET') or secrets.token_hex(32)
+LOGIN_ATTEMPTS={}
+
+
+def require_auth():return os.getenv('CI_REQUIRE_AUTH','false').lower()=='true'
+
+
+def valid_session(token):
+    try:
+        exp,sig=token.split('.')
+        return int(exp)>time.time() and hmac.compare_digest(sig,hmac.new(SECRET.encode(),exp.encode(),hashlib.sha256).hexdigest())
+    except (ValueError,AttributeError):return False
+
+
+@asynccontextmanager
+async def lifespan(app):
+    if require_auth() and not os.getenv('CI_APP_PASSWORD'):raise RuntimeError('CI_APP_PASSWORD is required')
+    if require_auth() and not os.getenv('CI_APP_SECRET'):raise RuntimeError('CI_APP_SECRET is required')
+    db.init();seed()
+    task=None
+    if os.getenv('CI_POLL_ENABLED','false').lower()=='true':
+        import asyncio
+        from .scheduler import polling_loop
+        task=asyncio.create_task(polling_loop())
+    try:yield
+    finally:
+        if task:
+            import asyncio
+            task.cancel()
+            try:await task
+            except asyncio.CancelledError:pass
+
+
+app=FastAPI(title='CI Studio API',version='0.1.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+
+
+@app.middleware('http')
+async def protection(request:Request,call_next):
+    path=request.url.path
+    if request.headers.get('content-length','').isdigit() and int(request.headers['content-length'])>8_000_000:
+        return JSONResponse({'detail':'요청 본문 8MB 한도'},status_code=413)
+    if path.startswith('/api/') and path not in ('/api/auth/status','/api/auth/login') and require_auth():
+        if not valid_session(request.cookies.get('ci_session')):return JSONResponse({'detail':'로그인이 필요합니다.'},status_code=401)
+    if request.method in ('POST','PUT','PATCH','DELETE') and path.startswith('/api/'):
+        origin=request.headers.get('origin')
+        if origin and urlsplit(origin).netloc!=request.headers.get('host'):
+            return JSONResponse({'detail':'다른 사이트의 변경 요청은 허용하지 않습니다.'},status_code=403)
+        if 'application/json' not in request.headers.get('content-type',''):
+            return JSONResponse({'detail':'JSON 요청만 허용됩니다.'},status_code=415)
+    response=await call_next(request)
+    response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['Referrer-Policy']='same-origin'
+    response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    response.headers['Cache-Control']='no-store' if path.startswith('/api/') else 'no-cache'
+    return response
+
+
+@app.exception_handler(ValueError)
+async def value_error(request,exc):return JSONResponse({'detail':str(exc)},status_code=422)
+
+
+@app.exception_handler(DartError)
+async def dart_error(request,exc):return JSONResponse({'detail':str(exc),'status':'integration_pending_or_failed'},status_code=409)
+
+
+@app.get('/healthz')
+def health():
+    with db.connection() as conn:conn.execute('SELECT 1').fetchone()
+    return {'status':'ok','version':'0.1.0'}
+
+
+@app.get('/api/auth/status')
+def auth_status(request:Request):return {'required':require_auth(),'authenticated':not require_auth() or valid_session(request.cookies.get('ci_session'))}
+
+
+class Login(StrictModel):
+    password:str=Field(max_length=256)
+
+
+@app.post('/api/auth/login')
+def login(payload:Login,request:Request):
+    ip=request.client.host if request.client else 'unknown';now=time.time()
+    attempts=[t for t in LOGIN_ATTEMPTS.get(ip,[]) if now-t<60]
+    if len(attempts)>=5:raise HTTPException(429,'잠시 후 다시 시도하십시오.')
+    attempts.append(now);LOGIN_ATTEMPTS[ip]=attempts
+    if not require_auth() or hmac.compare_digest(payload.password.encode('utf-8'),os.getenv('CI_APP_PASSWORD','').encode('utf-8')):
+        exp=str(int(now)+8*3600);token=exp+'.'+hmac.new(SECRET.encode(),exp.encode(),hashlib.sha256).hexdigest()
+        res=JSONResponse({'status':'ok'});res.set_cookie('ci_session',token,max_age=8*3600,httponly=True,secure=os.getenv('CI_COOKIE_SECURE','false').lower()=='true',samesite='strict')
+        LOGIN_ATTEMPTS.pop(ip,None);return res
+    raise HTTPException(401,'비밀번호를 확인하십시오.')
+
+
+@app.post('/api/auth/logout')
+def logout():
+    res=JSONResponse({'status':'ok'});res.delete_cookie('ci_session');return res
+
+
+@app.get('/api/companies')
+def companies(q:str='',demo:bool=False,watched:bool=True):
+    with db.connection() as conn:
+        return db.rows(conn,"SELECT * FROM companies WHERE demo=? AND name LIKE ? AND (?=0 OR watched=1) ORDER BY watched DESC,name LIMIT 100",(int(demo),'%'+q+'%',int(watched)))
+
+
+@app.post('/api/companies')
+def add_company(payload:CompanyIn):
+    with db.connection() as conn:
+        old=conn.execute('SELECT * FROM companies WHERE name=?',(payload.name.strip(),)).fetchone()
+        if old:return dict(old)
+        cid='custom-'+uuid.uuid4().hex[:12]
+        conn.execute('INSERT INTO companies(id,name,industry) VALUES(?,?,?)',(cid,payload.name.strip(),payload.industry))
+    return store.company(cid)
+
+
+@app.post('/api/companies/{cid}/watch')
+def watch(cid:str,payload:dict):
+    store.company(cid)
+    with db.connection() as conn:conn.execute('UPDATE companies SET watched=? WHERE id=?',(int(bool(payload.get('watched',True))),cid))
+    return {'status':'updated'}
+
+
+@app.get('/api/company/{cid}')
+def get_company(cid:str):return store.company(cid)
+
+
+@app.put('/api/company/{cid}/profile')
+def update_profile(cid:str,payload:dict):
+    store.company(cid)
+    with db.connection() as conn:conn.execute('UPDATE companies SET profile=? WHERE id=?',(json.dumps(payload,ensure_ascii=False),cid))
+    return {'status':'saved','note':'사용자 입력 프로필이며 공식 사실로 자동 등록되지 않습니다.'}
+
+
+def context_company(cid,demo):
+    c=store.company(cid)
+    if bool(c['demo'])!=demo:raise ValueError('실제/가상 자료 모드가 일치하지 않습니다.')
+    return c
+
+
+@app.get('/api/financials/{cid}')
+def financial_report(cid:str,as_of:str='2026-12-14',year:int=2025,quarter:int=4,period:Literal['annual','quarter','ttm','ytd']='annual',scope:Literal['CFS','OFS']='CFS',exclude_news:bool=True,demo:bool=False):
+    context_company(cid,demo)
+    if not 1990<=year<=2100 or quarter not in (1,2,3,4):raise ValueError('연도/분기 범위 확인 필요')
+    if period=='annual':quarter=4
+    fin=store.financials(cid,as_of,scope,exclude_news,demo)
+    out=fin.report(year,quarter,period)
+    out['series']=fin.series(year,quarter,period,5 if period=='annual' else 8)
+    out['facts']=store.facts(cid,as_of,scope,exclude_news,demo)
+    out['scope']=scope;out['demo']=demo;out['as_of']=as_of
+    return out
+
+
+def dataset_rows(cid,as_of,scope,demo):
+    docs=store.documents(cid,as_of,True,demo);ids=[d['id'] for d in docs if d['scope']==scope and d['source_type'] in ('기업 공시','공공기관 공식 데이터')]
+    if not ids:return []
+    with db.connection() as conn:
+        datasets=db.rows(conn,f"SELECT * FROM note_datasets WHERE company_id=? AND document_id IN ({','.join('?' for _ in ids)}) ORDER BY id",[cid]+ids)
+    return [json.loads(x['data']) for x in datasets]
+
+
+def risk_result(cid,as_of,year,quarter,scope,demo):
+    context_company(cid,demo)
+    fin=store.financials(cid,as_of,scope,True,demo,True)
+    recs=store.records(cid,as_of,True,demo,scope)
+    datasets=dataset_rows(cid,as_of,scope,demo)
+    recs+=note_analysis.risk_signals(datasets,fin,year,quarter)
+    return evaluate(fin,year,quarter,recs,db.setting('risk_config',DEFAULT))
+
+
+@app.get('/api/risk/{cid}')
+def risk_report(cid:str,as_of:str='2026-12-14',year:int=2025,quarter:int=4,scope:Literal['CFS','OFS']='CFS',demo:bool=False):
+    return risk_result(cid,as_of,year,quarter,scope,demo)
+
+
+class RiskRun(StrictModel):
+    as_of:str='2026-12-14'
+    year:int=Field(default=2025,ge=1990,le=2100)
+    quarter:int=Field(default=4,ge=1,le=4)
+    scope:Literal['CFS','OFS']='CFS'
+    demo:bool=False
+
+
+@app.post('/api/risk/{cid}/monitor')
+def monitor(cid:str,payload:RiskRun):
+    r=risk_result(cid,payload.as_of,payload.year,payload.quarter,payload.scope,payload.demo)
+    ctx=f'{payload.scope}:rules-0.1';context=json.dumps(payload.model_dump(),sort_keys=True)
+    with db.connection() as conn:
+        previous=conn.execute('SELECT result FROM risk_runs WHERE company_id=? AND context LIKE ? ORDER BY id DESC LIMIT 1',(cid,'%'+payload.scope+'%')).fetchone()
+        old=json.loads(previous[0]) if previous else None
+        conn.execute('INSERT OR IGNORE INTO risk_runs(company_id,evaluated_at,as_of,context,fingerprint,result) VALUES(?,?,?,?,?,?)',(cid,db.now(),payload.as_of,context,r['fingerprint'],json.dumps(r,ensure_ascii=False)))
+        changed=old is None or old['grade']!=r['grade'] or old.get('event_state')!=r['event_state']
+        if changed:
+            conn.execute('INSERT OR IGNORE INTO alerts(company_id,context,fingerprint,created_at,previous_grade,grade,reason) VALUES(?,?,?,?,?,?,?)',
+                (cid,ctx,r['fingerprint'],db.now(),old['grade'] if old else None,r['grade'],json.dumps([s['title'] for s in r['signals']],ensure_ascii=False)))
+    return {'risk':r,'state':'변경 알림 기록' if changed else '기존 위험 지속 / 중복 알림 없음'}
+
+
+@app.get('/api/alerts')
+def alerts(demo:bool=False):
+    with db.connection() as conn:return db.rows(conn,'SELECT a.*,c.name FROM alerts a JOIN companies c ON c.id=a.company_id WHERE c.demo=? ORDER BY a.id DESC LIMIT 100',(int(demo),))
+
+
+@app.get('/api/risk/{cid}/history')
+def risk_history(cid:str,as_of:str='2026-12-14',scope:Literal['CFS','OFS']='CFS',demo:bool=False):
+    context_company(cid,demo)
+    docs=store.documents(cid,as_of,True,demo);timeline=[];first={}
+    # Distinct publicly available filing dates, never event/postdated data at earlier cutoffs.
+    for cutoff in sorted(set(d['published_at'] for d in docs))[-24:]:
+        fin=store.financials(cid,cutoff,scope,True,demo,True)
+        if not fin.facts:continue
+        y,q=max((f['fiscal_year'],f['quarter']) for f in fin.facts)
+        r=risk_result(cid,cutoff,y,q,scope,demo)
+        for signal in r['signals']:first.setdefault(signal['code'],cutoff)
+        timeline.append({'as_of':cutoff,'year':y,'quarter':q,'grade':r['grade'],'coverage':r['coverage'],
+           'signals':[{**s,'first_observed':first[s['code']]} for s in r['signals']]})
+    return {'timeline':timeline,'limitation':'보존된 공시 버전의 최근 24개 공개 시점. 정정 전 원본 미수집 구간은 복원 불가.'}
+
+
+@app.post('/api/risk/{cid}/stress')
+def stress_test(cid:str,payload:StressIn,as_of:str='2026-12-14',year:int=2025,quarter:int=4,scope:Literal['CFS','OFS']='CFS',demo:bool=False):
+    from .risk import stress
+    context_company(cid,demo)
+    fin=store.financials(cid,as_of,scope,True,demo,True)
+    maturity=[x['payload'] for x in store.records(cid,as_of,True,demo,scope) if x['category']=='maturity' and x['state']=='확인' and x['source_type'] in ('기업 공시','공공기관 공식 데이터') and x['payload'].get('as_of')==f'{year}-{["03-31","06-30","09-30","12-31"][quarter-1]}']
+    return stress(fin.report(year,quarter,'ttm')['values'],maturity,payload.model_dump())
+
+
+@app.post('/api/backtest')
+def test_backtest(payload:dict):return backtest(payload.get('samples',[]))
+
+
+@app.get('/api/risk-config')
+def risk_config():return db.setting('risk_config',DEFAULT)
+
+
+@app.put('/api/risk-config')
+def save_risk_config(payload:dict):
+    if set(payload.get('weights',{}))!=set(DEFAULT['weights']):raise ValueError('가중치 영역 불일치')
+    if set(payload.get('thresholds',{}))!=set(DEFAULT['thresholds']):raise ValueError('임계값 항목 불일치')
+    if any(not isinstance(v,(int,float)) or not 0<=v<=100 for v in payload['weights'].values()) or sum(payload['weights'].values())!=100:raise ValueError('가중치는 0~100, 합계 100 필요')
+    if any(not isinstance(v,(int,float)) or not 0<v<=1000 for v in payload['thresholds'].values()):raise ValueError('임계값 범위 확인')
+    if payload['thresholds']['minimum_coverage']>1:raise ValueError('최소 확보율은 0~1')
+    with db.connection() as conn:conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('risk_config',json.dumps(payload)))
+    return {'status':'saved','model':'rules-0.1 (사용자 설정)'}
+
+
+@app.get('/api/documents')
+def list_documents(company_id:str|None=None,as_of:str='2026-12-14',exclude_news:bool=True,demo:bool=False):
+    return [{k:v for k,v in d.items() if k!='content'} for d in store.documents(company_id,as_of,exclude_news,demo)]
+
+
+@app.get('/api/documents/{did}')
+def document(did:int):
+    with db.connection() as conn:r=conn.execute('SELECT * FROM documents WHERE id=?',(did,)).fetchone()
+    if not r:raise HTTPException(404,'원문 없음')
+    # Return as text in JSON. Never execute raw disclosure HTML.
+    return dict(r)
+
+
+@app.post('/api/import')
+def import_bundle(payload:BundleIn,demo:bool=False):return store.save_bundle(payload,demo)
+
+
+@app.get('/api/records/{cid}')
+def list_records(cid:str,category:str|None=None,as_of:str='2026-12-14',scope:Literal['CFS','OFS']='CFS',exclude_news:bool=True,demo:bool=False):
+    context_company(cid,demo)
+    data=store.records(cid,as_of,exclude_news,demo,scope)
+    return [x for x in data if not category or x['category']==category]
+
+
+@app.get('/api/notes/{cid}')
+def notes(cid:str,as_of:str='2026-12-14',scope:Literal['CFS','OFS']='CFS',q:str='',demo:bool=False,year:int=2025,quarter:int=4):
+    context_company(cid,demo);docs=store.documents(cid,as_of,True,demo);ids=[d['id'] for d in docs if d['scope']==scope]
+    if not ids:return {'notes':[],'screening':[],'datasets':[],'auto_candidates':[],'cross_analysis':[]}
+    with db.connection() as conn:
+        data=db.rows(conn,f"SELECT n.*,d.title document_title,d.url,d.external_id,d.reference_date,d.published_at FROM notes n JOIN documents d ON d.id=n.document_id WHERE n.document_id IN ({','.join('?' for _ in ids)}) AND n.scope=? AND (n.title LIKE ? OR n.body LIKE ? OR n.tables_json LIKE ?)",ids+[scope]+['%'+q+'%']*3)
+        ds=db.rows(conn,f"SELECT * FROM note_datasets WHERE document_id IN ({','.join('?' for _ in ids)})",ids)
+    for d in ds:d['data']=json.loads(d['data']);d['analysis']=note_analysis.analyse(d['data'])
+    latest=max(((f['fiscal_year'],f['quarter']) for f in store.facts(cid,as_of,scope,True,demo)),default=(2025,4))
+    return {'notes':data,'screening':note_analysis.scan(data),'datasets':ds,
+      'auto_candidates':[candidate for note in data for candidate in note_analysis.automatic_datasets(note)],
+      'cross_analysis':note_analysis.cross_analysis(store.financials(cid,as_of,scope,True,demo),year,quarter,[d['data'] for d in ds])}
+
+
+@app.get('/api/note/{nid}/candidates')
+def note_candidates(nid:int):
+    with db.connection() as conn:n=conn.execute('SELECT * FROM notes WHERE id=?',(nid,)).fetchone()
+    if not n:raise HTTPException(404,'주석 없음')
+    return {'note':dict(n),'candidates':note_analysis.propose(dict(n))}
+
+
+@app.post('/api/note-datasets')
+def save_note_dataset(payload:dict):
+    data=note_analysis.validate_dataset(payload)
+    if data['definition']=='원문 집계 기준 검토 필요':raise ValueError('원문의 집계 기준을 확인해 입력하십시오.')
+    with db.connection() as conn:
+        note=conn.execute('SELECT n.*,d.company_id FROM notes n JOIN documents d ON d.id=n.document_id WHERE n.id=?',(data['note_id'],)).fetchone()
+        if not note or note['document_id']!=data['document_id'] or note['scope']!=data['scope']:raise ValueError('주석·문서·범위 연결 불일치')
+        cur=conn.execute('INSERT INTO note_datasets(company_id,document_id,note_id,data,created_at,review_status) VALUES(?,?,?,?,?,?)',
+         (note['company_id'],data['document_id'],data['note_id'],json.dumps(data,ensure_ascii=False),db.now(),'사용자 검토 확인'))
+        did=cur.lastrowid
+    return {'id':did,'analysis':note_analysis.analyse(data)}
+
+
+@app.get('/api/note-datasets/{did}')
+def get_note_dataset(did:int):
+    with db.connection() as conn:r=conn.execute('SELECT * FROM note_datasets WHERE id=?',(did,)).fetchone()
+    if not r:raise HTTPException(404,'데이터셋 없음')
+    out=dict(r);out['data']=json.loads(r['data']);out['analysis']=note_analysis.analyse(out['data']);return out
+
+
+@app.get('/api/note-datasets/{did}/compare')
+def compare_note_datasets(did:int,as_of:str='2026-12-14'):
+    selected=get_note_dataset(did);c=store.company(selected['company_id']);data=selected['data']
+    with db.connection() as conn:
+        allsets=db.rows(conn,"""SELECT n.*,c.name,d.published_at FROM note_datasets n
+         JOIN documents d ON d.id=n.document_id JOIN companies c ON c.id=n.company_id
+         WHERE c.demo=? AND d.published_at<=? ORDER BY n.id""",(c['demo'],timestamp(as_of)))
+    peers=[]
+    for other in allsets:
+        if other['company_id']==selected['company_id']:continue
+        candidate=json.loads(other['data'])
+        result=note_analysis.analyse(data,peer_datasets=[candidate])['peers'][0]
+        peers.append({**result,'company':other['name'],'dataset_id':other['id'],'document_id':other['document_id'],
+           'rows':candidate['rows'] if result['comparable'] else []})
+    return {'selected':data,'peers':peers,'note':'집계 기준 명칭까지 일치하는 자료만 비교합니다. 동일 명칭이라도 원문 의미는 추가 확인이 필요합니다.'}
+
+
+@app.get('/api/integrations')
+def integrations():
+    key=bool(os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY'))
+    return {'sources':[
+      {'name':'OpenDART','status':'키 설정됨 / 실제 수집 검증 필요' if key else '연동 대기','implemented':True,'needs':'DART_API_KEY','url':'https://opendart.fss.or.kr/','scope':'기업 식별·공시·전체 계정·공시 원문'},
+      {'name':'KIPRIS Plus','status':'API 미연동 / 근거 등록 가능','implemented':False,'needs':'상품 승인 및 API 명세·키','url':'https://plus.kipris.or.kr/','scope':'특허 서지·법적 상태'},
+      *[{'name':n,'status':'전용 API 미연동','implemented':False,'needs':'접근조건 검토 및 설정','url':url,'scope':scope} for n,url,scope in [('KIND','https://kind.krx.co.kr/','거래소 공시'),('KOSIS','https://kosis.kr/','산업통계'),('ECOS','https://ecos.bok.or.kr/','거시통계'),('NTIS','https://www.ntis.go.kr/','국가 연구과제')]],
+      {'name':'AI 리서치','status':'미연동 / 규칙 기반 초안 사용','implemented':False,'needs':'모델 및 비용 정책 설정','url':'','scope':'근거 수집 결과의 해석'}],
+      'storage':{'data_dir_configured':bool(os.getenv('CI_DATA_DIR')),'persistent_disk_required':True,'note':'Render 무료 웹서비스 로컬 파일은 영구 저장되지 않습니다.'},
+      'cost_control':{'dart_daily_limit':int(os.getenv('DART_DAILY_LIMIT','500')),'automatic_paid_upgrade':False}}
+
+
+@app.post('/api/dart/companies')
+async def sync_companies():return await DartClient().companies()
+
+
+@app.post('/api/dart/financials')
+async def sync_financials(payload:SyncIn):
+    with db.connection() as conn:j=conn.execute('INSERT INTO jobs(started_at,operation,status) VALUES(?,?,?)',(db.now(),'OpenDART 재무','running')).lastrowid
+    try:
+        result=await DartClient().sync(payload.company_id,payload.year,payload.quarter,payload.scope)
+    except DartError as e:
+        with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',('failed',db.now(),str(e),j))
+        raise
+    with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',('completed',db.now(),json.dumps(result,ensure_ascii=False),j))
+    return result
+
+
+class SourceRequest(StrictModel):
+    company_id:str
+    receipt:str=Field(pattern=r'^\d{14}$')
+    scope:Literal['CFS','OFS']='CFS'
+
+
+@app.post('/api/dart/document')
+async def sync_source(payload:SourceRequest):return await DartClient().document(payload.company_id,payload.receipt,payload.scope)
+
+
+class CollectRequest(StrictModel):
+    company_id:str
+    start_year:int=Field(ge=2015,le=2100)
+    end_year:int=Field(ge=2015,le=2100)
+    scope:Literal['CFS','OFS']='CFS'
+    include_notes:bool=True
+
+
+@app.post('/api/dart/collect')
+async def collect(payload:CollectRequest):
+    if not 0<=payload.end_year-payload.start_year<=9:raise ValueError('최대 10개년 수집')
+    client=DartClient();results=[]
+    for year in range(payload.start_year,payload.end_year+1):
+        try:
+            r=await client.sync(payload.company_id,year,4,payload.scope)
+            if payload.include_notes and r.get('receipt'):r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope)
+            results.append({'year':year,**r})
+        except DartError as e:results.append({'year':year,'status':'failed','reason':str(e)});break
+    return {'results':results,'status':'completed' if len(results)==payload.end_year-payload.start_year+1 and all(r['status']!='failed' for r in results) else 'partial_or_pending'}
+
+
+@app.get('/api/jobs')
+def jobs():
+    with db.connection() as conn:return db.rows(conn,'SELECT * FROM jobs ORDER BY id DESC LIMIT 50')
+
+
+@app.get('/api/templates')
+def templates():
+    with db.connection() as conn:data=db.rows(conn,'SELECT id,name,sections,created_at,review_status FROM templates ORDER BY id')
+    for t in data:t['sections']=json.loads(t['sections'])
+    return data
+
+
+class TemplateIn(StrictModel):
+    name:str=Field(min_length=1,max_length=150)
+    docx_base64:str|None=Field(default=None,max_length=7_000_000)
+    sections:list[dict]|None=None
+
+
+@app.post('/api/templates')
+def create_template(payload:TemplateIn):return reports.import_template(payload.name,payload.docx_base64,payload.sections)
+
+
+class ReportRequest(StrictModel):
+    company_id:str
+    start_year:int=Field(default=2021,ge=1990,le=2100)
+    end_year:int=Field(default=2025,ge=1990,le=2100)
+    as_of:str='2026-12-14'
+    scope:Literal['CFS','OFS']='CFS'
+    exclude_news:bool=True
+    sections:list[str]|None=None
+    peer_ids:list[str]=Field(default_factory=list,max_length=10)
+    template_id:int|None=1
+
+
+@app.post('/api/reports')
+def create_report(payload:ReportRequest):
+    timestamp(payload.as_of)
+    context=payload.model_dump(exclude={'template_id'})
+    return reports.create_report(context,payload.template_id)
+
+
+@app.get('/api/reports')
+def report_list(demo:bool=False):
+    with db.connection() as conn:return db.rows(conn,'SELECT r.*,c.name,(SELECT MAX(version) FROM report_versions v WHERE v.report_id=r.id) version FROM reports r JOIN companies c ON c.id=r.company_id WHERE c.demo=? ORDER BY r.id DESC',(int(demo),))
+
+
+@app.get('/api/reports/{rid}')
+def get_report(rid:int,version:int|None=None):return reports.get_version(rid,version)
+
+
+@app.get('/api/reports/{rid}/versions')
+def get_versions(rid:int):
+    with db.connection() as conn:return db.rows(conn,'SELECT version,created_at,reason FROM report_versions WHERE report_id=? ORDER BY version',(rid,))
+
+
+@app.get('/api/reports/{rid}/diff')
+def diff(rid:int,v1:int,v2:int):return reports.compare(rid,v1,v2)
+
+
+class EditReport(StrictModel):
+    expected_version:int
+    sections:list[dict]
+    reason:str=Field(default='사용자 직접 편집',max_length=300)
+
+
+def validate_blocks(sections):
+    allowed={k for k,v in reports.SECTIONS}|{'executive_summary'}
+    if len(sections)>20:raise ValueError('보고서 항목 한도')
+    for s in sections:
+        if s.get('key') not in allowed or not isinstance(s.get('blocks'),list):raise ValueError('보고서 항목 구조 확인')
+        if len(s['blocks'])>200:raise ValueError('보고서 블록 한도')
+        for b in s['blocks']:
+            if b.get('type') not in ('paragraph','table','chart'):raise ValueError('문단·표·차트만 허용')
+            if b['type']=='paragraph' and not isinstance(b.get('text'),str):raise ValueError('문단 텍스트 필요')
+            if b['type']=='table' and (not b.get('headers') or len(b['headers'])>20 or len(b.get('rows',[]))>500):raise ValueError('표 크기 확인')
+            if b['type']=='chart':
+                n=len(b.get('categories',[]))
+                if not 1<=n<=100 or not 1<=len(b.get('series',[]))<=15:raise ValueError('차트 크기 확인')
+                for series in b['series']:
+                    if len(series.get('values',[]))!=n:raise ValueError('차트 범주와 값 개수 불일치')
+                    import math
+                    if any(v is not None and (not isinstance(v,(int,float)) or not math.isfinite(v)) for v in series['values']):raise ValueError('차트 값은 숫자 또는 null')
+
+
+@app.put('/api/reports/{rid}')
+def edit_report(rid:int,payload:EditReport):
+    old=reports.get_version(rid);validate_blocks(payload.sections)
+    current={s['key']:s for s in old['sections']}
+    for section in payload.sections:
+        if section!=current.get(section['key']):section['edited']=True
+    sources=sorted(set(old['source_ids']+[i for s in payload.sections for b in s['blocks'] for i in b.get('source_ids',[])]))
+    return reports.append_version(rid,old['context'],payload.sections,sources,payload.reason,payload.expected_version)
+
+
+class RefreshRequest(StrictModel):
+    as_of:str|None=None
+    keys:list[str]|None=None
+    overwrite_edited:bool=False
+
+
+@app.post('/api/reports/{rid}/refresh')
+def refresh_report(rid:int,payload:RefreshRequest):return reports.refresh(rid,payload.as_of,payload.keys,payload.overwrite_edited)
+
+
+class NoteInsert(StrictModel):
+    dataset_id:int
+    section_key:str='financial'
+    include_table:bool=True
+    include_chart:bool=True
+    include_analysis:bool=True
+
+
+@app.post('/api/reports/{rid}/insert-note')
+def insert_note(rid:int,payload:NoteInsert):
+    report=reports.get_version(rid);ds=get_note_dataset(payload.dataset_id);d=ds['data'];a=ds['analysis']
+    if ds['company_id']!=report['company_id']:raise ValueError('주석과 보고서의 기업이 다릅니다.')
+    if d['scope']!=report['context']['scope']:raise ValueError('연결·별도 범위 불일치')
+    with db.connection() as conn:source=conn.execute('SELECT published_at FROM documents WHERE id=?',(d['document_id'],)).fetchone()
+    if source['published_at']>timestamp(report['context']['as_of']):raise ValueError('보고서 기준일 이후 공개된 주석')
+    target=next((s for s in report['sections'] if s['key']==payload.section_key),None)
+    if not target:raise ValueError('보고서 항목 없음')
+    sid=[d['document_id']]
+    if payload.include_analysis:
+        st=a['report_structure']
+        for title,text,kind in [('확인된 사실',st['fact'],'fact'),('과거 대비 변화',json.dumps(st['change'],ensure_ascii=False),'calculated'),('변화의 의미',st['interpretation'],'interpretation'),('경쟁사 수준',json.dumps(st['peer'],ensure_ascii=False) or '동일 기준 자료 미확보','interpretation'),('기회 및 위험',st['opportunity_risk'],'interpretation'),('재원산업 시사점',st['jaewon'],'implication'),('추가 확인','; '.join(st['followup']),'interpretation'),('원문 위치',st['source'],'fact')]:
+            target['blocks'].append(reports.paragraph(title+': '+text,kind,sid))
+    if payload.include_table:target['blocks'].append(reports.table(['항목']+d['periods'],[[r['label']]+[v if v is not None else '미확인' for v in r['values']] for r in d['rows']],'fact',sid))
+    if payload.include_chart:
+        chart=a['charts'][0];target['blocks'].append({'type':'chart','title':chart['title']+' ('+d['unit']+')','categories':chart['categories'],'series':chart['series'],'source_ids':sid,'classification':'calculated'})
+    target['edited']=True
+    return reports.append_version(rid,report['context'],report['sections'],sorted(set(report['source_ids']+sid)),'주석 분석 삽입',report['version'])
+
+
+@app.get('/api/reports/{rid}/export/{kind}')
+def export(rid:int,kind:Literal['docx','pptx','xlsx','pdf'],version:int|None=None):
+    report=reports.get_version(rid,version)
+    data=export_report(report,kind)
+    return Response(data,media_type=MIMES[kind],headers={'Content-Disposition':f'attachment; filename="CI_Report_{rid}_v{report["version"]}.{kind}"'})
+
+
+@app.get('/api/financials/{cid}/csv')
+def export_csv(cid:str,as_of:str='2026-12-14',scope:Literal['CFS','OFS']='CFS',demo:bool=False):
+    import csv
+    context_company(cid,demo);stream=io.StringIO();writer=csv.writer(stream)
+    keys=['metric','fiscal_year','quarter','basis','scope','value','state','document_id','locator','published_at']
+    writer.writerow(keys)
+    for f in store.facts(cid,as_of,scope,True,demo):writer.writerow([safe_cell(f[k]) for k in keys])
+    return Response(stream.getvalue().encode('utf-8-sig'),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="financial_facts.csv"'})
+
+
+@app.get('/')
+def index():return FileResponse(STATIC/'index.html')
+
+
+app.mount('/static',StaticFiles(directory=str(STATIC)),name='static')

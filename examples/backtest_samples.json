@@ -1,0 +1,1 @@
+{"samples":[{"company_id":"SYNTHETIC-CRISIS","as_of":"2024-01-01","event_date":"2024-06-01","followup_until":"2025-01-01","grade":"경계"},{"company_id":"SYNTHETIC-HEALTHY","as_of":"2024-01-01","event_date":null,"followup_until":"2025-01-01","grade":"정상"}]}

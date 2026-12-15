@@ -1,3 +1,105 @@
 # CI Studio
 
-기업조사 및 재무제표 주석 분석 도구. Render 무료 시연용 배포.
+제조업 경영기획 부서의 기업조사 보고서 작성 웹 애플리케이션. FPA Studio와 별도 프로젝트입니다.
+
+**버전 0.1.0, 2026-12-14. 실제 실행 가능한 초기 구현입니다. 모든 외부 소스가 연동되거나 모든 기업의 주석이 자동 검증된 완성 서비스는 아닙니다.**
+
+## 구현한 업무
+
+- 10개 항목 기업조사 초안과 Executive Summary 생성
+- 기존 Word 양식 등록 및 위치표시자 재사용
+- 문단·표·차트 데이터 직접 편집, 항목별 재작성, 버전 비교
+- 갱신 시 사용자 편집 보존과 별도 갱신 후보 검토
+- Word, PPT, Excel, PDF 출력. Word/PPT 차트에 원자료 XLSX 포함
+- 연간·개별 분기·YTD·TTM 재무 계산, 연결·별도 및 공개 시점 분리
+- 원문·수치·기준일·공개일·출처 유형·정정 이력 보존
+- OpenDART 고유번호, 전체 재무계정, 공시검색·원문 수집 어댑터
+- HTML/XML 주석 목차·본문·표 추출, 연결·별도 주석 분리
+- 전체 주석 중요 단서 탐색, 명확한 기간·단위 표의 자동 정량분석 후보 생성
+- 검토한 주석의 구성비·변화율·%p·CAGR·HHI·합계 검증·교차 검토
+- 주석 차트 6종 표시, 선택한 표·차트·8단계 분석 문단의 보고서 삽입
+- 규칙 기반 EWS, 공개 시점 재현, 만기별 스트레스, 경보 중복 방지
+- 검토된 공식 주석의 연체·재고평가·보증/담보 증가 신호를 EWS에 연결
+- 인력·기술·특허·품질·동향·관계의 근거 등록 및 비교
+- 로그인 보호, 호출 상한·캐시·재시도, 원문 ZIP/외부 엔티티 제한
+- 선택적 정기 수집, 수집 CLI, SQLite 일관 백업, Render 배포 구성
+
+## 실행
+
+Python 3.12 권장. 프로젝트 루트에서 실행합니다.
+
+```bash
+python -m venv .venv
+# Linux/macOS:
+. .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn ci_studio.app:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+브라우저에서 http://localhost:8000 을 엽니다. 로컬 기본 실행에는 로그인 보호가 없습니다. 외부 공개 운영에는 아래 인증 설정이 필수입니다. SQLite 구조이므로 workers=1을 유지하십시오.
+
+## 처음 확인할 흐름
+
+1. 기본 실제 자료 모드에서 출처 목록을 확인합니다. 동진쎄미켐 공식 사업보고서의 **2023~2025년 연결 수치 발췌 39개**만 기본 포함합니다. 2021~2022년과 현금흐름/주석 전체가 수집된 것으로 표시하지 않습니다.
+2. API 키가 없으면 `가상 데이터 보기`에서 계산·주석·보고서를 검증할 수 있습니다. 실제 기업과 무관한 A/B/C 합성 데이터입니다.
+3. 보고서 메뉴에서 기간과 10개 항목을 선택하고 초안을 생성합니다.
+4. 문단/표를 직접 수정하고 저장한 뒤 최신 근거 반영, 버전 비교를 확인합니다.
+5. 주석 화면에서 표를 검토하고 데이터셋을 보고서에 삽입합니다.
+6. Word/PPT/Excel/PDF로 출력합니다.
+
+## Render
+
+[RENDER_DEPLOYMENT.md](RENDER_DEPLOYMENT.md)를 따르십시오.
+
+- `render.yaml`: 기본 무료 시연 구성. `/tmp/ci-studio`의 DB·원문·버전은 절전·재시작·재배포 후 소실될 수 있음
+- `render.demo.yaml`: 동일한 무료 시연 구성의 별도 서비스명 예시
+- Dockerfile 및 `/healthz` 포함
+- 배포 대상은 `bananangs-maker/WATSON-`이며 무료 웹 서비스만 사용합니다. 실제 배포 결과는 Render Dashboard에서 확인합니다.
+
+## 서버 환경변수
+
+| 변수 | 기본/용도 |
+|---|---|
+| CI_DATA_DIR | `./data`, Render 운영은 `/var/data` |
+| CI_REQUIRE_AUTH | 로컬 false, Render true |
+| CI_APP_PASSWORD | 인증 사용 시 필수. Render 환경변수로 설정 |
+| CI_APP_SECRET | 인증 사용 시 필수. Blueprint에서 생성 |
+| CI_COOKIE_SECURE | 로컬 HTTP false, Render HTTPS true |
+| DART_API_KEY | OpenDART 40자리 인증키. 발급/환경 설정 필요 |
+| DART_DAILY_LIMIT | 앱 자체 일일 상한 500회 |
+| CI_ENABLE_DEMO | 가상 검증 자료 생성 true |
+| CI_POLL_ENABLED | 정기 수집 기본 false. true일 때 서비스가 실행 중인 동안만 동작 |
+| CI_POLL_SECONDS | 기본 21600초, 최소 3600초 |
+
+키는 채팅·프런트엔드·Git·수집 로그에 넣지 마십시오. KIPRIS/AI는 현재 미연동이므로 키만 추가해도 작동하지 않습니다.
+
+## Word 양식
+
+`.docx`의 별도 문단에 `{{financial}}`처럼 위치표시자를 넣습니다. 주변 서식은 유지하며 해당 위치에 분석 내용을 삽입합니다. 항목 위치표시자는 `overview, business, financial, rd, technology, quality, trends, risks, comparison, implications`입니다. `{{company}}`, `{{report_date}}`, `{{executive_summary}}`도 지원합니다. 표시자가 없는 양식은 기존 내용 뒤에 보고서를 추가합니다. 표 셀 내 블록 위치표시자, 임의 Word 문서의 항목 의미 자동 추론 및 복잡한 문서 레이아웃 복제는 후속 작업입니다.
+
+## 실제 연동·검증이 남은 항목
+
+| 항목 | 현재 상태 |
+|---|---|
+| OpenDART 실사용 인증키 호출 | 환경에 키 없음. HTTP 응답/캐시/오류 처리는 모의 전송 검사 완료 |
+| KIPRIS Plus / KIND 전용 API / KOSIS / ECOS / NTIS | 전용 API 미연동. 출처와 대기 상태를 명시 |
+| AI 자동 웹 조사·비정형 의미 추출 | 미연동. 현재 저장된 근거 검색 및 규칙 초안 |
+| 임의 XBRL 택사노미·PDF/OCR 전체 자동화 | 미구현. 표준계정 JSON 및 DART XML/HTML부터 지원 |
+| 임의 병합표·당기/전기/분기 문맥 자동 확정 | 검토 필요로 보존. 모호한 표 수치를 확정값으로 만들지 않음 |
+| 엔켐 사전 탐지 검증 / 다기업 오경보·탐지율 | 공식 원문·사건 전 자료 확보 후 수행 필요. 검증 결과 미표시 |
+| 산업별 점수 실증 보정 / Z/O/F/M 통계모델 | 미구현. 현재 설명 가능한 초기 규칙 모델 |
+| 실제 Microsoft Word/PPT에서 Edit Data 조작 | 네이티브 OOXML·내장 XLSX 구조 검사. Microsoft 앱 조작 미검증 |
+| 수평 확장 / 다중 사용자 권한 분리 | 미구현. 현재 공통 비밀번호 기반 단일 업무공간 |
+
+정기 수집은 현재 분기 이전의 마지막 달력 분기를 대상으로 하며 12월 결산 법인을 기본 가정합니다. 별도 서버 Cron을 추가하면 영구 디스크를 공유할 수 없으므로 이 버전에서는 같은 실행 서비스의 선택적 폴링이나 Shell CLI를 사용합니다.
+
+## 검사
+
+```bash
+python -m unittest discover -s tests -v
+node --check ci_studio/static/app.js
+python scripts/verify_exports.py /tmp/ci-exports
+```
+
+검증 범위와 제한은 [TEST_REPORT.md](TEST_REPORT.md), 계산 규칙은 [ANALYSIS_METHODOLOGY.md](ANALYSIS_METHODOLOGY.md)에 기록합니다.

@@ -1,0 +1,141 @@
+"""Explainable experimental rule model, never a probability of default."""
+import hashlib
+import json
+from .finance import div, minus, plus, shift
+
+VERSION='rules-0.1'
+DEFAULT = {'weights':{'liquidity':25,'cashflow':25,'debt':20,'working_capital':10,'investment':10,'accounting':10},
+ 'thresholds':{'cash_coverage':0.5,'current_ratio':100,'interest_coverage':1,'net_debt_ebitda':5,
+               'receivables_gap':20,'inventory_gap':20,'minimum_coverage':0.6}}
+GROUPS={'liquidity':'유동성','cashflow':'현금흐름','debt':'채무상환','working_capital':'운전자본','investment':'투자·조달','accounting':'회계·감사'}
+GRADE_ORDER={'정상':0,'관심':1,'주의':2,'경계':3,'심각':4,'평가 유보':-1}
+
+
+def evaluate(fin,year,quarter,records,config=None):
+    config=config or DEFAULT
+    t=config['thresholds']
+    r=fin.report(year,quarter,'ttm')
+    v=r['values']; rules=[]
+    def rule(code,group,title,known,trigger,severity,observed,criterion,sources=None):
+        rules.append({'code':code,'group':group,'title':title,'evaluable':bool(known),
+         'triggered':bool(known and trigger),'severity':severity if known and trigger else 0,
+         'observed':observed,'criterion':criterion,'source_ids':sources or r['source_ids']})
+    cc=v['cash_coverage']; cr=v['current_ratio']
+    rule('L01','liquidity','12개월 만기 대비 현금 부족',cc is not None,cc is not None and cc<t['cash_coverage'],80,cc,f"현금/12개월 만기 < {t['cash_coverage']}")
+    rule('L02','liquidity','유동자산의 유동부채 미달',cr is not None,cr is not None and cr<t['current_ratio'],50,cr,f"유동비율 < {t['current_ratio']}%")
+    quarters=[fin.report(*shift(year,quarter,-i),'quarter') for i in range(4)]
+    cfos=[x['values']['cfo'] for x in quarters]
+    known=all(x is not None for x in cfos)
+    rule('C01','cashflow','4분기 연속 영업현금흐름 적자',known,known and all(x<0 for x in cfos),85,cfos,'개별 분기 CFO < 0, 연속 4회',sorted(set(s for x in quarters for s in x['source_ids'])))
+    rule('C02','cashflow','이익과 현금흐름 괴리',v['operating_profit'] is not None and v['cfo'] is not None,
+         v['operating_profit'] is not None and v['cfo'] is not None and v['operating_profit']>0 and v['cfo']<0,65,{'영업이익':v['operating_profit'],'CFO':v['cfo']},'TTM 영업이익 > 0 & TTM CFO < 0')
+    ic=v['interest_coverage']; nd=v['net_debt_ebitda']
+    rule('D01','debt','영업이익의 이자비용 미충당',ic is not None,ic is not None and ic<t['interest_coverage'],75,ic,f"이자보상배율 < {t['interest_coverage']}")
+    rule('D02','debt','현금창출력 대비 순차입 과다',nd is not None,nd is not None and nd>t['net_debt_ebitda'],60,nd,f"순차입금/TTM EBITDA > {t['net_debt_ebitda']}; EBITDA≤0 별도 검토")
+    ebitda=v['ebitda']; net=v['net_debt']
+    rule('D03','debt','EBITDA 적자와 순차입 동시 발생',ebitda is not None and net is not None,ebitda is not None and net is not None and ebitda<=0 and net>0,85,{'EBITDA':ebitda,'순차입':net},'TTM EBITDA ≤ 0 & 순차입금 > 0')
+    revenue_growth=fin.growth('revenue',year,quarter,'ttm')
+    for code,metric,key in [('W01','receivables','receivables_gap'),('W02','inventory','inventory_gap')]:
+        growth=fin.growth(metric,year,quarter,'ttm')
+        gap=minus(growth,revenue_growth)
+        rule(code,'working_capital','매출 대비 '+('채권' if metric=='receivables' else '재고')+' 증가 과다',gap is not None,gap is not None and gap>t[key],55,gap,f'전년동기 증가율 격차 > {t[key]}%p')
+    fcf=v['fcf']; cff=v['cff']
+    rule('I01','investment','FCF 적자와 외부조달 동시 확대',fcf is not None and cff is not None,fcf is not None and cff is not None and fcf<0 and cff>0,65,{'FCF':fcf,'재무CF':cff},'TTM FCF < 0 & 재무CF > 0')
+    audits=[x for x in records if x['category']=='audit' and x['state']=='확인' and x['source_type'] not in ('언론 보도','사용자 입력')]
+    audit=audits[-1]['payload'] if audits else None
+    rule('A01','accounting','계속기업 불확실성 또는 비적정 의견',audit is not None, bool(audit and (audit.get('going_concern') or audit.get('opinion') not in ('적정',None))),90,audit,'공식 감사 검토에서 계속기업 불확실성 또는 비적정 의견', [audits[-1]['document_id']] if audits else [])
+    for note in records:
+        if note.get('category')=='note_signal' and note.get('state')=='확인' and note.get('source_type') in ('기업 공시','공공기관 공식 데이터'):
+            p=note['payload']
+            if p['group'] in GROUPS:
+                rule(p['code'],p['group'],p['title'],True,True,p['severity'],p['observed'],p['criterion'],[note['document_id']])
+    area={}
+    for group in GROUPS:
+        available=[x for x in rules if x['group']==group and x['evaluable']]
+        area[group]={'label':GROUPS[group],'score':max((x['severity'] for x in available),default=None),
+                     'coverage':len(available)/len([x for x in rules if x['group']==group])}
+    weights=config['weights']; total=sum(weights.values())
+    coverage=sum(weights[k]*area[k]['coverage'] for k in weights)/total
+    score=None; grade='평가 유보'
+    if coverage>=t['minimum_coverage']:
+        # Missing areas remain uncertainty; renormalize only observed areas and expose coverage.
+        observed=sum(weights[k] for k in weights if area[k]['score'] is not None)
+        score=round(sum(weights[k]*(area[k]['score'] or 0) for k in weights)/observed,1)
+        grade=next(g for cutoff,g in [(20,'정상'),(35,'관심'),(50,'주의'),(70,'경계'),(101,'심각')] if score<cutoff)
+        if (any(x['triggered'] and x['group']=='liquidity' for x in rules)
+            and any(x['triggered'] and x['group']=='cashflow' for x in rules)):
+            grade=max([grade,'경계'],key=GRADE_ORDER.get)
+    events=[x for x in records if x['category']=='event' and x['payload'].get('event_type') in ('default','rehabilitation') and x['state']=='확인' and x['source_type'] in ('기업 공시','공공기관 공식 데이터')]
+    result={'version':VERSION,'grade':grade,'score':score,'coverage':round(coverage*100,1),
+      'areas':area,'rules':rules,'signals':[x for x in rules if x['triggered']],
+      'event_state':events[-1]['payload'] if events else None,
+      'config':config,'context':{'year':year,'quarter':quarter,'scope':fin.facts[0]['scope'] if fin.facts else None},
+      'limitations':['실증 검증 전 초기 규칙 모델', '위험점수는 부도확률이 아닙니다.',
+        '미확인·추정·사용자 입력·뉴스 자료는 확정 재무위험 산식에서 제외됩니다.',
+        '표본 기반 오경보율·탐지율·업종 임계값 검증은 아직 수행하지 않았습니다.']}
+    result['fingerprint']=hashlib.sha256(json.dumps({'values':v,'evidence':r['source_ids'],'rules':rules,'events':events,'config':config},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    return result
+
+
+def stress(v,maturities,assumptions):
+    """User scenarios only. Never distribute undisclosed debt across months."""
+    required=['available_cash','revenue','cfo','capex','interest','receivables','inventory']
+    missing=[k for k in required if v.get(k) is None]
+    if missing:
+        return {'status':'insufficient','missing':missing,'points':[], 'method':'TTM 기반 사용자 가정 시뮬레이션'}
+    cash=v['available_cash']; a=assumptions
+    annual_delta=-(v['revenue']*a['sales_decline']*a['contribution_margin'])
+    annual_delta-=v['revenue']*a['margin_decline']
+    annual_delta-=v['revenue']*a['raw_material_share']*a['raw_material_rise']
+    extra_wc=v['revenue']/365*a['extra_dso']+v['inventory']*a['inventory_rise']
+    annual_interest=v['interest']+a['floating_debt']*a['rate_rise']
+    # CFO already includes historical operating interest; subtract only incremental interest.
+    annual_cash=v['cfo']+annual_delta-v['capex']*a['capex_multiplier']-(annual_interest-v['interest'])
+    points=[]
+    for months in [3,6,12]:
+        # Only explicitly cumulative disclosed buckets. No 12-month-only allocation to 3/6.
+        bucket=next((x for x in maturities if x.get('months')==months and x.get('cumulative') is True),None)
+        if bucket is None:
+            points.append({'months':months,'balance':None,'reason':'해당 누적 만기 구간의 공시값 미확인'}); continue
+        due=bucket['principal']; cb=a['cb_put'] if months>=a['cb_put_month'] else 0
+        if bucket.get('includes_cb_put'):
+            cb=0
+        funds=cash+annual_cash*months/12-extra_wc-due*(1-a['refinance_ratio'])-cb
+        funds+=a['confirmed_credit']+a['additional_funding']
+        points.append({'months':months,'balance':funds,'principal':due,'assumption':'연간 현금흐름 균등 발생 및 운전자본 충격 선반영 가정'})
+    return {'status':'estimated','points':points,'assumptions':a,
+       'formula':'사용가능현금 + 조정 연간 CFO×기간 - 조정 CAPEX×기간 - 추가이자×기간 - 운전자본충격 - 만기원금×(1-차환율) - 추가 CB풋 + 확정한도 + 가정조달',
+       'caveats':['추정 자금 과부족이며 기업 생존기간이 아닙니다.','확정한도·추가조달은 사용자 가정입니다. 원문 확인 필요.','공시되지 않은 3·6개월 만기를 임의로 배분하지 않습니다.','CB 풋이 만기원금에 포함되면 중복 반영하지 않습니다.']}
+
+
+def backtest(samples):
+    """One independent evaluation per entity/cutoff. Reject post-event cutoffs."""
+    seen=set(); tp=fp=tn=fn=0; leads=[]; details=[]
+    from datetime import date
+    for s in samples:
+        identity=(s['company_id'],s['as_of'])
+        if identity in seen:
+            raise ValueError('동일 기업·기준일 중복 표본')
+        seen.add(identity)
+        cutoff=date.fromisoformat(s['as_of']); event=date.fromisoformat(s['event_date']) if s.get('event_date') else None
+        if event and cutoff>=event:
+            raise ValueError('사건 발생 이전 기준일만 허용')
+        observed=date.fromisoformat(s['followup_until'])
+        if observed<cutoff:
+            raise ValueError('추적종료일이 분석일보다 빠릅니다.')
+        # Fixed 365-day outcome horizon to prevent all negatives becoming false alarms.
+        complete=(observed-cutoff).days>=365
+        positive=event is not None and 0<(event-cutoff).days<=365 and event<=observed
+        if not positive and not complete:
+            details.append({**s,'excluded':'365일 추적 미완료'}); continue
+        alert=GRADE_ORDER.get(s['grade'],-1)>=GRADE_ORDER['경계']
+        if s['grade']=='평가 유보':
+            details.append({**s,'excluded':'평가 유보'}); continue
+        if positive and alert: tp+=1; leads.append((event-cutoff).days)
+        elif positive: fn+=1
+        elif alert: fp+=1
+        else: tn+=1
+        details.append({**s,'positive_365d':positive,'alert':alert})
+    return {'tp':tp,'fp':fp,'tn':tn,'fn':fn,'recall':div(tp,tp+fn),'false_positive_rate':div(fp,fp+tn),
+        'lead_days':leads,'details':details,'horizon_days':365,
+        'note':'사용자가 제공한 결과 표본 집계. 실증 검증 완료 또는 통계적 보정의 근거가 아닙니다.'}

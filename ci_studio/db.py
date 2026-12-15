@@ -1,0 +1,116 @@
+"""Append-only evidence store. No network or secrets in persisted records."""
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = '''
+CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
+INSERT OR IGNORE INTO schema_version VALUES(1);
+CREATE TABLE IF NOT EXISTS companies(
+ id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, corp_code TEXT UNIQUE,
+ stock_code TEXT, identity_status TEXT NOT NULL DEFAULT '미검증',
+ industry TEXT NOT NULL DEFAULT '소재 제조업', demo INTEGER NOT NULL DEFAULT 0,
+ watched INTEGER NOT NULL DEFAULT 1, profile TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS documents(
+ id INTEGER PRIMARY KEY, company_id TEXT REFERENCES companies(id),
+ provider TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '',
+ external_id TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL,
+ reference_date TEXT NOT NULL, published_at TEXT NOT NULL, collected_at TEXT NOT NULL,
+ scope TEXT NOT NULL, unit TEXT NOT NULL, revision_of INTEGER REFERENCES documents(id),
+ checksum TEXT NOT NULL, content TEXT NOT NULL, demo INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(company_id,provider,external_id,checksum));
+CREATE INDEX IF NOT EXISTS doc_time ON documents(company_id,published_at);
+CREATE TABLE IF NOT EXISTS facts(
+ id INTEGER PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
+ document_id INTEGER NOT NULL REFERENCES documents(id), metric TEXT NOT NULL,
+ fiscal_year INTEGER NOT NULL, quarter INTEGER NOT NULL CHECK(quarter BETWEEN 1 AND 4),
+ basis TEXT NOT NULL CHECK(basis IN ('instant','ytd','quarter')),
+ scope TEXT NOT NULL CHECK(scope IN ('CFS','OFS')), currency TEXT NOT NULL DEFAULT 'KRW',
+ value REAL, state TEXT NOT NULL, unit TEXT NOT NULL, locator TEXT NOT NULL,
+ method TEXT NOT NULL DEFAULT '', UNIQUE(document_id,metric,fiscal_year,quarter,basis,scope,currency));
+CREATE INDEX IF NOT EXISTS fact_context ON facts(company_id,scope,fiscal_year,quarter);
+CREATE TABLE IF NOT EXISTS records(
+ id INTEGER PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
+ document_id INTEGER NOT NULL REFERENCES documents(id), category TEXT NOT NULL,
+ record_key TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL,
+ UNIQUE(document_id,category,record_key));
+CREATE TABLE IF NOT EXISTS notes(
+ id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents(id),
+ title TEXT NOT NULL, standard_key TEXT NOT NULL, body TEXT NOT NULL,
+ tables_json TEXT NOT NULL, review_status TEXT NOT NULL, locator TEXT NOT NULL, scope TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS note_datasets(
+ id INTEGER PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
+ document_id INTEGER NOT NULL REFERENCES documents(id), note_id INTEGER NOT NULL REFERENCES notes(id),
+ data TEXT NOT NULL, created_at TEXT NOT NULL, review_status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS templates(
+ id INTEGER PRIMARY KEY, name TEXT NOT NULL, sections TEXT NOT NULL,
+ docx_base64 TEXT, created_at TEXT NOT NULL, review_status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reports(
+ id INTEGER PRIMARY KEY, title TEXT NOT NULL, company_id TEXT NOT NULL REFERENCES companies(id),
+ template_id INTEGER REFERENCES templates(id), created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS report_versions(
+ id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL REFERENCES reports(id),
+ version INTEGER NOT NULL, created_at TEXT NOT NULL, reason TEXT NOT NULL,
+ context TEXT NOT NULL, sections TEXT NOT NULL, source_ids TEXT NOT NULL,
+ UNIQUE(report_id,version));
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, expires_at REAL NOT NULL, content TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS jobs(
+ id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT,
+ operation TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS usage(day TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS risk_runs(
+ id INTEGER PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
+ evaluated_at TEXT NOT NULL, as_of TEXT NOT NULL, context TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, result TEXT NOT NULL,
+ UNIQUE(company_id,as_of,context,fingerprint));
+CREATE TABLE IF NOT EXISTS alerts(
+ id INTEGER PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
+ context TEXT NOT NULL, fingerprint TEXT NOT NULL, created_at TEXT NOT NULL,
+ previous_grade TEXT, grade TEXT, reason TEXT NOT NULL, UNIQUE(company_id,context,fingerprint));
+'''
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def db_path():
+    return Path(os.environ.get('CI_DATA_DIR', './data')) / 'ci_studio.sqlite3'
+
+
+@contextmanager
+def connection():
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=20)
+    db.row_factory = sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON')
+    db.execute('PRAGMA journal_mode=WAL')
+    db.execute('PRAGMA busy_timeout=20000')
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def init():
+    with connection() as db:
+        db.executescript(SCHEMA)
+
+
+def rows(db, sql, args=()):
+    return [dict(x) for x in db.execute(sql, args).fetchall()]
+
+
+def setting(key, default=None):
+    with connection() as db:
+        x = db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+    return json.loads(x[0]) if x else default

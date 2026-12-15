@@ -1,0 +1,22 @@
+# Free demonstration only: all runtime changes may be lost on restart/deploy.
+services:
+  - type: web
+    name: ci-studio-demo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: CI_DATA_DIR
+        value: /tmp/ci-studio
+      - key: CI_REQUIRE_AUTH
+        value: "true"
+      - key: CI_COOKIE_SECURE
+        value: "true"
+      - key: CI_APP_PASSWORD
+        sync: false
+      - key: CI_APP_SECRET
+        generateValue: true
+      - key: CI_ENABLE_DEMO
+        value: "true"

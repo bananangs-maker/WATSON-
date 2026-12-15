@@ -1,0 +1,1 @@
+{"name":"ci-studio","version":"0.1.0","private":true,"scripts":{"dev":"python scripts/dev_server.py","test":"python -m unittest discover -s tests -v"}}

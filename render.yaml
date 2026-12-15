@@ -1,0 +1,27 @@
+# Free demonstration. Runtime data may be lost on sleep, restart, or deploy.
+services:
+  - type: web
+    name: ci-studio
+    runtime: docker
+    plan: free
+    numInstances: 1
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: CI_DATA_DIR
+        value: /tmp/ci-studio
+      - key: CI_REQUIRE_AUTH
+        value: "true"
+      - key: CI_COOKIE_SECURE
+        value: "true"
+      - key: CI_ENABLE_DEMO
+        value: "true"
+      - key: CI_APP_PASSWORD
+        sync: false
+      - key: CI_APP_SECRET
+        generateValue: true
+      - key: DART_DAILY_LIMIT
+        value: "500"
+# Add DART_API_KEY in Render Environment after issuing a key.
+# KIPRIS/AI integrations are pending; setting an unused key does not enable them.

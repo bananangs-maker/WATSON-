@@ -1,0 +1,139 @@
+"""Conservative HTML / DART XML table extraction; no active content execution."""
+import re
+from lxml import etree, html
+
+NOTE_KEYS={
+ '매출':['매출','수익인식'], '부문':['영업부문','부문정보'], '원가':['성격별','판매비','관리비'],
+ '재고':['재고자산'], '채권':['매출채권','대손'], '유형자산':['유형자산','감가상각'],
+ '무형자산':['무형자산','개발비'], '연구개발':['연구개발'],
+ '차입금':['차입금','사채','전환사채'], '만기':['만기','유동성위험'],
+ '리스':['리스'], '관계자':['특수관계자'], '우발약정':['우발','담보','보증','약정'],
+ '감사':['계속기업','감사의견'], '후속사건':['보고기간후','후속사건'],
+}
+
+
+def standard(title):
+    compact=re.sub(r'\s+','',title)
+    return next((k for k,vs in NOTE_KEYS.items() if any(v in compact for v in vs)),'기타')
+
+
+def safe_zip_entries(data,limit=30_000_000):
+    import zipfile,io
+    z=zipfile.ZipFile(io.BytesIO(data))
+    infos=z.infolist()
+    if len(infos)>200 or sum(x.file_size for x in infos)>limit:
+        raise ValueError('압축 해제 크기 한도 초과')
+    if any(x.file_size>limit or (x.compress_size and x.file_size/x.compress_size>1000) for x in infos):
+        raise ValueError('비정상 압축비')
+    # Never extract member paths onto the filesystem.
+    return [(x.filename,z.read(x)) for x in infos if not x.is_dir()]
+
+
+def parse_notes(content, default_scope="CFS"):
+    raw=content.encode('utf-8')
+    if b'<!ENTITY' in raw.upper() or b'<!DOCTYPE' in raw.upper() and b'SYSTEM' in raw.upper():
+        raise ValueError('외부 엔티티/DTD는 허용하지 않습니다.')
+    if len(raw)>10_000_000: raise ValueError('문서 크기 한도 초과')
+    root=html.fromstring(raw,parser=html.HTMLParser(no_network=True,encoding='utf-8'))
+    for node in root.xpath('//script|//style|//iframe|//object'):
+        node.drop_tree()
+    text_all=' '.join(root.itertext())
+    has_note_sections='연결재무제표 주석' in text_all or '재무제표 주석' in text_all
+    in_notes=not has_note_sections
+    active_scope=default_scope
+    result=[]; current=None
+    for el in root.iter():
+        tag=str(el.tag).lower()
+        heading_text=' '.join(el.itertext()).strip() if tag in ('p','h1','h2','h3','h4','title') else ''
+        numbered=bool(re.match(r'^(?:[IVX]+\.|[0-9]{1,2}[.)]|[가-하]\.)\s*',heading_text))
+        if tag in ('p','h1','h2','h3','h4','title') and len(heading_text)<160:
+            compact=''.join(heading_text.split())
+            if '연결재무제표주석' in compact:
+                active_scope='CFS';in_notes=True;current=None
+            elif '재무제표주석' in compact:
+                active_scope='OFS';in_notes=True;current=None
+            elif 'SECTION-2' in el.get('class','').upper() or tag in ('h1','h2','h3') and re.match(r'^\d+[.]',compact):
+                if has_note_sections:in_notes=False;current=None
+        if not in_notes:continue
+        is_heading=tag in ('h1','h2','h3','h4','title') or (tag=='p' and len(heading_text)<160 and numbered and not el.xpath('ancestor::table'))
+        if is_heading:
+            title=heading_text
+            if not title or len(title)>250: continue
+            current={'title':title,'standard_key':standard(title),'body':'','tables':[],
+                     'review_status':'사용자 검토 필요','locator':root.getroottree().getpath(el),'scope':active_scope}
+            result.append(current)
+        elif tag=='p' and current is not None:
+            text=' '.join(el.itertext()).strip()
+            if text: current['body']+=(text+'\n')
+        elif tag=='table' and not el.xpath('ancestor::table'):
+            table=[]; has_spans=False
+            for tr in el.xpath('.//tr'):
+                cells=tr.xpath('./td|./th|./te')
+                row=[]
+                for td in cells:
+                    if td.get('rowspan','1')!='1' or td.get('colspan','1')!='1': has_spans=True
+                    row.append(' '.join(' '.join(td.itertext()).split()))
+                if row: table.append(row)
+            if not table: continue
+            if current is None:
+                current={'title':'제목 미식별 표','standard_key':'기타','body':'','tables':[],
+                    'review_status':'사용자 검토 필요','locator':root.getroottree().getpath(el),'scope':active_scope}
+                result.append(current)
+            current['tables'].append({'rows':table,'merged_cells':has_spans,
+                'locator':root.getroottree().getpath(el),
+                'status':'병합 셀 수동 확인' if has_spans else '표 추출 / 수치 검증 전'})
+    return result
+
+
+def number(s):
+    if s is None: return None
+    s=str(s).strip().replace(',','').replace(' ','')
+    if s in ('','-','—','해당없음'): return None
+    if s.startswith('(') and s.endswith(')'): s='-'+s[1:-1]
+    try: return float(s)
+    except ValueError: return None
+
+
+# Exact standard IDs only. Extensions and name-based fuzzy matching stay unverified.
+ACCOUNT_MAP={
+ 'ifrs-full_Revenue':'revenue','dart_OperatingIncomeLoss':'operating_profit',
+ 'ifrs-full_ProfitLoss':'net_income','ifrs-full_ProfitLossFromContinuingOperations':'continuing_income','ifrs-full_ProfitLossFromDiscontinuedOperations':'discontinued_income','ifrs-full_CashFlowsFromUsedInOperatingActivities':'cfo',
+ 'ifrs-full_CashFlowsFromUsedInInvestingActivities':'cfi',
+ 'ifrs-full_CashFlowsFromUsedInFinancingActivities':'cff',
+ 'ifrs-full_CashAndCashEquivalents':'cash','ifrs-full_CurrentAssets':'current_assets',
+ 'ifrs-full_CurrentLiabilities':'current_liabilities','ifrs-full_Liabilities':'liabilities',
+ 'ifrs-full_Equity':'equity','ifrs-full_Assets':'assets','ifrs-full_Inventories':'inventory',
+ 'ifrs-full_TradeReceivables':'receivables','ifrs-full_TradePayables':'payables',
+ 'ifrs-full_CostOfSales':'cogs','dart_TotalSellingGeneralAdministrativeExpenses':'sga',
+ 'ifrs-full_InterestExpense':'interest', 'ifrs-full_IncomeTaxExpenseContinuingOperations':'tax',
+}
+
+
+def dart_facts(items,year,quarter,scope):
+    candidates={}; rejected=[]
+    for i,item in enumerate(items):
+        metric=ACCOUNT_MAP.get(item.get('account_id'))
+        if not metric or item.get('currency','KRW')!='KRW': continue
+        sj=item.get('sj_div')
+        if sj not in ('BS','IS','CIS','CF'): continue
+        field='thstrm_amount'; basis='instant' if sj=='BS' else 'ytd'
+        if sj in ('IS','CIS') and quarter<4:
+            field='thstrm_add_amount'
+            if number(item.get(field)) is None:
+                # Three-month IS data is valuable but must not be treated as YTD.
+                field='thstrm_amount';basis='quarter'
+        val=number(item.get(field))
+        if val is None: continue
+        f={'metric':metric,'fiscal_year':year,'quarter':quarter,'basis':basis,'scope':scope,
+           'currency':'KRW','value':val,'state':'확인','unit':'KRW 원',
+           'locator':f'list[{i}] {item.get("account_id")} {field}', 'method':'OpenDART 표준계정 정확 일치'}
+        candidates.setdefault((metric,basis),[]).append(f)
+        if sj in ('IS','CIS') and quarter<4 and basis=='ytd':
+            q=number(item.get('thstrm_amount'))
+            if q is not None:
+                candidates.setdefault((metric,'quarter'),[]).append({**f,'basis':'quarter','value':q,'locator':f'list[{i}] {item.get("account_id")} thstrm_amount'})
+    out=[]
+    for key,fs in candidates.items():
+        if len(set(f['value'] for f in fs))==1: out.append(fs[0])
+        else: rejected.append({'metric':key[0],'reason':'동일 표준계정 복수 값: 범위 확인 필요'})
+    return out,rejected
