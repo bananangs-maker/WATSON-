@@ -24,7 +24,9 @@ def save_bundle(bundle,demo=False):
         checksum=hashlib.sha256(json.dumps({**d,'content':body,'facts':[f.model_dump() for f in bundle.facts],'records':[r.model_dump() for r in bundle.records]},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         existing=db.execute('SELECT id FROM documents WHERE company_id=? AND provider=? AND external_id=? AND checksum=?',
             (d['company_id'],d['provider'],d['external_id'],checksum)).fetchone()
-        if existing: return {'document_id':existing[0],'deduplicated':True}
+        if existing:
+            note_count=db.execute('SELECT COUNT(*) FROM notes WHERE document_id=?',(existing[0],)).fetchone()[0]
+            return {'document_id':existing[0],'deduplicated':True,'facts':len(bundle.facts),'records':len(bundle.records),'notes':note_count}
         fields=['company_id','provider','title','url','external_id','source_type','reference_date','published_at','scope','unit','revision_of']
         cur=db.execute(f'INSERT INTO documents ({",".join(fields)},collected_at,checksum,content,demo) VALUES ({",".join("?" for _ in range(len(fields)+4))})',
             [d[k] for k in fields]+[now(),checksum,body,int(demo)])
