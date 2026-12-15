@@ -41,7 +41,7 @@ class DocumentIn(StrictModel):
     scope: Scope='CFS'
     unit: str=Field(default='KRW 원',max_length=60)
     revision_of: int|None=None
-    content: str=Field(default='',max_length=5_000_000)
+    content: str=Field(default='',max_length=30_000_000)
     @field_validator('url')
     @classmethod
     def validate_url(cls,v):

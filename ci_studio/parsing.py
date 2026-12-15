@@ -33,7 +33,7 @@ def parse_notes(content, default_scope="CFS"):
     raw=content.encode('utf-8')
     if b'<!ENTITY' in raw.upper() or b'<!DOCTYPE' in raw.upper() and b'SYSTEM' in raw.upper():
         raise ValueError('외부 엔티티/DTD는 허용하지 않습니다.')
-    if len(raw)>10_000_000: raise ValueError('문서 크기 한도 초과')
+    if len(raw)>30_000_000: raise ValueError('문서 크기 한도 초과 (30MB)')
     root=html.fromstring(raw,parser=html.HTMLParser(no_network=True,encoding='utf-8'))
     for node in root.xpath('//script|//style|//iframe|//object'):
         node.drop_tree()

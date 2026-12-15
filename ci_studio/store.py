@@ -7,6 +7,8 @@ from .parsing import parse_notes
 
 def save_bundle(bundle,demo=False):
     d=bundle.document.model_dump()
+    # Parse before taking the SQLite write lock so progress reads stay responsive.
+    notes=parse_notes(d['content'],d['scope']) if bundle.parse_notes and d['content'] else []
     with connection() as db:
         company=db.execute('SELECT * FROM companies WHERE id=?',(d['company_id'],)).fetchone()
         if not company: raise ValueError('등록된 기업을 선택하십시오.')
@@ -36,18 +38,16 @@ def save_bundle(bundle,demo=False):
         for rec in bundle.records:
             db.execute('INSERT INTO records(company_id,document_id,category,record_key,payload,state) VALUES(?,?,?,?,?,?)',
                 (d['company_id'],did,rec.category,rec.record_key,json.dumps(rec.payload,ensure_ascii=False),rec.state))
-        notes=[]
-        if bundle.parse_notes and d['content']:
-            notes=parse_notes(d['content'],d['scope'])
-            for n in notes:
-                db.execute('INSERT INTO notes(document_id,title,standard_key,body,tables_json,review_status,locator,scope) VALUES(?,?,?,?,?,?,?,?)',
-                 (did,n['title'],n['standard_key'],n['body'],json.dumps(n['tables'],ensure_ascii=False),n['review_status'],n['locator'],n['scope']))
+        for n in notes:
+            db.execute('INSERT INTO notes(document_id,title,standard_key,body,tables_json,review_status,locator,scope) VALUES(?,?,?,?,?,?,?,?)',
+             (did,n['title'],n['standard_key'],n['body'],json.dumps(n['tables'],ensure_ascii=False),n['review_status'],n['locator'],n['scope']))
     return {'document_id':did,'deduplicated':False,'facts':len(bundle.facts),'records':len(bundle.records),'notes':len(notes)}
 
 
 def documents(company_id=None,as_of=None,exclude_news=True,demo=False):
     cutoff=timestamp(as_of or now())
-    sql='SELECT d.* FROM documents d JOIN companies c ON c.id=d.company_id WHERE c.demo=? AND d.published_at<=?'
+    fields='id company_id provider title url external_id source_type reference_date published_at collected_at scope unit revision_of checksum demo'.split()
+    sql='SELECT '+','.join('d.'+f for f in fields)+' FROM documents d JOIN companies c ON c.id=d.company_id WHERE c.demo=? AND d.published_at<=?'
     args=[int(demo),cutoff]
     if company_id: sql+=' AND d.company_id=?';args.append(company_id)
     if exclude_news: sql+=" AND d.source_type!='언론 보도'"

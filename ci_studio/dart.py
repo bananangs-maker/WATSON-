@@ -88,6 +88,10 @@ class DartClient:
     async def companies(self):
         data=await self.request('corpCode.xml',binary=True)
         if not isinstance(data,bytes): raise DartError('고유번호 ZIP 미제공')
+        return await asyncio.to_thread(self.store_companies,data)
+
+    @staticmethod
+    def store_companies(data):
         entries=safe_zip_entries(data,80_000_000)
         xml=next((b for n,b in entries if n.lower().endswith('.xml')),None)
         if not xml: raise DartError('고유번호 XML 없음')
@@ -161,7 +165,7 @@ class DartClient:
             if not name.lower().endswith(('.xml','.html','.htm')):continue
             try:content=body.decode('utf-8')
             except UnicodeDecodeError:content=body.decode('euc-kr',errors='replace')
-            result=save_bundle(BundleIn(document={'company_id':company_id,'provider':'OpenDART 원문','title':filing['report_nm']+' '+name,
+            result=await asyncio.to_thread(save_bundle,BundleIn(document={'company_id':company_id,'provider':'OpenDART 원문','title':filing['report_nm']+' '+name,
              'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}', 'external_id':receipt+':'+name,
              'source_type':'기업 공시','reference_date':f'{day[:4]}-{day[4:6]}-{day[6:8]}',
              'published_at':f'{day[:4]}-{day[4:6]}-{day[6:8]}','scope':scope,'content':content},parse_notes=True))

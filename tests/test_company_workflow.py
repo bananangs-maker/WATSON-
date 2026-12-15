@@ -77,9 +77,32 @@ class CompanyWorkflowTests(unittest.TestCase):
         with patch.dict(os.environ,{'DART_API_KEY':'','OPENDART_API_KEY':''}):self.assertEqual(self.client.post('/api/dart/collect/start',json=body).status_code,409)
         with connection() as conn:conn.execute("INSERT INTO jobs(started_at,operation,status) VALUES('2026-12-15','OpenDART 기간 수집 lookup-a','running')")
         self.assertEqual(self.client.post('/api/dart/collect/start',json=body).status_code,409)
+    def test_note_validation_failure_retains_all_years_and_redacts_raw_document_error(self):
+        self.catalog()
+        with patch.object(DartClient,'sync',new=AsyncMock(return_value={'status':'collected','facts':12,'receipt':'20260320000001'})),patch.object(DartClient,'document',new=AsyncMock(side_effect=ValueError('raw-document-fragment'))):
+            response=self.client.post('/api/dart/collect/start',json={'company_id':'lookup-a','start_year':2024,'end_year':2025})
+        job=self.client.get('/api/jobs/'+str(response.json()['job_id'])).json()
+        self.assertEqual(job['status'],'partial_or_pending');self.assertEqual(len(job['detail']['results']),2)
+        self.assertNotIn('raw-document-fragment',json.dumps(job))
 
 
 class CatalogTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_official_document_over_five_megabytes_preserves_source_and_extracts_notes(self):
+        from ci_studio.seed import seed
+        receipt='20260320000001'
+        source='<html><h2>차입금</h2><table><tr><td>만기</td><td>100</td></tr></table><!--'+'a'*5_100_000+'--></html>'
+        archive=io.BytesIO()
+        with zipfile.ZipFile(archive,'w') as z:z.writestr('report.xml',source)
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{'CI_DATA_DIR':tmp,'CI_ENABLE_DEMO':'false'}):
+            init();seed()
+            with connection() as conn:conn.execute("UPDATE companies SET corp_code='00118804' WHERE id='dongjin'")
+            with patch.object(DartClient,'disclosures',new=AsyncMock(return_value=[{'rcept_no':receipt,'report_nm':'검증 사업보고서'}])),patch.object(DartClient,'request',new=AsyncMock(return_value=archive.getvalue())):
+                result=await DartClient().document('dongjin',receipt,'CFS')
+            self.assertEqual(result['documents'][0]['notes'],1)
+            with connection() as conn:
+                raw=conn.execute("SELECT content FROM documents WHERE provider='OpenDART 원문'").fetchone()[0]
+                self.assertEqual(len(raw),len(source))
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM notes').fetchone()[0],1)
     async def test_xml_auth_failure_is_actionable_and_redacts_provider_message(self):
         with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{'CI_DATA_DIR':tmp,'DART_API_KEY':'secret-test-key'}):
             init()

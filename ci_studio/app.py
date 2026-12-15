@@ -453,9 +453,9 @@ async def collect_range(payload:CollectRequest,job_id=None):
             r=await client.sync(payload.company_id,year,4,payload.scope)
             if payload.include_notes and r.get('receipt'):
                 try:r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope)
-                except DartError as e:r['notes_error']=str(e)
+                except (DartError,ValueError) as e:r['notes_error']=str(e) if isinstance(e,DartError) else '공시 원문 크기 또는 형식 처리 실패. 재무 수치는 보존했습니다.'
             results.append({'year':year,**r})
-        except DartError as e:results.append({'year':year,'status':'failed','reason':str(e)});break
+        except (DartError,ValueError) as e:results.append({'year':year,'status':'failed','reason':str(e) if isinstance(e,DartError) else '재무 데이터 형식 검증 실패. 기존 수집 자료는 보존했습니다.'});break
     return {'results':results,'status':'completed' if len(results)==payload.end_year-payload.start_year+1 and all(r['status']!='failed' and not r.get('notes_error') for r in results) else 'partial_or_pending'}
 
 
@@ -468,8 +468,11 @@ async def collect_job(job_id,payload):
         result=await collect_range(payload,job_id)
         status=result['status']
     except Exception as e:
-        result={'status':'failed','results':[],'reason':str(e) if isinstance(e,(DartError,ValueError)) else '수집 처리 오류. 완료된 자료는 보존했습니다.'}
-        status='failed'
+        with db.connection() as conn:previous=conn.execute('SELECT detail FROM jobs WHERE id=?',(job_id,)).fetchone()
+        try:completed=json.loads(previous['detail']).get('results',[])
+        except (ValueError,TypeError):completed=[]
+        result={'status':'partial_or_pending' if completed else 'failed','results':completed,'reason':str(e) if isinstance(e,DartError) else '수집 처리 오류. 완료된 자료는 보존했습니다.'}
+        status=result['status']
     with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',(status,db.now(),json.dumps(result,ensure_ascii=False),job_id))
 
 
