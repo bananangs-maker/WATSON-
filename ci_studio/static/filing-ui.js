@@ -120,6 +120,28 @@ function filingTrendOptions(data, mode) {
   <div id="filing-trend">${filingTrend(data, mode, selected.map(row => row.metric), baseIndex)}</div>`;
 }
 
+function filingInvestment(data) {
+ const investment = data.investment;
+ if (!investment?.length) return '';
+ const series = ['cfo', 'capex', 'fcf'].map(key => investment.find(row => row.metric === key)).filter(Boolean);
+ const lines = series.map(row => ({name: row.label, values: row.points.map(point => point.value == null ? null : point.value / 1e8)}))
+  .filter(line => line.values.some(Number.isFinite));
+ const categories = data.series.map(row => row.label);
+ const graph = lines.length > 1 ? chart(categories, lines, '영업현금흐름과 투자 지출 추이', '억원', 'line', {reference:0, colors:['#2d72ec','#be7a20','#128581']}) : '';
+ const rows = investment.map(row => [esc(row.label), ...row.points.map(point => {
+  if (point.value == null) return '<span class="muted">—</span>';
+  const text = row.unit === '%' ? num(point.value, 2) + '%' : num(point.value / 1e8, 2);
+  return point.evidence_ids.length ? filingProofButton('investment:' + row.metric + ':' + point.year, text) : esc(text);
+ })]);
+ const missing = investment.find(row => row.metric === 'capex')?.points.at(-1)?.value == null;
+ return panel('투자와 잉여현금흐름', `<div class="panel-body">${graph}
+  <p class="small muted">CAPEX는 현금흐름표에 표시된 유형·무형자산 취득 지출의 합계입니다. 취득대금 선급은 별도 행에 표시합니다. FCF는 영업현금흐름에서 CAPEX를 뺀 값입니다.</p>
+  <p class="small muted">같은 회계연도의 금액이 여러 공시에 있으면 최신 공시를 우선합니다. 표의 숫자를 누르면 사용한 공시를 확인할 수 있습니다.</p>
+  ${missing ? '<p class="small muted">당기 유형·무형자산 취득액이 모두 확인될 때 CAPEX와 FCF를 표시합니다.</p>' : ''}
+  ${table(['항목 (금액 억원)', ...categories], rows, true)}
+ </div>`);
+}
+
 function filingFindings(data, filter) {
  const matches = data.findings.filter(finding => filter === 'all' || finding.tone === filter);
  if (!matches.length) return '<p class="panel-body muted">이 조건에 해당하는 확인 사항이 없습니다.</p>';
@@ -207,7 +229,7 @@ async function filingPage() {
  </details>`;
  const narrative = data.narratives.length ? panel('함께 확인할 공시 문장', data.narratives.slice(0, 5).map(note =>
   `<details class="filing-finding"><summary><span class="finding-title">${esc(note.title)}</span></summary><div class="finding-detail"><p>${esc(note.excerpt)}</p><p class="small muted">${esc(note.status)}</p>${sourceBtn(note.document_id)}</div></details>`).join('')) : '';
- return html + filingScorecard(data) + trend + filingBridge(data) + checks + narrative + coverage;
+ return html + filingScorecard(data) + trend + filingBridge(data) + filingInvestment(data) + checks + narrative + coverage;
 }
 
 function filingEvidencePeriod(cell) {
@@ -224,7 +246,7 @@ function filingEvidenceRows(ids) {
  }).map(([evidence, cell]) => [
   esc(evidence.label), esc(filingEvidencePeriod(cell)),
   esc(cell.raw !== undefined ? cell.raw + ' ' + cell.original_unit : num(cell.value, 0) + '원'),
-  `<span class="small">${esc(cell.note_title || cell.title || '')}<br>${esc(cell.locator)}</span>`, esc(cell.receipt || ''), sourceBtn(cell.document_id)
+  `<span class="small">${esc(cell.note_title || cell.title || '')}<br>${esc(cell.locator)}${cell.method ? '<br>' + esc(cell.method) : ''}</span>`, esc(cell.receipt || ''), sourceBtn(cell.document_id)
  ]);
 }
 function showFilingEvidence(id) {
@@ -234,7 +256,7 @@ function showFilingEvidence(id) {
 
 function showFilingProof(key) {
  const data = state.filing;
- const [type, id] = key.split(':');
+ const [type, id, year] = key.split(':');
  if (!data) return;
  let title, detail, ids;
  if (type === 'score') {
@@ -245,6 +267,11 @@ function showFilingProof(key) {
   const row = data.findings.find(item => item.id === id);
   if (!row) return;
   title = row.title; detail = row.fact; ids = row.evidence_ids;
+ } else if (type === 'investment') {
+  const row = data.investment.find(item => item.metric === id);
+  const point = row?.points.find(item => item.year === Number(year));
+  if (!point) return;
+  title = year + '년 ' + row.label; detail = row.formula; ids = point.evidence_ids;
  } else {
   const bridge = data.profit_bridge;
   const effect = id === 'total' ? null : bridge.effects[Number(id)];

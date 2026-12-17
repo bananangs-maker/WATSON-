@@ -17,7 +17,7 @@ from .parsing import number, parse_notes
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-1.4'
+VERSION='filings-1.5'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -36,6 +36,15 @@ SUMMARY_METRICS = {
     'operating_margin': ('operating_profit', 'revenue'),
     'cfo': ('cfo',),
     'current_ratio': ('current_assets', 'current_liabilities'),
+}
+INVESTMENT_METRICS = {
+    'cfo': ('cfo',),
+    'capex_ppe': ('capex_ppe',),
+    'capex_intangible': ('capex_intangible',),
+    'capex_advance': ('capex_advance',),
+    'capex': ('capex', 'capex_ppe', 'capex_intangible'),
+    'capex_ratio': ('capex', 'revenue'),
+    'fcf': ('cfo', 'capex'),
 }
 
 
@@ -254,6 +263,7 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         cached=conn.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(cache_key,time.time())).fetchone()
     if cached:return json.loads(cached[0])
     facts,notes,statements,docs,unmatched=load_evidence(cid,as_of,year,quarter,scope,demo)
+    receipts={d['id']:d['external_id'].split(':')[0] for d in docs if re.fullmatch(r'\d{14}',d['external_id'].split(':')[0])}
     fin=Financials(facts);current=fin.report(year,quarter,period);previous=fin.report(year-1,quarter,period)
     trace=Financials(facts)
     v=current['values'];old=previous['values'];evidence={};findings=[]
@@ -264,7 +274,8 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         for f in trace.used_facts.values():
             eid='F'+str(f['id']);ids.append(eid)
             evidence[eid]={'id':eid,'kind':'financial','label':LABELS[metric],'value':f['value'],'unit':'원','year':f['fiscal_year'],'quarter':f['quarter'],
-                'document_id':f['document_id'],'locator':f['locator'],'url':f['url'],'title':f['title'],'basis':f['basis']}
+                'document_id':f['document_id'],'locator':f['locator'],'url':f['url'],'title':f['title'],'basis':f['basis'],
+                'receipt':receipts.get(f['document_id'],''),'method':f.get('method','')}
         return ids
     scorecard=[]
     for metric,inputs in SUMMARY_METRICS.items():
@@ -324,7 +335,7 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     if v['capex'] is not None and cf is not None:
         finding('투자와 내부 현금조달',f'영업현금흐름 {money(cf)}, CAPEX 현금지출 {money(v["capex"])}, FCF {money(v["fcf"])}.',
             '영업현금으로 설비·무형자산 취득액을 충당하지 못했습니다.' if v['fcf']<0 else '영업현금이 설비·무형자산 취득액을 상회합니다.',
-            '유형자산·건설중인자산의 증감과 차입·증자·현금잔액 변동을 연결해 확인하십시오.',['cfo','capex'],'negative' if v['fcf']<0 else 'positive',80)
+            '유형자산·건설중인자산의 증감과 차입·증자·현금잔액 변동을 연결해 확인하십시오.',['cfo','capex','capex_ppe','capex_intangible'],'negative' if v['fcf']<0 else 'positive',80)
     tables,skipped=extract_note_tables(notes,year)
     # Explain material note movements; do not promote every keyword to a warning.
     note_changes=[];base=v['revenue'] or v['assets']
@@ -401,11 +412,23 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     if any(re.search(r'재분류|부문.{0,20}변경|표시방법.{0,20}변경',n['body']) for n in notes):gaps.append('재분류·부문 또는 표시방법 변경 관련 문장이 있습니다. 전기 재작성 여부와 비교 범위를 원문에서 확인하십시오.')
     if not notes:gaps.append('선택 회계연도의 주석 원문을 확보하지 못했습니다. 재무·주석 수집 후 다시 분석하십시오.')
     if not statements:gaps.append('전체 재무제표 계정 원문이 없습니다. 현재 지표는 저장된 확인 수치만 사용합니다.')
-    missing=[LABELS[m] for m in ('revenue','operating_profit','cfo','capex','debt','debt_due_12m','restricted_cash','receivables') if v[m] is None]
+    missing=[LABELS[m] for m in ('revenue','operating_profit','cfo','debt','debt_due_12m','restricted_cash','receivables') if v[m] is None]
     if missing:gaps.append('표준계정에서 확정하지 못한 항목: '+', '.join(missing)+'. 관련 주석으로 보완 검증이 필요합니다.')
+    if v['capex'] is None:gaps.append('CAPEX는 동일 공시의 현금흐름표에서 유형·무형자산 취득 지출을 모두 확인해야 합니다.')
     if skipped:gaps.append('주석 자동 계산 제외: '+', '.join(f'{k} {v}개 열·표' for k,v in skipped.items())+'. 원문 표는 근거 화면에서 확인할 수 있습니다.')
     if unmatched:gaps.append(f'회계연도와 연결되지 않은 원문 {len(unmatched)}건은 연도별 비교에서 제외했습니다.')
     series=[fin.report(y,quarter,period)|{'label':str(y)} for y in range(start_year,year+1)]
+    investment=[]
+    for metric,inputs in INVESTMENT_METRICS.items():
+        points=[]
+        for row in series:
+            y=row['year']
+            value=row['values'][metric]
+            refs=list(dict.fromkeys(ref for key in inputs for ref in fact_evidence(key,y))) if value is not None else []
+            points.append({'year':y,'value':value,'evidence_ids':refs})
+        if metric=='capex_advance' and all(point['value'] is None for point in points):continue
+        investment.append({'metric':metric,'label':LABELS[metric],'unit':'%' if metric in PERCENT else '원',
+                           'formula':current['formulas'].get(metric),'points':points})
     topic_coverage=[]
     for key,(label,words) in TOPICS.items():
         matched=[n for n in notes if key in classify(n['title']+' '+n['body'])]
@@ -414,7 +437,7 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     for t in tables:
         for r in t['rows']:r.pop('evidence',None)
     result={'version':VERSION,'fingerprint':fingerprint,'company':c['name'],'company_id':cid,'year':year,'quarter':quarter,'period':period,
-        'scorecard':scorecard,'profit_bridge':bridge,
+        'scorecard':scorecard,'profit_bridge':bridge,'investment':investment,
         'start_year':start_year,'scope':scope,'as_of':as_of,'generated_at':db.now(),'engine':'공식 수치·주석 근거 기반 자동분석',
         'financials':current,'series':series,'statements':statements,'findings':findings,'evidence':evidence,'note_tables':tables,
         'narratives':narrative[:20],'coverage':{'notes':len(notes),'tables':len(tables),'statements':len(statements),'topics':topic_coverage},

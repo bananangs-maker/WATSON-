@@ -6,6 +6,8 @@ METRICS = {
  'net_income': ('당기순이익(전체)','flow'), 'continuing_income': ('계속영업순이익','flow'), 'discontinued_income': ('중단영업순이익','flow'), 'cfo': ('영업현금흐름','flow'),
  'cfi': ('투자현금흐름','flow'), 'cff': ('재무현금흐름','flow'),
  'capex': ('CAPEX 현금지출','flow'), 'da': ('감가·상각비','flow'),
+ 'capex_ppe': ('유형자산 취득','flow'), 'capex_intangible': ('무형자산 취득','flow'),
+ 'capex_advance': ('유무형자산 취득대금 선급','flow'),
  'interest': ('이자비용','flow'), 'cogs': ('매출원가','flow'),
  'sga': ('판매관리비','flow'), 'rd_expense': ('연구개발비','flow'),
  'tax': ('법인세비용','flow'), 'cash': ('현금및현금성자산','instant'),
@@ -33,6 +35,8 @@ FORMULAS = {
  'available_cash':'현금및현금성자산 - 해당 현금성자산 내 사용제한액',
  'net_debt':'주석 확정 총이자부부채 - 사용가능현금',
  'fcf':'영업현금흐름 - 유형·무형자산 취득 현금지출(CAPEX)',
+ 'capex':'현금흐름표의 유형자산 취득 지출 + 무형자산 취득 지출',
+ 'capex_ratio':'CAPEX 현금지출 ÷ 매출액 × 100',
  'interest_coverage':'영업이익 ÷ 이자비용 (이자비용≤0: 산출불가)',
  'net_debt_ebitda':'순차입금 ÷ 연간/TTM EBITDA (EBITDA≤0: 산출불가)',
  'cash_coverage':'사용가능현금 ÷ 12개월 만기 원금',
@@ -49,13 +53,13 @@ LABELS = {k:v[0] for k,v in METRICS.items()} | {
  'ebitda':'EBITDA','operating_margin':'영업이익률','net_margin':'순이익률(계속영업 우선)',
  'ebitda_margin':'EBITDA Margin','debt_ratio':'부채비율','current_ratio':'유동비율',
  'quick_ratio':'당좌비율','available_cash':'사용가능현금','net_debt':'순차입금',
- 'fcf':'FCF','interest_coverage':'이자보상배율','net_debt_ebitda':'순차입금/EBITDA',
+ 'fcf':'FCF','capex_ratio':'매출 대비 CAPEX','interest_coverage':'이자보상배율','net_debt_ebitda':'순차입금/EBITDA',
  'cash_coverage':'현금/12개월 만기','roe':'ROE','roa':'ROA', 'asset_turnover':'자산회전율',
  'dso':'매출채권 회전일수','dio':'재고 회전일수','dpo':'매입채무 회전일수','ccc':'CCC',
  'cfo_margin':'영업현금흐름률','cogs_ratio':'매출원가율','rd_ratio':'연구개발비율',
 }
 PERCENT = {'operating_margin','net_margin','ebitda_margin','debt_ratio','current_ratio',
-           'quick_ratio','roe','roa','cfo_margin','cogs_ratio','rd_ratio'}
+           'quick_ratio','roe','roa','cfo_margin','cogs_ratio','rd_ratio','capex_ratio'}
 RATIOS = {'interest_coverage','net_debt_ebitda','cash_coverage','asset_turnover'}
 DAYS = {'dso','dio','dpo','ccc'}
 
@@ -81,8 +85,21 @@ class Financials:
     def __init__(self, facts):
         self.facts = facts
         self.index = {}
+        acquisition_rows = {}
         for f in sorted(facts,key=lambda x:(x['published_at'],x['document_id'],x['id'])):
-            self.index[(f['metric'],f['fiscal_year'],f['quarter'],f['basis'])] = f
+            key = (f['metric'],f['fiscal_year'],f['quarter'],f['basis'])
+            self.index[key] = f
+            if f['metric'] in ('capex_ppe','capex_intangible'):
+                acquisition_rows[f['document_id'],key] = f
+        # A total and its breakdown must reconcile after later filings restate
+        # a period or disclose only one of the two component accounts.
+        for (metric,year,quarter,basis),total in list(self.index.items()):
+            if metric != 'capex':continue
+            for component in ('capex_ppe','capex_intangible'):
+                key = (component,year,quarter,basis)
+                row = acquisition_rows.get((total['document_id'],key))
+                if row is None:self.index.pop(key,None)
+                else:self.index[key]=row
         self.used = set()
         self.used_facts = {}
 
@@ -134,6 +151,7 @@ class Financials:
         v['available_cash'] = available if available is None or available>=0 else None
         v['net_debt'] = minus(v['debt'],v['available_cash'])
         v['fcf'] = minus(v['cfo'],v['capex'])
+        v['capex_ratio'] = div(v['capex'],v['revenue'],100)
         v['interest_coverage'] = div(v['operating_profit'],v['interest'])
         v['cash_coverage'] = div(v['available_cash'],v['debt_due_12m'])
         v['net_debt_ebitda'] = div(v['net_debt'],v['ebitda']) if period in ('annual','ttm') else None

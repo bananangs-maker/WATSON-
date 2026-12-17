@@ -6,7 +6,7 @@ from collections import defaultdict
 from lxml import html
 
 from .note_analysis import UNITS
-from .parsing import expand_table, number
+from .parsing import CAPEX_COMPONENTS, CAPEX_LABELS, acquisition_outflow, add_capex_total, expand_table, number
 
 
 # A viewer node is a literal declaration issued by DART. Do not execute report JS.
@@ -105,35 +105,48 @@ def audit_statements(content, year, scope):
             if not curr or not prev or set(curr) & set(prev):
                 continue
             mapping = AUDIT_ACCOUNTS['IS' if kind == 'CIS' else kind]
+            cash_activity = None
             for row_index, row in enumerate(grid[1:], 1):
                 if not row[0]:
                     continue
+                name = compact(HEADING_PREFIX.sub('', row[0]).strip())
+                metric = mapping.get(name)
+                if kind == 'CF':
+                    if metric in ('cfo', 'cfi', 'cff'):
+                        cash_activity = metric
+                    if cash_activity == 'cfi' and not metric:
+                        metric = CAPEX_LABELS.get(name)
+                capex_line = metric in CAPEX_COMPONENTS
                 values = []
                 for cols in (curr, prev):
                     occupied = list(dict.fromkeys((row[i], paths[row_index][i]) for i in cols if row[i].strip()))
                     if len(occupied) == 1:
                         raw, locator = occupied[0]
                         value = number(raw)
-                        values.append((value * multiplier if value is not None and math.isfinite(value) else None, locator))
+                        values.append((value * multiplier if value is not None and math.isfinite(value) else None, locator, raw))
                     else:
-                        values.append((None, ''))
-                if not any(value is not None for value, _ in values):
+                        values.append((None, '', ''))
+                if not any(value is not None or (capex_line and acquisition_outflow(raw) is not None) for value, _, raw in values):
                     continue
-                name = HEADING_PREFIX.sub('', row[0]).strip()
-                metric = mapping.get(compact(name))
                 statements.append({'sj_div': kind, 'sj_nm': statement_title, 'account_nm': row[0],
                     'currency': 'KRW', 'thstrm_nm': str(year), 'frmtrm_nm': str(year - 1),
-                    'thstrm_amount': f'{values[0][0]:,.0f}' if values[0][0] is not None else '',
-                    'frmtrm_amount': f'{values[1][0]:,.0f}' if values[1][0] is not None else '',
+                    'thstrm_amount': f'{values[0][0]:,.0f}' if values[0][0] is not None else values[0][2],
+                    'frmtrm_amount': f'{values[1][0]:,.0f}' if values[1][0] is not None else values[1][2],
                     'locator': values[0][1] or values[1][1]})
                 if not metric:
                     continue
-                for index, (value, locator) in enumerate(values):
+                for index, (value, locator, raw) in enumerate(values):
+                    method = 'DART 감사보고서 재무제표 당기·전기 열과 단위 확인'
+                    if capex_line:
+                        outflow = acquisition_outflow(raw)
+                        value = outflow * multiplier if outflow is not None else None
+                        amount_unit = next(unit for unit, scale in UNITS.items() if scale == multiplier)
+                        method = f'DART 감사보고서 현금흐름표 취득 지출. 공시 표시값 {raw} {amount_unit}'
                     if value is None:
                         continue
-                    if compact(name) in ('영업손실', '당기순손실'):
+                    if name in ('영업손실', '당기순손실'):
                         value = -abs(value)
-                    observations[metric, year - index].append((value, locator))
+                    observations[metric, year - index].append((value, locator, method))
             continue
         clean = compact(text)
         heading = next((item for item in STATEMENT_HEADINGS if clean.startswith(item[0])), None)
@@ -150,12 +163,12 @@ def audit_statements(content, year, scope):
 
     facts = []
     for (metric, fiscal_year), pairs in observations.items():
-        values = {value for value, _ in pairs}
+        values = {value for value, _, _ in pairs}
         if len(values) != 1:
             continue
-        value, locator = pairs[0]
+        value, locator, method = pairs[0]
         facts.append({'metric': metric, 'fiscal_year': fiscal_year, 'quarter': 4,
                       'basis': 'instant' if metric in AUDIT_ACCOUNTS['BS'].values() else 'ytd',
                       'scope': scope, 'currency': 'KRW', 'value': value, 'unit': 'KRW 원',
-                      'state': '확인', 'locator': locator, 'method': 'DART 감사보고서 재무제표 당기·전기 열과 단위 확인'})
-    return statements, facts
+                      'state': '산출' if metric in CAPEX_COMPONENTS else '확인', 'locator': locator, 'method': method})
+    return statements, add_capex_total(facts)

@@ -79,7 +79,7 @@ class FactIn(StrictModel):
         if self.value is not None and self.state=='미확인': raise ValueError('미확인 값은 null이어야 함')
         if self.state in ('산출','추정') and not self.method: raise ValueError('산출·추정은 근거 필요')
         if self.unit!='KRW 원': raise ValueError('금액을 KRW 원으로 변환 후 등록')
-        if self.metric in ('capex','restricted_cash','debt','cash','interest') and self.value is not None and self.value<0:
+        if self.metric in ('capex','capex_ppe','capex_intangible','capex_advance','restricted_cash','debt','cash','interest') and self.value is not None and self.value<0:
             raise ValueError('잔액/지출 항목은 양수로 등록')
         return self
 

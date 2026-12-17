@@ -1,4 +1,5 @@
 """Conservative HTML / DART XML table extraction; no active content execution."""
+import math
 import re
 from lxml import etree, html
 
@@ -131,6 +132,49 @@ def number(s):
 
 
 # Exact standard IDs only. Extensions and name-based fuzzy matching stay unverified.
+CAPEX_ACCOUNTS = {
+    'ifrs-full_PurchaseOfPropertyPlantAndEquipment': 'capex_ppe',
+    'ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities': 'capex_ppe',
+    'ifrs-full_PurchaseOfIntangibleAssets': 'capex_intangible',
+    'ifrs-full_PurchaseOfIntangibleAssetsClassifiedAsInvestingActivities': 'capex_intangible',
+}
+CAPEX_LABELS = {
+    '유형자산의취득': 'capex_ppe', '유형자산취득': 'capex_ppe',
+    '유형자산의취득으로인한현금유출액': 'capex_ppe',
+    '무형자산의취득': 'capex_intangible', '무형자산취득': 'capex_intangible',
+    '무형자산의취득으로인한현금유출액': 'capex_intangible',
+    '유무형자산취득대금의선급': 'capex_advance',
+}
+CAPEX_COMPONENTS = frozenset(CAPEX_LABELS.values())
+
+
+def acquisition_outflow(raw):
+    """Read an identified acquisition outflow. A printed dash is a nil amount."""
+    if str(raw).strip() in ('-', '—', '–', '－'):
+        return 0.0
+    value = number(raw)
+    return abs(value) if value is not None and math.isfinite(value) else None
+
+
+def add_capex_total(facts):
+    """Combine the two acquisition rows inside a single filing and period."""
+    grouped = {}
+    for fact in facts:
+        if fact['metric'] not in ('capex_ppe', 'capex_intangible'):
+            continue
+        key = tuple(fact[k] for k in ('fiscal_year', 'quarter', 'scope', 'basis', 'currency'))
+        grouped.setdefault(key, {})[fact['metric']] = fact
+    totals = []
+    for group in grouped.values():
+        if len(group) == 2:
+            ppe = group['capex_ppe']
+            intangible = group['capex_intangible']
+            totals.append({**ppe, 'metric': 'capex', 'value': ppe['value'] + intangible['value'],
+                           'state': '산출', 'locator': ppe['locator'] + ' + ' + intangible['locator'],
+                           'method': '동일 공시·기간의 유형자산 및 무형자산 취득 현금지출 합계'})
+    return facts + totals
+
+
 ACCOUNT_MAP={
  'ifrs-full_Revenue':'revenue','dart_OperatingIncomeLoss':'operating_profit',
  'ifrs-full_ProfitLoss':'net_income','ifrs-full_ProfitLossFromContinuingOperations':'continuing_income','ifrs-full_ProfitLossFromDiscontinuedOperations':'discontinued_income','ifrs-full_CashFlowsFromUsedInOperatingActivities':'cfo',
@@ -147,10 +191,17 @@ ACCOUNT_MAP={
 
 def dart_facts(items,year,quarter,scope):
     candidates={}; rejected=[]
+    cash_activity=None
     for i,item in enumerate(items):
-        metric=ACCOUNT_MAP.get(item.get('account_id'))
-        if not metric or item.get('currency','KRW')!='KRW': continue
         sj=item.get('sj_div')
+        account_id=item.get('account_id')
+        metric=ACCOUNT_MAP.get(account_id)
+        if sj=='CF' and not metric:
+            metric=CAPEX_ACCOUNTS.get(account_id)
+            if not metric and cash_activity=='cfi':
+                metric=CAPEX_LABELS.get(re.sub(r'\s+','',item.get('account_nm') or ''))
+        if sj=='CF' and metric in ('cfo','cfi','cff'):cash_activity=metric
+        if not metric or item.get('currency','KRW')!='KRW': continue
         if sj not in ('BS','IS','CIS','CF'): continue
         field='thstrm_amount'; basis='instant' if sj=='BS' else 'ytd'
         if sj in ('IS','CIS') and quarter<4:
@@ -158,11 +209,15 @@ def dart_facts(items,year,quarter,scope):
             if number(item.get(field)) is None:
                 # Three-month IS data is valuable but must not be treated as YTD.
                 field='thstrm_amount';basis='quarter'
-        val=number(item.get(field))
+        raw=item.get(field)
+        capex_line=metric in CAPEX_COMPONENTS
+        val=acquisition_outflow(raw) if capex_line else number(raw)
         if val is None: continue
+        method='OpenDART 표준계정 정확 일치'
+        if capex_line:method=f'OpenDART 현금흐름표 취득 지출. 공시 표시값 {raw}원'
         f={'metric':metric,'fiscal_year':year,'quarter':quarter,'basis':basis,'scope':scope,
-           'currency':'KRW','value':val,'state':'확인','unit':'KRW 원',
-           'locator':f'list[{i}] {item.get("account_id")} {field}', 'method':'OpenDART 표준계정 정확 일치'}
+           'currency':'KRW','value':val,'state':'산출' if capex_line else '확인','unit':'KRW 원',
+           'locator':f'list[{i}] {account_id} {field}', 'method':method}
         candidates.setdefault((metric,basis),[]).append(f)
         if sj in ('IS','CIS') and quarter<4 and basis=='ytd':
             q=number(item.get('thstrm_amount'))
@@ -172,4 +227,4 @@ def dart_facts(items,year,quarter,scope):
     for key,fs in candidates.items():
         if len(set(f['value'] for f in fs))==1: out.append(fs[0])
         else: rejected.append({'metric':key[0],'reason':'동일 표준계정 복수 값: 범위 확인 필요'})
-    return out,rejected
+    return add_capex_total(out),rejected
