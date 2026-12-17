@@ -83,7 +83,9 @@ def draft_sections(ctx,template_sections=None):
     from .note_analysis import risk_signals
     reviewed=[json.loads(n['data']) for n in note_data]
     recs+=risk_signals(reviewed,strict,end,4)
-    risk=evaluate(strict,end,4,recs,setting('risk_config',DEFAULT))
+    from .filing_analysis import build
+    analysis=build(cid,asof,end,4,'annual',scope,demo,start)
+    risk=evaluate(strict,end,4,recs,setting('risk_config',DEFAULT),analysis=analysis)
     source_ids=sorted(set(d['id'] for d in docs))
     out=[]
     bycat=lambda cat:[r for r in recs if r['category']==cat]
@@ -177,8 +179,6 @@ def draft_sections(ctx,template_sections=None):
         summary.append(paragraph(f'{end}년 매출액은 {fmt(v["revenue"])}억원, 영업이익은 {fmt(v["operating_profit"])}억원, 영업이익률은 {fmt(v["operating_margin"],"operating_margin")}입니다.','calculated',base['source_ids']))
     summary.append(paragraph(f'재무위험 평가는 {risk["grade"]}이며 평가 가능 범위는 {risk["coverage"]}%입니다. '+('주요 신호: '+', '.join(s['title'] for s in signals) if signals else '탐지 신호가 없는 경우에도 미확인 위험의 부재를 의미하지 않습니다.'),'calculated'))
     summary.append(paragraph(f'추가 확인 항목 {gaps}건. 항목별 근거를 보완한 뒤 경영 판단에 활용해야 합니다.','interpretation'))
-    from .filing_analysis import build
-    analysis=build(cid,asof,end,4,'annual',scope,demo,start)
     linked=[]
     for f in analysis['findings'][:8]:
         linked.extend([paragraph(f['title']+': '+f['fact'],'calculated',f['source_ids']),
@@ -208,6 +208,7 @@ def get_version(report_id,version=None):
 
 def append_version(report_id,ctx,sections,source_ids,reason,expected_version=None):
     with connection() as db:
+        db.execute('BEGIN IMMEDIATE')
         last=db.execute('SELECT MAX(version) FROM report_versions WHERE report_id=?',(report_id,)).fetchone()[0] or 0
         if expected_version is not None and last!=expected_version:raise ValueError('다른 버전이 저장되었습니다. 새로고침 후 변경을 병합하십시오.')
         version=last+1

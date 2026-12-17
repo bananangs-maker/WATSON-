@@ -398,7 +398,7 @@ function filingBusiness(data) {
    <div id="business-detail-${esc(group.key)}">${businessYear(group, latest.year)}</div>
   </div>`);
  });
- return charts.join('') + filingOperations(data);
+ return charts.join('') + filingOperations(data) + revisionPanel(data);
 }
 
 function filingCashDetail(data, year) {
@@ -473,4 +473,15 @@ function compareOperatingSection(all) {
   '<p class="small muted">연구개발비율은 사업보고서의 총액과 선택 범위 재무제표의 매출액으로 공시 비율이 재현되는 경우에 표시합니다.</p>' +
   table(['기업','부문','품목','생산 지표','측정 기준','공시 수치'], output, true) +
   '<p class="small muted">생산 지표의 비교에는 품목·측정 단위·가동률 산식이 모두 일치하는지 확인해야 합니다.</p>';
+}
+
+
+function revisionPanel(data){
+ const changes=data.revision_checks||[];
+ if(!changes.length)return '';
+ const point=cell=>`<strong>${num(cell.value/1e8,2)}</strong><br>${sourceBtn(cell.document_id)} <span class="small muted">${esc(cell.receipt)} · ${esc(cell.locator)}</span>`;
+ return panel('공시값 변경 이력',`<div class="panel-body"><p class="small muted">공개 기준일까지 보존된 원문에서 같은 기간의 금액이 달라진 경우입니다.</p>`+
+  table(['회계연도','항목 (억원)','변경 경로','이전 공시값','이후 공시값'],changes.map(item=>[
+   esc(item.year),esc(item.label),esc(item.kind),point(item.before),point(item.after)
+  ]),true)+'</div>');
 }

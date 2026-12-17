@@ -1,0 +1,113 @@
+"""Selectable filing tables and charts for an existing report version."""
+
+from .finance import DAYS, LABELS
+
+
+def filing_blocks(analysis):
+    evidence = analysis['evidence']
+    selections = {}
+
+    def choice(key, title, block, refs, note=''):
+        used = [evidence[ref] for ref in dict.fromkeys(refs) if ref in evidence]
+        if not used:
+            return
+        cells = []
+        for item in used:
+            for cell in item.get('cells', [item]):
+                cells.append({'document_id':cell['document_id'],'receipt':cell.get('receipt',''),
+                              'label':item['label'],'year':cell['year'],'locator':cell['locator']})
+        block.update(classification='calculated',title=title,source_ids=sorted({c['document_id'] for c in cells}),
+                     evidence_cells=cells, description=note)
+        selections[key] = block
+
+    def quoted(point, scale=1e8):
+        value = point and point['value']
+        return '미확인' if value is None else round(value/scale,2)
+
+    for group in analysis.get('business', []):
+        body, refs = [], []
+        for snapshot in group['years']:
+            year = snapshot['year']
+            for row in snapshot['rows']:
+                sales, op = row['revenue'], row['profit']
+                body.append([str(year),row['name'],quoted(sales),quoted(op),
+                             '미확인' if row['margin'] is None else round(row['margin'],2),
+                             snapshot['basis'],snapshot['status']])
+                refs += sales['evidence_ids'] + (op['evidence_ids'] if op else [])
+            if snapshot.get('total'):
+                refs += snapshot['total']['evidence_ids']
+        key, label = group['key'], group['label']
+        choice(key+'_table',label+' 연도별 실적',{'type':'table',
+            'headers':['연도','구분','매출(억원)','영업손익(억원)','이익률(%)','집계 기준','검증'], 'rows':body},refs)
+        trend = []
+        for item in reversed(group['years']):
+            if not item['rows']:
+                if trend:
+                    break
+                continue
+            trend.insert(0,item)
+            if not item['joined']:
+                break
+        if len(trend) >= 2:
+            latest = [row['name'] for row in trend[-1]['rows'] if row['name']!='내부거래 조정'][:6]
+            by_year = [{row['name']:row['revenue'] for row in point['rows']} for point in trend]
+            lines = [{'name':name,'values':[column[name]['value']/1e8 if name in column else None for column in by_year]}
+                     for name in latest]
+            choice(key+'_chart',label+' 매출 추이 (억원)',{'type':'chart','chart_kind':'line',
+                'categories':[str(item['year']) for item in trend],'series':lines},
+                [ref for column in by_year for name in latest if name in column for ref in column[name]['evidence_ids']],
+                '같은 분류와 공시 비교 금액이 확인된 연도 구간입니다.')
+    periods = analysis.get('cash_details', [])
+    if periods:
+        labels = LABELS | analysis.get('cash_labels', {})
+        keys = ('cfo','capex','fcf','wc_total','wc_receivables','wc_inventory','wc_payables','inventory_raw',
+                'inventory_wip','inventory_goods','inventory_allowance','receivable_overdue','receivable_allowance',
+                'dso','dio','dpo','ccc','cip','cip_additions','cip_transfers','cash','debt_due_12m','debt_contract')
+        headers = ['항목',*(str(period['year']) for period in periods)]
+        body, refs = [], []
+        for key in keys:
+            points = [item['metrics'].get(key) for item in periods]
+            if not any(points):
+                continue
+            unit, scale = ('일',1) if key in DAYS else ('억원',1e8)
+            body.append([labels[key]+' ('+unit+')',*(quoted(point,scale) for point in points)])
+            refs += [ref for point in points if point for ref in point['evidence_ids']]
+        choice('cash_table','영업현금흐름과 투자·운전자본',{'type':'table','headers':headers,'rows':body},refs,
+               'CAPEX는 유형·무형자산 취득 현금지출입니다. 건설중인자산 취득·대체는 장부 변동입니다.')
+        lines, refs = [], []
+        for key in ('cfo','capex','fcf'):
+            points = [item['metrics'].get(key) for item in periods]
+            if any(points):
+                lines.append({'name':labels[key],'values':[round(p['value']/1e8,2) if p else None for p in points]})
+                refs += [ref for point in points if point for ref in point['evidence_ids']]
+        if len(lines)>1:
+            choice('cash_chart','영업현금흐름·CAPEX·FCF (억원)',{'type':'chart','chart_kind':'line',
+                'categories':headers[1:],'series':lines},refs)
+    ops = analysis.get('operations', [])
+    if ops:
+        rows, refs = [], []
+        for item in ops:
+            for key, point in item['rd'].items():
+                if key=='rd_ratio' and not item['rd_ratio_verified']:
+                    continue
+                unit, scale = ('%',1) if key=='rd_ratio' else ('억원',1e8)
+                rows.append([str(item['year']),'연구개발',analysis['rd_labels'][key],str(quoted(point,scale)),unit,'사업보고서'])
+                refs += point['evidence_ids']
+            for point in item['production']:
+                rows.append([str(item['year']),point['branch']+' / '+point['product'],point['metric'],
+                             quoted(point,1),point['unit'],point['basis']])
+                refs += point['evidence_ids']
+        # Close to one comparison page per year; the report editor's table cap is 500 rows.
+        if len(rows)<=500:
+            choice('operations_table','생산 및 연구개발',{'type':'table',
+                'headers':['연도','사업·품목','항목','수치','단위','측정 기준'],'rows':rows},refs,
+                '생산량 기준 가동률과 시간 기준 가동률은 공시 산식을 함께 표시합니다.')
+    return selections
+
+
+def location_lines(block):
+    """Stable, deduplicated source addresses for screen and document output."""
+    return list(dict.fromkeys(
+        f"[{cell['document_id']}] {cell['year']}년 {cell['label']} · 접수 {cell['receipt'] or '문서 ID'} · {cell['locator']}"
+        for cell in block.get('evidence_cells', [])
+    ))

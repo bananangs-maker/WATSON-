@@ -14,11 +14,12 @@ from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.util import Inches as PInches,Pt as PPt
 from openpyxl import Workbook
-from openpyxl.chart import BarChart,Reference
+from openpyxl.chart import BarChart,LineChart,Reference
 from openpyxl.styles import Font,PatternFill,Alignment
 from .db import connection,rows
 from .store import facts
 from .finance import FORMULAS
+from .report_evidence import location_lines
 
 CLASS={'fact':'확인된 사실','calculated':'산출','estimate':'추정','interpretation':'분석 해석','implication':'경영 시사점','user_edit':'사용자 편집','extracted':'추출 (원문 검토 전)'}
 MIMES={'docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -38,11 +39,20 @@ def report_sources(report):
         return rows(db,f"SELECT id,provider,title,url,external_id,reference_date,published_at,source_type,scope FROM documents WHERE id IN ({','.join('?' for _ in ids)}) ORDER BY id",ids)
 
 
+def chart_type(block):
+    return XL_CHART_TYPE.LINE_MARKERS if block.get('chart_kind')=='line' else XL_CHART_TYPE.COLUMN_CLUSTERED
+
+
+def report_locations(report):
+    return list(dict.fromkeys(line for section in report['sections'] for block in section['blocks']
+                              for line in location_lines(block)))
+
+
 def chart_object(block):
     p=Presentation();slide=p.slides.add_slide(p.slide_layouts[6]);data=CategoryChartData()
     data.categories=[str(x) for x in block['categories']]
     for s in block['series']:data.add_series(s['name'],s['values'])
-    chart=slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED,PInches(.7),PInches(1),PInches(8),PInches(4.7),data).chart
+    chart=slide.shapes.add_chart(chart_type(block),PInches(.7),PInches(1),PInches(8),PInches(4.7),data).chart
     chart.has_legend=len(block['series'])>1
     chart.category_axis.tick_labels.font.name='맑은 고딕'
     chart.category_axis.tick_labels.font.size=PPt(11)
@@ -127,6 +137,10 @@ def docx_export(report):
         start=len(doc.element.body)
         doc.add_heading(section['title'],1)
         for b in section['blocks']:
+            if b.get('evidence_cells') and b['type']=='table':
+                doc.add_paragraph(b['title'],'Caption')
+            if b.get('description'):
+                doc.add_paragraph(b['description'])
             if b['type']=='paragraph':
                 p=doc.add_paragraph();p.add_run(CLASS.get(b.get('classification'),'분석')+': ').bold=True;p.add_run(b.get('text',''))
             elif b['type']=='table':
@@ -165,6 +179,11 @@ def docx_export(report):
         p=doc.add_paragraph(f'[{s["id"]}] {s["provider"]}, ')
         hyperlink(p,s['title'],s['url'])
         p.add_run(f' / {s["source_type"]} / 기준 {s["reference_date"]} / 공개 {s["published_at"]} / {s["scope"]} / 식별 {s["external_id"] or "미확인"}')
+    locations=report_locations(report)
+    if locations:
+        doc.add_heading('공시 표·셀 위치',2)
+        for address in locations:
+            doc.add_paragraph(address)
     if source_placeholder is not None:
         generated=list(doc.element.body)[source_start-1:-1]
         parent=source_placeholder._p.getparent();pos=parent.index(source_placeholder._p)
@@ -180,7 +199,8 @@ def xlsx_export(report):
     for section in report['sections']:
         ws.append([]);ws.append([section['title']])
         for b in section['blocks']:
-            ws.append([CLASS.get(b.get('classification'),'분석'),'출처',','.join(map(str,b.get('source_ids',[])))])
+            ws.append([CLASS.get(b.get('classification'),'분석'),safe_cell(b.get('title','')),'출처',','.join(map(str,b.get('source_ids',[])))])
+            if b.get('description'):ws.append([safe_cell(b['description'])])
             if b['type']=='paragraph':ws.append([safe_cell(b['text'])])
             elif b['type']=='table':
                 ws.append([safe_cell(x) for x in b['headers']])
@@ -204,9 +224,13 @@ def xlsx_export(report):
             sheet_no+=1;sh=wb.create_sheet(f'차트데이터{sheet_no}')
             sh.append(['기간']+[safe_cell(s['name']) for s in b['series']])
             for i,label in enumerate(b['categories']):sh.append([safe_cell(str(label))]+[s['values'][i] for s in b['series']])
-            chart=BarChart();chart.title=b.get('title','');chart.add_data(Reference(sh,min_col=2,max_col=len(b['series'])+1,min_row=1,max_row=len(b['categories'])+1),titles_from_data=True)
+            chart=LineChart() if b.get('chart_kind')=='line' else BarChart();chart.title=b.get('title','');chart.add_data(Reference(sh,min_col=2,max_col=len(b['series'])+1,min_row=1,max_row=len(b['categories'])+1),titles_from_data=True)
             chart.set_categories(Reference(sh,min_col=1,min_row=2,max_row=len(b['categories'])+1));chart.width=24;sh.add_chart(chart,'G2')
             sh.append([]);sh.append(['출처',','.join(map(str,b.get('source_ids',[])))])
+    locations=report_locations(report)
+    if locations:
+        proof=wb.create_sheet('공시 표·셀 위치');proof.append(['공시 근거'])
+        for address in locations:proof.append([safe_cell(address)])
     for sh in wb:
         sh.freeze_panes='A2';sh.auto_filter.ref=sh.dimensions
         for cell in sh[1]:cell.fill=PatternFill('solid',fgColor='193B63');cell.font=Font(color='FFFFFF',bold=True)
@@ -246,7 +270,7 @@ def pptx_export(report):
             elif b['type']=='chart' and b.get('series'):
                 data=CategoryChartData();data.categories=b['categories']
                 for series in b['series']:data.add_series(series['name'],series['values'])
-                chart=s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED,PInches(.7),PInches(1.3),PInches(11.9),PInches(5),data).chart;chart.has_legend=True
+                chart=s.shapes.add_chart(chart_type(b),PInches(.7),PInches(1.3),PInches(11.9),PInches(5),data).chart;chart.has_legend=True
             foot=s.shapes.add_textbox(PInches(.7),PInches(6.7),PInches(11.9),PInches(.4));foot.text_frame.text='근거 '+','.join(f'[{i}]' for i in b.get('source_ids',[]))+' / '+report['context']['as_of']
             for para in foot.text_frame.paragraphs:para.font.size=PPt(10)
         if section.get('missing'):
@@ -255,7 +279,50 @@ def pptx_export(report):
         s=slide('출처 '+str(source['id']));box=s.shapes.add_textbox(PInches(.7),PInches(1.4),PInches(11.9),PInches(5));tf=box.text_frame;tf.word_wrap=True
         tf.text=f'{source["provider"]}\n{source["title"]}\n{source["published_at"]}\n{source["scope"]}'
         para=tf.add_paragraph();run=para.add_run();run.text=source['url'];run.hyperlink.address=source['url']
+    addresses=report_locations(report)
+    for i in range(0,len(addresses),10):
+        s=slide('공시 표·셀 위치')
+        frame=s.shapes.add_textbox(PInches(.7),PInches(1.3),PInches(11.9),PInches(5.8)).text_frame
+        frame.word_wrap=True
+        for index,address in enumerate(addresses[i:i+10]):
+            line=frame.paragraphs[0] if index==0 else frame.add_paragraph()
+            line.text=address;line.font.name='맑은 고딕';line.font.size=PPt(10);line.space_after=PPt(5)
     out=io.BytesIO();p.save(out);return out.getvalue()
+
+
+def pdf_line(block,fontname):
+    from reportlab.graphics.shapes import Circle, Drawing, Line, String
+    from reportlab.lib.colors import HexColor
+
+    width,height=480,186
+    drawing=Drawing(width,height)
+    values=[value for s in block['series'] for value in s['values'] if value is not None]
+    low=min([0,*values]);high=max([0,*values])
+    spread=high-low or 1
+    left,right,bottom,top=60,464,37,146
+    step=(right-left)/max(1,len(block['categories'])-1)
+    for i in range(5):
+        value=low+spread*i/4
+        y=bottom+(top-bottom)*i/4
+        drawing.add(Line(left,y,right,y,strokeColor=HexColor('#D9DDE3')))
+        drawing.add(String(left-5,y-3,f'{value:,.0f}',fontName=fontname,fontSize=8,textAnchor='end'))
+    for index,label in enumerate(block['categories']):
+        drawing.add(String(left+index*step,bottom-13,str(label),fontName=fontname,fontSize=8,textAnchor='middle'))
+    palette=['#1557E8','#128581','#BE7A20','#913FA4','#B45677','#566B8A']
+    for index,series in enumerate(block['series']):
+        color=HexColor(palette[index%len(palette)])
+        previous=None
+        for col,value in enumerate(series['values']):
+            if value is None:
+                previous=None
+                continue
+            x=left+col*step;y=bottom+(value-low)/spread*(top-bottom)
+            if previous:drawing.add(Line(*previous,x,y,strokeColor=color,strokeWidth=2))
+            drawing.add(Circle(x,y,2,fillColor=color,strokeColor=color))
+            previous=(x,y)
+        drawing.add(String(left+(index%3)*132,170-(index//3)*14,series['name'],
+                           fontName=fontname,fontSize=8,fillColor=color))
+    return drawing
 
 
 def pdf_export(report):
@@ -282,11 +349,16 @@ def pdf_export(report):
     for section in report['sections']:
         flow.append(para(section['title'],heading))
         for b in section['blocks']:
+            if b.get('evidence_cells') and b['type']=='table':flow.append(para(b['title']))
+            if b.get('description'):flow.append(para(b['description']))
             if b['type']=='paragraph':flow.append(para(CLASS.get(b.get('classification'),'분석')+': '+b['text']))
             elif b['type']=='table' and b.get('headers'):
                 grid=[[para(x) for x in b['headers']]]+[[para(row[i] if i<len(row) else '') for i in range(len(b['headers']))] for row in b.get('rows',[])]
                 table=Table(grid,colWidths=[499/len(b['headers'])]*len(b['headers']),repeatRows=1,hAlign='LEFT')
                 table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#EEF3F8')),('GRID',(0,0),(-1,-1),.3,colors.HexColor('#D9DDE3')),('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),6),('RIGHTPADDING',(0,0),(-1,-1),6)]));flow.append(table);flow.append(Spacer(1,8))
+            elif b['type']=='chart' and b.get('series') and b.get('chart_kind')=='line':
+                flow.append(para(b.get('title','차트')))
+                flow.append(pdf_line(b,fontname))
             elif b['type']=='chart' and b.get('series'):
                 # Missing points omitted rather than plotted as zero.
                 indices=[i for i in range(len(b['categories'])) if all(s['values'][i] is not None for s in b['series'])]
@@ -303,6 +375,10 @@ def pdf_export(report):
         text=f'[{s["id"]}] {s["provider"]}, {s["title"]}, {s["reference_date"]}, 공개 {s["published_at"]}, {s["scope"]}'
         flow.append(para(text))
         if s['url']:flow.append(Paragraph(f'<link href="{escape(s["url"],quote=True)}">{escape(s["url"])}</link>',body))
+    locations=report_locations(report)
+    if locations:
+        flow.append(para('공시 표·셀 위치',heading))
+        flow.extend(para(address) for address in locations)
     out=io.BytesIO();SimpleDocTemplate(out,pagesize=A4,leftMargin=48,rightMargin=48,topMargin=42,bottomMargin=42).build(flow)
     return out.getvalue()
 

@@ -354,7 +354,7 @@ def cash_statement_cells(statements, year, docs):
     return grouped
 
 
-def receivable_aging(note, year):
+def receivable_aging(note, year, filing_year=None):
     """Use a same-table gross balance check for ageing bands reported as rows by period."""
     for table in note['tables']:
         grid = table.get('expanded_rows') or table['rows']
@@ -373,7 +373,7 @@ def receivable_aging(note, year):
             if len(row) != len(headers):
                 continue
             label = account(row[0])
-            period = period_of(label, year) or period
+            period = period_of(label, filing_year if filing_year is not None else year) or period
             if period != year:
                 continue
             if label == '손실충당금':
@@ -388,6 +388,7 @@ def receivable_aging(note, year):
                 continue
             total = cells[-1]
             if close_amount(sum(c['value'] for c in cells[:-1]), total['value'], cells):
+                yield 'receivable_gross', total
                 bands = cells[:len(overdue)]
                 yield 'receivable_overdue', total | {'value':sum(c['value'] for c in bands),
                     'cells':bands, 'locator':' + '.join(c['locator'] for c in bands)}
@@ -397,7 +398,8 @@ def cash_note_cells(notes, filing_year, year):
     for note in notes:
         if year == filing_year:
             for key, cell in receivable_aging(note, year):
-                out[key].append(cell)
+                if key != 'receivable_gross':
+                    out[key].append(cell)
         for table, grid, h, col, y, headers, unit in table_columns(note, filing_year):
             if y not in (year, year - 1) or not unit or any('%' in label for label in headers):
                 continue

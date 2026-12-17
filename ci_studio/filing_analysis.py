@@ -10,14 +10,14 @@ import math
 import re
 import time
 from collections import defaultdict
-from . import db, disclosure_detail, store
+from . import db, disclosure_detail, filing_risk, store
 from .finance import Financials, LABELS, PERCENT
 from .models import timestamp
 from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.1'
+VERSION='filings-2.4'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -199,7 +199,7 @@ def load_evidence(facts,docs,years,quarter,scope):
         receipt=d['external_id'].split(':')[0]
         if not re.fullmatch(r'\d{14}',receipt):continue
         # A comparative column in a newer audit is not a filing for that year.
-        if d['provider']=='DART 감사보고서' and not d['reference_date'].startswith(str(f['fiscal_year'])+'-'):continue
+        if d['provider'] in ('DART 감사보고서','OpenDART') and not d['reference_date'].startswith(str(f['fiscal_year'])+'-'):continue
         key=(f['fiscal_year'],f['quarter'])
         anchors[receipt]=key
         if key not in latest or (d['published_at'],d['id'])>(latest[key]['published_at'],latest[key]['id']):latest[key]=d
@@ -248,6 +248,43 @@ def read_receipt(conn, note_docs, receipt, year, scope):
             saved=[note|{'id':ids.get(note['locator'])} for note in parse_notes(content,scope) if note['scope']==scope]
         notes.extend(note|{'document_id':d['id'],'receipt':receipt,'url':d['url']} for note in saved)
     return notes,statements
+
+
+def revision_checks(facts, docs, start_year, end_year):
+    """Show observable changes in published amounts with both versions retained."""
+    document = {d['id']:d for d in docs}
+    groups = defaultdict(list)
+    keys = ('revenue','operating_profit','cfo','inventory','receivables','capex')
+    for fact in facts:
+        year = fact['fiscal_year']
+        if fact['metric'] not in keys or fact['quarter']!=4 or not start_year<=year<=end_year:
+            continue
+        d = document.get(fact['document_id'])
+        if not d or not re.fullmatch(r'\d{14}',d['external_id'].split(':')[0]) or fact['value'] is None:
+            continue
+        groups[year,fact['metric']].append(fact)
+    changes = []
+    for (year,metric), entries in sorted(groups.items(), reverse=True):
+        dated = sorted(entries,key=lambda row:(row['published_at'],row['document_id'],row['id']))
+        for earlier,later in zip(dated,dated[1:]):
+            if earlier['value']==later['value']:
+                continue
+            current = document[later['document_id']]
+            original = document[earlier['document_id']]
+            if current['reference_date'][:4] != str(year):
+                kind = '후속 공시 비교 열 변경'
+            elif current['revision_of']==original['id'] or '정정' in current['title']:
+                kind = '정정 공시'
+            elif current['external_id']==original['external_id']:
+                kind = '동일 접수번호 수집값 변경'
+            else:
+                kind = '후속 공시값 변경'
+            changes.append({'year':year,'label':LABELS[metric],'kind':kind,
+                            'before':{'value':earlier['value'],'document_id':original['id'],'locator':earlier['locator'],
+                                      'receipt':original['external_id'].split(':')[0]},
+                            'after':{'value':later['value'],'document_id':current['id'],'locator':later['locator'],
+                                     'receipt':current['external_id'].split(':')[0]}})
+    return changes
 
 
 def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_year=None):
@@ -443,6 +480,8 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         detail['cash_labels']=disclosure_detail.CASH_LABELS
         detail['operations']=disclosure_detail.operations(business_by_year,statements_by_year,annual_values,fact_evidence,evidence)
         detail['rd_labels']=disclosure_detail.RD_LABELS
+        detail['revision_checks']=revision_checks(facts,docs,start_year,year)
+        detail['risk_observations']=filing_risk.observations(notes,year,v,old,fact_evidence,evidence)
     topic_coverage=[]
     for key,(label,words) in TOPICS.items():
         matched=[n for n in notes if key in classify(n['title']+' '+n['body'])]

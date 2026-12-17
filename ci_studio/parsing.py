@@ -210,20 +210,34 @@ def dart_facts(items,year,quarter,scope):
             if number(item.get(field)) is None:
                 # Three-month IS data is valuable but must not be treated as YTD.
                 field='thstrm_amount';basis='quarter'
-        raw=item.get(field)
         capex_line=metric in CAPEX_COMPONENTS
-        val=acquisition_outflow(raw) if capex_line else number(raw)
-        if val is None: continue
-        method='OpenDART 표준계정 정확 일치'
-        if capex_line:method=f'OpenDART 현금흐름표 취득 지출. 공시 표시값 {raw}원'
-        f={'metric':metric,'fiscal_year':year,'quarter':quarter,'basis':basis,'scope':scope,
-           'currency':'KRW','value':val,'state':'산출' if capex_line else '확인','unit':'KRW 원',
-           'locator':f'list[{i}] {account_id} {field}', 'method':method}
-        candidates.setdefault((metric,basis),[]).append(f)
+        flows = [(year,field)]
+        prior_name = item.get('frmtrm_nm') or ''
+        current_name = item.get('thstrm_nm') or ''
+        prior_term = re.fullmatch(r'제\s*(\d+)\s*기(?:말)?', prior_name.strip())
+        current_term = re.fullmatch(r'제\s*(\d+)\s*기(?:말)?', current_name.strip())
+        if quarter==4 and (period_of(prior_name, year)==year-1 or
+                           (prior_term and current_term and int(prior_term[1])+1==int(current_term[1]))):
+            flows.append((year-1,'frmtrm_amount'))
+        for fiscal_year, amount_field in flows:
+            raw=item.get(amount_field)
+            val=acquisition_outflow(raw) if capex_line else number(raw)
+            if val is None or not math.isfinite(val):
+                continue
+            method='OpenDART 표준계정 정확 일치'
+            if capex_line:method=f'OpenDART 현금흐름표 취득 지출. 공시 표시값 {raw}원'
+            if fiscal_year<year:method+=' · 연간 공시 비교 열'
+            f={'metric':metric,'fiscal_year':fiscal_year,'quarter':quarter,'basis':basis,'scope':scope,
+               'currency':'KRW','value':val,'state':'산출' if capex_line else '확인','unit':'KRW 원',
+               'locator':f'list[{i}] {account_id} {amount_field}', 'method':method}
+            candidates.setdefault((metric,fiscal_year,basis),[]).append(f)
         if sj in ('IS','CIS') and quarter<4 and basis=='ytd':
             q=number(item.get('thstrm_amount'))
-            if q is not None:
-                candidates.setdefault((metric,'quarter'),[]).append({**f,'basis':'quarter','value':q,'locator':f'list[{i}] {item.get("account_id")} thstrm_amount'})
+            if q is not None and math.isfinite(q):
+                candidates.setdefault((metric,year,'quarter'),[]).append(
+                    {'metric':metric,'fiscal_year':year,'quarter':quarter,'basis':'quarter','scope':scope,
+                     'currency':'KRW','value':q,'state':'확인','unit':'KRW 원','method':'OpenDART 표준계정 정확 일치',
+                     'locator':f'list[{i}] {account_id} thstrm_amount'})
     out=[]
     for key,fs in candidates.items():
         if len(set(f['value'] for f in fs))==1: out.append(fs[0])

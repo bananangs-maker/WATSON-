@@ -1,5 +1,6 @@
 import base64,hashlib,hmac,io,json,os,re,secrets,time,uuid
 from contextlib import asynccontextmanager
+from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Literal
@@ -7,16 +8,17 @@ from fastapi import FastAPI,HTTPException,Request,Query,BackgroundTasks
 from fastapi.responses import JSONResponse,FileResponse,Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
-from . import db,store,reports,note_analysis,filing_analysis
+from . import db,store,reports,note_analysis,filing_analysis,report_evidence,workspace_backup
 from .models import StrictModel,CompanyIn,BundleIn,SyncIn,StressIn,timestamp
 from .dart import DartClient,DartError,DartUnavailable
-from .risk import evaluate,DEFAULT,backtest,GRADE_ORDER
+from .risk import evaluate,DEFAULT,backtest,GRADE_ORDER,config_with_defaults
 from .exports import export_report,MIMES,safe_cell
 from .seed import seed
 
 STATIC=Path(__file__).parent/'static'
 SECRET=os.getenv('CI_APP_SECRET') or secrets.token_hex(32)
 LOGIN_ATTEMPTS={}
+KST=timezone(timedelta(hours=9))
 
 
 def require_auth():return os.getenv('CI_REQUIRE_AUTH','false').lower()=='true'
@@ -62,8 +64,9 @@ async def protection(request:Request,call_next):
         origin=request.headers.get('origin')
         if origin and urlsplit(origin).netloc!=request.headers.get('host'):
             return JSONResponse({'detail':'다른 사이트의 변경 요청은 허용하지 않습니다.'},status_code=403)
-        if 'application/json' not in request.headers.get('content-type',''):
-            return JSONResponse({'detail':'JSON 요청만 허용됩니다.'},status_code=415)
+        content_type='application/octet-stream' if path=='/api/workspace/restore' else 'application/json'
+        if request.headers.get('content-type','').split(';',1)[0].strip()!=content_type:
+            return JSONResponse({'detail':'요청 형식이 올바르지 않습니다.'},status_code=415)
     response=await call_next(request)
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Referrer-Policy']='same-origin'
@@ -249,21 +252,22 @@ def dataset_rows(cid,as_of,scope,demo):
     return [json.loads(x['data']) for x in datasets]
 
 
-def risk_result(cid,as_of,year,quarter,scope,demo):
+def risk_result(cid,as_of,year,quarter,scope,demo,with_review=False):
     context_company(cid,demo)
     fin=store.financials(cid,as_of,scope,True,demo,True)
     recs=store.records(cid,as_of,True,demo,scope)
     datasets=dataset_rows(cid,as_of,scope,demo)
     recs+=note_analysis.risk_signals(datasets,fin,year,quarter)
-    return evaluate(fin,year,quarter,recs,db.setting('risk_config',DEFAULT))
+    analysis=filing_analysis.build(cid,as_of,year,quarter,'annual' if quarter==4 else 'ytd',scope,demo,start_year=year) if quarter==4 or with_review else None
+    result=evaluate(fin,year,quarter,recs,db.setting('risk_config',DEFAULT),analysis=analysis)
+    if with_review:
+        result['note_review']=[f for f in analysis['findings'] if f['tone']=='negative' and f['topic']!='financial']
+    return result
 
 
 @app.get('/api/risk/{cid}')
 def risk_report(cid:str,as_of:str='2026-12-14',year:int=2025,quarter:int=4,scope:Literal['CFS','OFS']='CFS',demo:bool=False):
-    result=risk_result(cid,as_of,year,quarter,scope,demo)
-    analysis=filing_analysis.build(cid,as_of,year,quarter,'annual' if quarter==4 else 'ytd',scope,demo)
-    result['note_review']=[f for f in analysis['findings'] if f['tone']=='negative' and f['topic']!='financial']
-    return result
+    return risk_result(cid,as_of,year,quarter,scope,demo,with_review=True)
 
 
 class RiskRun(StrictModel):
@@ -277,21 +281,36 @@ class RiskRun(StrictModel):
 @app.post('/api/risk/{cid}/monitor')
 def monitor(cid:str,payload:RiskRun):
     r=risk_result(cid,payload.as_of,payload.year,payload.quarter,payload.scope,payload.demo)
-    ctx=f'{payload.scope}:rules-0.1';context=json.dumps(payload.model_dump(),sort_keys=True)
+    ctx=f"{payload.scope}:{r['version']}"
+    context=json.dumps(payload.model_dump(),sort_keys=True)
     with db.connection() as conn:
-        previous=conn.execute('SELECT result FROM risk_runs WHERE company_id=? AND context LIKE ? ORDER BY id DESC LIMIT 1',(cid,'%'+payload.scope+'%')).fetchone()
+        conn.execute('BEGIN IMMEDIATE')
+        previous=conn.execute("SELECT result FROM risk_runs WHERE company_id=? AND json_extract(context,'$.scope')=? AND as_of<=? ORDER BY as_of DESC,id DESC LIMIT 1",
+                              (cid,payload.scope,payload.as_of)).fetchone()
         old=json.loads(previous[0]) if previous else None
         conn.execute('INSERT OR IGNORE INTO risk_runs(company_id,evaluated_at,as_of,context,fingerprint,result) VALUES(?,?,?,?,?,?)',(cid,db.now(),payload.as_of,context,r['fingerprint'],json.dumps(r,ensure_ascii=False)))
-        changed=old is None or old['grade']!=r['grade'] or old.get('event_state')!=r['event_state']
+        prior_codes={s['code'] for s in old['signals']} if old else set()
+        new_codes={s['code'] for s in r['signals']}
+        changed=(bool(new_codes or r['event_state'] or r['grade']!='평가 유보') if old is None else
+                 old['grade']!=r['grade'] or old.get('event_state')!=r['event_state'] or prior_codes!=new_codes)
         if changed:
-            conn.execute('INSERT OR IGNORE INTO alerts(company_id,context,fingerprint,created_at,previous_grade,grade,reason) VALUES(?,?,?,?,?,?,?)',
+            cur=conn.execute('INSERT OR IGNORE INTO alerts(company_id,context,fingerprint,created_at,previous_grade,grade,reason) VALUES(?,?,?,?,?,?,?)',
                 (cid,ctx,r['fingerprint'],db.now(),old['grade'] if old else None,r['grade'],json.dumps([s['title'] for s in r['signals']],ensure_ascii=False)))
+            changed=cur.rowcount==1
     return {'risk':r,'state':'변경 알림 기록' if changed else '기존 위험 지속 / 중복 알림 없음'}
 
 
 @app.get('/api/alerts')
-def alerts(demo:bool=False):
-    with db.connection() as conn:return db.rows(conn,'SELECT a.*,c.name FROM alerts a JOIN companies c ON c.id=a.company_id WHERE c.demo=? ORDER BY a.id DESC LIMIT 100',(int(demo),))
+def alerts(demo:bool=False,company_id:str|None=None,scope:Literal['CFS','OFS']|None=None):
+    sql='SELECT a.*,c.name FROM alerts a JOIN companies c ON c.id=a.company_id WHERE c.demo=?'
+    params=[int(demo)]
+    if company_id:
+        sql+=' AND a.company_id=?'
+        params.append(company_id)
+    if scope:
+        sql+=' AND a.context LIKE ?'
+        params.append(scope+':%')
+    with db.connection() as conn:return db.rows(conn,sql+' ORDER BY a.id DESC LIMIT 100',params)
 
 
 @app.get('/api/risk/{cid}/history')
@@ -324,18 +343,22 @@ def test_backtest(payload:dict):return backtest(payload.get('samples',[]))
 
 
 @app.get('/api/risk-config')
-def risk_config():return db.setting('risk_config',DEFAULT)
+def risk_config():return config_with_defaults(db.setting('risk_config',DEFAULT))
 
 
 @app.put('/api/risk-config')
 def save_risk_config(payload:dict):
     if set(payload.get('weights',{}))!=set(DEFAULT['weights']):raise ValueError('가중치 영역 불일치')
-    if set(payload.get('thresholds',{}))!=set(DEFAULT['thresholds']):raise ValueError('임계값 항목 불일치')
+    required=set(DEFAULT['thresholds'])-{'overdue_ratio_pp','valuation_ratio_pp','maturity_share'}
+    submitted=set(payload.get('thresholds',{}))
+    if not required<=submitted<=set(DEFAULT['thresholds']):raise ValueError('임계값 항목 불일치')
+    payload=config_with_defaults(payload)
     if any(not isinstance(v,(int,float)) or not 0<=v<=100 for v in payload['weights'].values()) or sum(payload['weights'].values())!=100:raise ValueError('가중치는 0~100, 합계 100 필요')
     if any(not isinstance(v,(int,float)) or not 0<v<=1000 for v in payload['thresholds'].values()):raise ValueError('임계값 범위 확인')
-    if payload['thresholds']['minimum_coverage']>1:raise ValueError('최소 확보율은 0~1')
+    if any(payload['thresholds'][key]>1 for key in ('minimum_coverage','maturity_share')):raise ValueError('확보율과 만기 집중 임계값은 0~1')
+    if any(payload['thresholds'][key]>100 for key in ('overdue_ratio_pp','valuation_ratio_pp')):raise ValueError('비중 변화 임계값은 0~100%p')
     with db.connection() as conn:conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('risk_config',json.dumps(payload)))
-    return {'status':'saved','model':'rules-0.1 (사용자 설정)'}
+    return {'status':'saved','model':'rules-0.2 (사용자 설정)'}
 
 
 @app.get('/api/documents')
@@ -488,6 +511,16 @@ async def collect_range(payload:CollectRequest,job_id=None):
             reason=str(error) if isinstance(error,DartError) else '재무 데이터 형식 검증 실패. 기존 수집 자료는 보존했습니다.'
             results.append({'year':year,'status':'failed','reason':reason})
             if isinstance(error,DartUnavailable):break
+    collected=[r for r in results if r.get('status')=='collected']
+    if collected and collected[-1]['year']==payload.end_year:
+        from asyncio import to_thread
+        run=RiskRun(as_of=datetime.now(KST).date().isoformat(),
+                    year=payload.end_year,quarter=payload.quarter,scope=payload.scope)
+        try:
+            monitored=await to_thread(monitor,payload.company_id,run)
+            collected[-1]['risk_monitor']=monitored['state']
+        except (ValueError,KeyError):
+            collected[-1]['risk_monitor']='자료를 보존했습니다. 재무위험 화면에서 판정을 다시 확인하십시오.'
     return {'results':results,'status':'completed' if len(results)==payload.end_year-payload.start_year+1 and all(r['status']!='failed' and not r.get('notes_error') for r in results) else 'partial_or_pending'}
 
 
@@ -664,6 +697,64 @@ def insert_note(rid:int,payload:NoteInsert):
         chart=a['charts'][0];target['blocks'].append({'type':'chart','title':chart['title']+' ('+d['unit']+')','categories':chart['categories'],'series':chart['series'],'source_ids':sid,'classification':'calculated'})
     target['edited']=True
     return reports.append_version(rid,report['context'],report['sections'],sorted(set(report['source_ids']+sid)),'주석 분석 삽입',report['version'])
+
+
+def report_filing_choices(report):
+    ctx=report['context']
+    analysis=filing_analysis.build(report['company_id'],ctx['as_of'],ctx['end_year'],scope=ctx['scope'],
+                                    demo=bool(store.company(report['company_id'])['demo']),start_year=ctx['start_year'])
+    return report_evidence.filing_blocks(analysis)
+
+
+@app.get('/api/reports/{rid}/filing-blocks')
+def available_filing_blocks(rid:int):
+    report=reports.get_version(rid)
+    prepared=report_filing_choices(report)
+    return {'version':report['version'],'blocks':[{'key':key,'title':b['title'],'type':b['type']}
+                                                  for key,b in prepared.items()]}
+
+
+class FilingInsert(StrictModel):
+    expected_version:int=Field(ge=1)
+    section_key:str
+    keys:list[str]=Field(min_length=1,max_length=12)
+
+
+@app.post('/api/reports/{rid}/filing-blocks')
+def insert_filing_blocks(rid:int,payload:FilingInsert):
+    report=reports.get_version(rid)
+    if report['version']!=payload.expected_version:raise ValueError('보고서가 갱신되었습니다. 최신 버전을 열어 주십시오.')
+    target=next((section for section in report['sections'] if section['key']==payload.section_key),None)
+    if target is None:raise ValueError('보고서 항목 없음')
+    prepared=report_filing_choices(report)
+    keys=list(dict.fromkeys(payload.keys))
+    if any(key not in prepared for key in keys):raise ValueError('기준일과 분석 범위에서 확인되는 공시 항목을 선택하십시오.')
+    existing={b.get('filing_key') for b in target['blocks']}
+    added=[prepared[key] | {'filing_key':key} for key in keys if key not in existing]
+    if not added:return report
+    target['blocks'].extend(added)
+    target['edited']=True
+    validate_blocks(report['sections'])
+    sources=sorted(set(report['source_ids']+[source for b in added for source in b['source_ids']]))
+    return reports.append_version(rid,report['context'],report['sections'],sources,'공시 분석표·차트 삽입',payload.expected_version)
+
+
+@app.get('/api/workspace/backup')
+def backup_workspace():
+    day=datetime.now(KST).date().isoformat()
+    return Response(workspace_backup.snapshot(),media_type='application/gzip',
+                    headers={'Content-Disposition':f'attachment; filename="ci-studio-{day}.ci-backup.gz"'})
+
+
+@app.post('/api/workspace/restore')
+async def restore_workspace(request:Request):
+    from asyncio import to_thread
+    payload=bytearray()
+    async for chunk in request.stream():
+        if len(payload)+len(chunk)>workspace_backup.COMPRESSED_LIMIT:
+            raise HTTPException(413,'백업 파일 8MB 한도')
+        payload.extend(chunk)
+    return await to_thread(workspace_backup.restore,bytes(payload),validate_blocks)
 
 
 @app.get('/api/reports/{rid}/export/{kind}')

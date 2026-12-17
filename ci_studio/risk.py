@@ -1,18 +1,26 @@
 """Explainable experimental rule model, never a probability of default."""
 import hashlib
 import json
-from .finance import div, minus, plus, shift
+from .finance import div, minus, shift
+from .filing_risk import rules as disclosure_rules
 
-VERSION='rules-0.1'
+VERSION='rules-0.2'
 DEFAULT = {'weights':{'liquidity':25,'cashflow':25,'debt':20,'working_capital':10,'investment':10,'accounting':10},
  'thresholds':{'cash_coverage':0.5,'current_ratio':100,'interest_coverage':1,'net_debt_ebitda':5,
-               'receivables_gap':20,'inventory_gap':20,'minimum_coverage':0.6}}
+               'receivables_gap':20,'inventory_gap':20,'minimum_coverage':0.6,
+               'overdue_ratio_pp':1,'valuation_ratio_pp':1,'maturity_share':0.5}}
 GROUPS={'liquidity':'유동성','cashflow':'현금흐름','debt':'채무상환','working_capital':'운전자본','investment':'투자·조달','accounting':'회계·감사'}
 GRADE_ORDER={'정상':0,'관심':1,'주의':2,'경계':3,'심각':4,'평가 유보':-1}
 
 
-def evaluate(fin,year,quarter,records,config=None):
-    config=config or DEFAULT
+def config_with_defaults(config=None):
+    config = config or DEFAULT
+    return {'weights': DEFAULT['weights'] | config['weights'],
+            'thresholds': DEFAULT['thresholds'] | config['thresholds']}
+
+
+def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
+    config=config_with_defaults(config)
     t=config['thresholds']
     r=fin.report(year,quarter,'ttm')
     v=r['values']; rules=[]
@@ -49,11 +57,15 @@ def evaluate(fin,year,quarter,records,config=None):
             p=note['payload']
             if p['group'] in GROUPS:
                 rule(p['code'],p['group'],p['title'],True,True,p['severity'],p['observed'],p['criterion'],[note['document_id']])
+    financial_rules = rules[:]
+    annual_notes = disclosure_rules(analysis,t) if analysis and 'risk_observations' in analysis else []
+    rules.extend(annual_notes)
     area={}
     for group in GROUPS:
         available=[x for x in rules if x['group']==group and x['evaluable']]
         area[group]={'label':GROUPS[group],'score':max((x['severity'] for x in available),default=None),
-                     'coverage':len(available)/len([x for x in rules if x['group']==group])}
+                     'coverage':sum(x['evaluable'] for x in financial_rules if x['group']==group) /
+                                sum(x['group']==group for x in financial_rules)}
     weights=config['weights']; total=sum(weights.values())
     coverage=sum(weights[k]*area[k]['coverage'] for k in weights)/total
     score=None; grade='평가 유보'
@@ -69,11 +81,11 @@ def evaluate(fin,year,quarter,records,config=None):
     result={'version':VERSION,'grade':grade,'score':score,'coverage':round(coverage*100,1),
       'areas':area,'rules':rules,'signals':[x for x in rules if x['triggered']],
       'event_state':events[-1]['payload'] if events else None,
-      'config':config,'context':{'year':year,'quarter':quarter,'scope':fin.facts[0]['scope'] if fin.facts else None},
+      'config':config,'note_coverage':{'evaluated':sum(r['evaluable'] for r in annual_notes),'total':len(annual_notes)},'context':{'year':year,'quarter':quarter,'scope':fin.facts[0]['scope'] if fin.facts else None},
       'limitations':['실증 검증 전 초기 규칙 모델', '위험점수는 부도확률이 아닙니다.',
         '미확인·추정·사용자 입력·뉴스 자료는 확정 재무위험 산식에서 제외됩니다.',
         '표본 기반 오경보율·탐지율·업종 임계값 검증은 아직 수행하지 않았습니다.']}
-    result['fingerprint']=hashlib.sha256(json.dumps({'values':v,'evidence':r['source_ids'],'rules':rules,'events':events,'config':config},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    result['fingerprint']=hashlib.sha256(json.dumps({'values':v,'evidence':r['source_ids'],'rules':rules,'events':events,'config':config,'year':year,'quarter':quarter},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     return result
 
 
