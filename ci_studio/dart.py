@@ -1,5 +1,5 @@
 """Fixed-host OpenDART adapter. Credentials never enter URLs stored in DB/logs."""
-import asyncio,hashlib,json,os,time,logging
+import asyncio,hashlib,json,os,time,logging,re
 from datetime import date,timedelta
 import httpx
 from lxml import etree
@@ -7,6 +7,7 @@ from .db import connection,rows,now
 from .parsing import safe_zip_entries,dart_facts
 from .models import BundleIn
 from .store import save_bundle,company
+from .dart_viewer import audit_statements, viewer_sections
 
 logging.getLogger('httpx').setLevel(logging.WARNING)
 logging.getLogger('httpcore').setLevel(logging.WARNING)
@@ -134,7 +135,9 @@ class DartClient:
         if not c['corp_code']: raise DartError('공식 고유번호 목록을 먼저 동기화하십시오.')
         data=await self.request('fnlttSinglAcntAll.json',{'corp_code':c['corp_code'],'bsns_year':str(year),'reprt_code':REPORT_CODES[quarter],'fs_div':scope})
         items=data.get('list',[])
-        if not items: return {'status':'no_data','message':'해당 범위 재무제표 없음. 별도/연결 자동 대체하지 않음'}
+        if not items:
+            if quarter==4:return await self.sync_audit(c,year,scope)
+            return {'status':'no_data','message':'해당 분기의 재무 API 자료가 없습니다. 연간 감사보고서는 연간에서 조회할 수 있습니다.'}
         receipts=set(i['rcept_no'] for i in items if i.get('rcept_no'))
         if len(receipts)!=1: raise DartError('서로 다른 접수번호 혼합: 원문 확인 필요')
         receipt=receipts.pop()
@@ -149,7 +152,52 @@ class DartClient:
         return {**result,'status':'collected','mapping_review':rejected,'receipt':receipt,
             'note':'API 현재 응답만으로 과거 정정 전 재무값이 복원되지는 않습니다. 최초 수집 이후의 응답 버전을 보존합니다.'}
 
-    async def document(self,company_id,receipt,scope):
+    async def public_viewer(self,path,params,limit):
+        """Read official public HTML on a fixed host without forwarding the API key."""
+        async def download():
+            async with httpx.AsyncClient(timeout=20,follow_redirects=False) as client:
+                async with client.stream('GET','https://dart.fss.or.kr'+path,params=params) as response:
+                    response.raise_for_status()
+                    body=bytearray()
+                    async for block in response.aiter_bytes():
+                        if len(body)+len(block)>limit:raise DartError('DART 뷰어의 선택 절이 수집 크기 한도를 초과합니다.')
+                        body.extend(block)
+                    return body.decode('utf-8-sig')
+        try:return await asyncio.wait_for(download(),timeout=30)
+        except (httpx.HTTPError,asyncio.TimeoutError,UnicodeDecodeError) as exc:
+            raise DartError('DART 뷰어의 원문을 받지 못했습니다.') from exc
+
+    async def viewer_section(self,receipt,heading):
+        page=await self.public_viewer('/dsaf001/main.do',{'rcpNo':receipt},2_000_000)
+        candidates=[params for title,params in viewer_sections(page,receipt) if title==heading]
+        if len(candidates)!=1:raise DartError('DART 뷰어에서 요청한 범위의 원문 절을 확정하지 못했습니다.')
+        return await self.public_viewer('/report/viewer.do',candidates[0],18_000_000)
+
+    async def sync_audit(self,c,year,scope):
+        """Use the audited annual statement when the structured financial API has no rows."""
+        title='연결감사보고서' if scope=='CFS' else '감사보고서'
+        filings=await self.disclosures(c['corp_code'],f'{year+1}0101',f'{year+1}1231')
+        def matches(item):
+            name=re.sub(r'\s|\[(?:기재정정|첨부정정)\]','',item.get('report_nm',''))
+            return name==f'{title}({year}.12)' and bool(re.fullmatch(r'\d{14}',item.get('rcept_no','')))
+        filing=max((item for item in filings if matches(item)),key=lambda item:item['rcept_no'],default=None)
+        if not filing:
+            return {'status':'no_data','message':f'재무 API 자료와 {year}년 {title}를 찾지 못했습니다.'}
+        receipt=filing['rcept_no']
+        content=await self.viewer_section(receipt,'연결재무제표' if scope=='CFS' else '재무제표')
+        _,facts=await asyncio.to_thread(audit_statements,content,year,scope)
+        if not any(fact['fiscal_year']==year for fact in facts):
+            raise DartError(f'{year}년 {title} 원문을 찾았으나 재무제표 기간·단위 또는 금액 열을 확인하지 못했습니다.')
+        day=receipt[:8]
+        bundle=BundleIn(document={'company_id':c['id'],'provider':'DART 감사보고서','title':filing['report_nm'],
+            'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}','external_id':receipt,
+            'source_type':'기업 공시','reference_date':f'{year}-12-31','published_at':f'{day[:4]}-{day[4:6]}-{day[6:8]}',
+            'scope':scope,'content':content},facts=facts,parse_notes=True)
+        result=await asyncio.to_thread(save_bundle,bundle)
+        return {**result,'status':'collected','receipt':receipt,'basis':'audit',
+                'notes':{'documents':[result],'status':'extracted'},'message':f'{title} 원문에서 재무제표와 주석을 수집했습니다.'}
+
+    async def document(self,company_id,receipt,scope,prefer_viewer=False):
         c=company(company_id)
         if not c['corp_code']: raise DartError('기업 고유번호 확인 필요')
         # Verify that the receipt belongs to the selected legal entity.
@@ -157,6 +205,20 @@ class DartClient:
         filings=await self.disclosures(c['corp_code'],day,day)
         filing=next((x for x in filings if x['rcept_no']==receipt),None)
         if not filing: raise DartError('접수번호와 기업 일치 확인 실패')
+        published=f'{day[:4]}-{day[4:6]}-{day[6:8]}'
+        if prefer_viewer:
+            heading='연결재무제표주석' if scope=='CFS' else '재무제표주석'
+            try:
+                content=await self.viewer_section(receipt,heading)
+                bundle=BundleIn(document={'company_id':company_id,'provider':'OpenDART 원문','title':filing['report_nm']+' '+heading,
+                    'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}','external_id':receipt+':viewer-notes',
+                    'source_type':'기업 공시','reference_date':published,'published_at':published,'scope':scope,'content':content},parse_notes=True)
+                result=await asyncio.to_thread(save_bundle,bundle)
+                if result['notes']:
+                    return {'documents':[result],'status':'extracted','note':'DART 뷰어의 선택 범위 주석 절을 수집했습니다.'}
+            except (DartError,ValueError):
+                # Some filings have no standalone notes node. Keep the ZIP path.
+                pass
         data=await self.request('document.xml',{'rcept_no':receipt},binary=True)
         if not isinstance(data,bytes):raise DartError('공시 원문 ZIP 없음')
         entries=safe_zip_entries(data)

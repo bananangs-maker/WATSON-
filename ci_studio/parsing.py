@@ -31,14 +31,15 @@ def safe_zip_entries(data,limit=30_000_000):
 
 def parse_notes(content, default_scope="CFS"):
     raw=content.encode('utf-8')
-    if b'<!ENTITY' in raw.upper() or b'<!DOCTYPE' in raw.upper() and b'SYSTEM' in raw.upper():
+    if re.search(rb'<!ENTITY\b|<!DOCTYPE\s+[^>]*\bSYSTEM\b',raw,re.I):
         raise ValueError('외부 엔티티/DTD는 허용하지 않습니다.')
     if len(raw)>30_000_000: raise ValueError('문서 크기 한도 초과 (30MB)')
     root=html.fromstring(raw,parser=html.HTMLParser(no_network=True,encoding='utf-8'))
     for node in root.xpath('//script|//style|//iframe|//object'):
         node.drop_tree()
     text_all=' '.join(root.itertext())
-    has_note_sections='연결재무제표 주석' in text_all or '재무제표 주석' in text_all
+    has_note_sections=bool(re.search(r'재무제표\s*주석',text_all)) or any(
+        ''.join(el.itertext()).strip()=='주석' for el in root.xpath('//p|//title'))
     in_notes=not has_note_sections
     active_scope=default_scope
     result=[]; current=None
@@ -52,6 +53,8 @@ def parse_notes(content, default_scope="CFS"):
                 active_scope='CFS';in_notes=True;current=None
             elif '재무제표주석' in compact:
                 active_scope='OFS';in_notes=True;current=None
+            elif compact=='주석':
+                active_scope=default_scope;in_notes=True;current=None
             elif 'SECTION-2' in el.get('class','').upper() or tag in ('h1','h2','h3') and re.match(r'^\d+[.]',compact):
                 if has_note_sections:in_notes=False;current=None
         if not in_notes:continue

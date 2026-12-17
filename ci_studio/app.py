@@ -168,9 +168,10 @@ def data_status(company_id:str|None=None):
             sources=db.rows(conn,"""SELECT d.provider,COUNT(DISTINCT d.id) documents,COUNT(f.id) facts,MAX(d.collected_at) collected_at
                 FROM documents d LEFT JOIN facts f ON f.document_id=d.id WHERE d.company_id=? GROUP BY d.provider""",(company_id,))
             periods=db.rows(conn,"""SELECT DISTINCT f.fiscal_year year,f.quarter,f.scope FROM facts f
-                JOIN documents d ON d.id=f.document_id WHERE f.company_id=? AND d.provider='OpenDART' ORDER BY f.fiscal_year,f.quarter""",(company_id,))
-            live=sum(s['facts'] for s in sources if s['provider']=='OpenDART')
-            sample=sum(s['facts'] for s in sources if s['provider']!='OpenDART')
+                JOIN documents d ON d.id=f.document_id WHERE f.company_id=? AND d.provider IN ('OpenDART','DART 감사보고서') ORDER BY f.fiscal_year,f.quarter""",(company_id,))
+            official_providers={'OpenDART','DART 감사보고서'}
+            live=sum(s['facts'] for s in sources if s['provider'] in official_providers)
+            sample=sum(s['facts'] for s in sources if s['provider'] not in official_providers)
             selected={'company_id':company_id,'name':c['name'],'corp_code':c['corp_code'],
                 'mode':'demo' if c['demo'] else 'live' if live else 'reference_only' if sample else 'empty',
                 'live_facts':live,'other_facts':sample,'sources':sources,'periods':periods}
@@ -463,8 +464,8 @@ async def collect_range(payload:CollectRequest,job_id=None):
             if job_id:
                 with db.connection() as conn:conn.execute('UPDATE jobs SET detail=? WHERE id=?',(json.dumps({'company_id':payload.company_id,'current_year':year,'results':results},ensure_ascii=False),job_id))
             r=await client.sync(payload.company_id,year,payload.quarter,payload.scope)
-            if payload.include_notes and r.get('receipt'):
-                try:r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope)
+            if payload.include_notes and r.get('receipt') and not r.get('notes'):
+                try:r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope,prefer_viewer=True)
                 except (DartError,ValueError) as e:r['notes_error']=str(e) if isinstance(e,DartError) else '공시 원문 크기 또는 형식 처리 실패. 재무 수치는 보존했습니다.'
             results.append({'year':year,**r})
         except (DartError,ValueError) as e:results.append({'year':year,'status':'failed','reason':str(e) if isinstance(e,DartError) else '재무 데이터 형식 검증 실패. 기존 수집 자료는 보존했습니다.'});break

@@ -15,8 +15,9 @@ from .finance import Financials, LABELS, PERCENT
 from .models import timestamp
 from .parsing import number, parse_notes
 from .note_analysis import TOPICS, UNITS, classify
+from .dart_viewer import audit_statements
 
-VERSION='filings-1.2'
+VERSION='filings-1.3'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -203,15 +204,21 @@ def load_evidence(cid,as_of,year,quarter,scope,demo):
         if not d:continue
         receipt=d['external_id'].split(':')[0]
         if not re.fullmatch(r'\d{14}',receipt):continue
+        # A comparative column in a newer audit is not a filing for that year.
+        if d['provider']=='DART 감사보고서' and not d['reference_date'].startswith(str(f['fiscal_year'])+'-'):continue
         key=(f['fiscal_year'],f['quarter'])
         anchors[receipt]=key
         if key not in latest or (d['published_at'],d['id'])>(latest[key]['published_at'],latest[key]['id']):latest[key]=d
     chosen=latest.get((year,quarter));receipt=chosen['external_id'].split(':')[0] if chosen else None
     note_docs=[d for d in docs if d['external_id'].split(':')[0]==receipt] if receipt else []
+    # Prefer the official scoped note section when both it and legacy ZIP members exist.
+    if any(d['external_id'].endswith(':viewer-notes') for d in note_docs):
+        note_docs=[d for d in note_docs if d['provider']!='OpenDART 원문' or d['external_id'].endswith(':viewer-notes')]
     notes=[];unknown=[];statements=[]
     with db.connection() as conn:
         for d in note_docs:
-            content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]
+            if d['provider'] in ('OpenDART','DART 감사보고서'):
+                content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]
             if d['provider']=='OpenDART':
                 try:
                     payload=json.loads(content)
@@ -220,13 +227,16 @@ def load_evidence(cid,as_of,year,quarter,scope,demo):
                         statements.append({k:row.get(k,'') for k in ('sj_div','sj_nm','account_id','account_nm','account_detail','currency','thstrm_nm','frmtrm_nm','bfefrmtrm_nm','thstrm_amount','frmtrm_amount','bfefrmtrm_amount','thstrm_add_amount','frmtrm_add_amount')}|{'document_id':d['id'],'locator':f'list[{i}]','receipt':receipt})
                 except (ValueError,AttributeError):pass
                 continue
-            old=db.rows(conn,'SELECT id,locator FROM notes WHERE document_id=?',(d['id'],))
-            if not old:continue
-            ids={x['locator']:x['id'] for x in old}
-            # Reparse legacy documents with the improved context/span extractor.
-            for n in parse_notes(content,scope):
-                if n['scope']!=scope:continue
-                notes.append(n|{'id':ids.get(n['locator']),'document_id':d['id'],'receipt':receipt,'url':d['url']})
+            if d['provider']=='DART 감사보고서':
+                audit_rows,_=audit_statements(content,year,scope)
+                statements.extend(row|{'document_id':d['id'],'receipt':receipt} for row in audit_rows)
+            saved=db.rows(conn,'SELECT * FROM notes WHERE document_id=? AND scope=?',(d['id'],scope))
+            for note in saved:note['tables']=json.loads(note.pop('tables_json'))
+            if any('expanded_rows' not in table for note in saved for table in note['tables']):
+                content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]
+                ids={note['locator']:note['id'] for note in saved}
+                saved=[note|{'id':ids.get(note['locator'])} for note in parse_notes(content,scope) if note['scope']==scope]
+            notes.extend(note|{'document_id':d['id'],'receipt':receipt,'url':d['url']} for note in saved)
     unknown=[d['id'] for d in docs if d['provider']=='OpenDART 원문' and d['external_id'].split(':')[0] not in anchors]
     return facts,notes,statements,docs,unknown
 

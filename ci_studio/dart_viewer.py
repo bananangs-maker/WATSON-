@@ -1,0 +1,143 @@
+"""Extract known financial sections from the official DART public viewer."""
+import math
+import re
+from collections import defaultdict
+
+from lxml import html
+
+from .note_analysis import UNITS
+from .parsing import expand_table, number
+
+
+# A viewer node is a literal declaration issued by DART. Do not execute report JS.
+NODE = re.compile(r"var (node\d+)\s*=\s*\{\};(.*?)(?=var node\d+\s*=\s*\{\};|\Z)", re.S)
+PROPERTY = re.compile(r"""\[['"](text|rcpNo|dcmNo|eleId|offset|length|dtd)['"]\]\s*=\s*"([^"\r\n]*)" """.strip())
+NUMBER = re.compile(r'^\d{1,14}$')
+HEADING_PREFIX = re.compile(r'^\s*(?:\(?첨부\)?\s*|[\dIVXⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+[.．)\-]\s*)+')
+
+
+def compact(text):
+    return re.sub(r'\s+', '', text)
+
+
+def viewer_sections(page, receipt):
+    """Return validated, receipt-bound viewer parameters keyed by TOC heading."""
+    for match in NODE.finditer(page):
+        fields = dict(PROPERTY.findall(match[2]))
+        if fields.get('rcpNo') != receipt or fields.get('dtd') not in ('dart4.xsd', 'dart3.xsd'):
+            continue
+        if not all(NUMBER.fullmatch(fields.get(key, '')) for key in ('dcmNo', 'eleId', 'offset', 'length')):
+            continue
+        title = compact(HEADING_PREFIX.sub('', fields.pop('text', '')).strip())
+        yield title, fields
+
+
+STATEMENTS = {
+    '재무상태표': 'BS', '대차대조표': 'BS',
+    '포괄손익계산서': 'CIS', '손익계산서': 'IS', '현금흐름표': 'CF',
+}
+AUDIT_ACCOUNTS = {
+    'BS': {
+        '자산총계': 'assets', '부채총계': 'liabilities', '자본총계': 'equity',
+        '유동자산': 'current_assets', '유동부채': 'current_liabilities',
+        '재고자산': 'inventory', '현금및현금성자산': 'cash',
+        '매출채권': 'receivables', '매입채무': 'payables',
+        '단기차입금': 'short_debt', '장기차입금': 'long_debt', '유동성장기차입금': 'current_long_debt',
+    },
+    'IS': {
+        '매출액': 'revenue', '영업수익': 'revenue', '영업이익': 'operating_profit',
+        '영업이익(손실)': 'operating_profit', '영업손실': 'operating_profit',
+        '당기순이익': 'net_income', '당기순이익(손실)': 'net_income', '당기순손실': 'net_income',
+        '매출원가': 'cogs', '판매비와관리비': 'sga', '판매비및관리비': 'sga', '법인세비용': 'tax',
+    },
+    'CF': {
+        '영업활동으로인한현금흐름': 'cfo', '영업활동현금흐름': 'cfo',
+        '투자활동으로인한현금흐름': 'cfi', '투자활동현금흐름': 'cfi',
+        '재무활동으로인한현금흐름': 'cff', '재무활동현금흐름': 'cff',
+    },
+}
+
+
+def table_text(element):
+    return ' '.join(' '.join(element.itertext()).split())
+
+
+def audit_statements(content, year, scope):
+    """Extract validated annual values and raw statement rows from an audit attachment.
+
+    A merged period header may cover multiple display cells. Each period must
+    resolve to at most one nonblank cell. No name-only search across the notes.
+    """
+    root = html.fromstring(content, parser=html.HTMLParser(no_network=True))
+    tree = root.getroottree()
+    statements = []
+    observations = defaultdict(list)
+    header = None
+    scope_prefix = '연결' if scope == 'CFS' else ''
+    for element in root.xpath('//body/*[self::table or self::p or self::h1 or self::h2]'):
+        text = table_text(element)
+        if compact(text) == '주석':
+            break
+        if element.tag == 'table' and element.xpath('.//th'):
+            if not header:
+                continue
+            statement_title, kind, multiplier = header
+            header = None
+            grid, paths = expand_table(element)
+            if not grid:
+                continue
+            curr = [i for i, cell in enumerate(grid[0]) if re.search(r'당\)?기', compact(cell))]
+            prev = [i for i, cell in enumerate(grid[0]) if re.search(r'전\)?기', compact(cell))]
+            if not curr or not prev or set(curr) & set(prev):
+                continue
+            mapping = AUDIT_ACCOUNTS['IS' if kind == 'CIS' else kind]
+            for row_index, row in enumerate(grid[1:], 1):
+                if not row[0]:
+                    continue
+                values = []
+                for cols in (curr, prev):
+                    occupied = list(dict.fromkeys((row[i], paths[row_index][i]) for i in cols if row[i].strip()))
+                    if len(occupied) == 1:
+                        raw, locator = occupied[0]
+                        value = number(raw)
+                        values.append((value * multiplier if value is not None and math.isfinite(value) else None, locator))
+                    else:
+                        values.append((None, ''))
+                if not any(value is not None for value, _ in values):
+                    continue
+                name = HEADING_PREFIX.sub('', row[0]).strip()
+                metric = mapping.get(compact(name))
+                statements.append({'sj_div': kind, 'sj_nm': statement_title, 'account_nm': row[0],
+                    'currency': 'KRW', 'thstrm_nm': str(year), 'frmtrm_nm': str(year - 1),
+                    'thstrm_amount': f'{values[0][0]:,.0f}' if values[0][0] is not None else '',
+                    'frmtrm_amount': f'{values[1][0]:,.0f}' if values[1][0] is not None else '',
+                    'locator': values[0][1] or values[1][1]})
+                if not metric:
+                    continue
+                for index, (value, locator) in enumerate(values):
+                    if value is None:
+                        continue
+                    if compact(name) in ('영업손실', '당기순손실'):
+                        value = -abs(value)
+                    observations[metric, year - index].append((value, locator))
+            continue
+        clean = compact(text)
+        for title, kind in STATEMENTS.items():
+            if clean.startswith(scope_prefix + title):
+                years = set(re.findall(r'(?<!\d)(20\d{2})(?=년|[./-]\d)', clean))
+                unit = re.search(r'단위[:：](백만원|천원|억원|원)\)', clean)
+                if years == {str(year), str(year - 1)} and unit:
+                    header = (scope_prefix + title, kind, UNITS[unit[1]])
+                break
+
+    facts = []
+    for (metric, fiscal_year), pairs in observations.items():
+        values = {value for value, _ in pairs}
+        if len(values) != 1:
+            continue
+        value, locator = pairs[0]
+        facts.append({'metric': metric, 'fiscal_year': fiscal_year, 'quarter': 4,
+                      'basis': 'instant' if metric in AUDIT_ACCOUNTS['BS'].values() else 'ytd',
+                      'scope': scope, 'currency': 'KRW', 'value': value, 'unit': 'KRW 원',
+                      'state': '확인', 'locator': locator, 'method': 'DART 감사보고서 재무제표 당기·전기 열과 단위 확인'})
+    return statements, facts
