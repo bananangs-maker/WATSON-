@@ -47,6 +47,18 @@ class AnalysisAPI(unittest.TestCase):
    for eid in f['evidence_ids']:self.assertIn(eid,r['evidence'])
   again=self.client.get('/api/filing-analysis/dongjin?year=2025').json()
   self.assertEqual(r['fingerprint'],again['fingerprint'])
+ def test_revenue_growth_and_cash_decline_have_period_matched_evidence(self):
+  with connection() as conn:
+   doc=conn.execute("SELECT id FROM documents WHERE company_id='dongjin' AND demo=0").fetchone()[0]
+   for year,amount in [(2024,100_000_000_000),(2025,-20_000_000_000)]:
+    conn.execute("INSERT INTO facts(company_id,document_id,metric,fiscal_year,quarter,basis,scope,value,state,unit,locator) VALUES('dongjin',?,'cfo',?,4,'ytd','CFS',?,'확인','원','cash-flow test')",(doc,year,amount))
+  out=self.client.get('/api/filing-analysis/dongjin?year=2025').json()
+  finding=next(f for f in out['findings'] if f['title']=='매출과 영업현금흐름의 엇갈림')
+  self.assertEqual(finding['tone'],'negative')
+  self.assertIn('음수로 전환',finding['interpretation'])
+  sources=[out['evidence'][ref] for ref in finding['evidence_ids']]
+  self.assertEqual({(row['label'],row['year']) for row in sources},
+                   {(label,year) for label in ('매출액','영업현금흐름') for year in (2024,2025)})
  def test_receipt_links_filing_year_to_fiscal_year(self):
   with connection() as conn:
    doc=conn.execute("INSERT INTO documents(company_id,provider,title,url,external_id,source_type,reference_date,published_at,collected_at,scope,unit,checksum,content,demo) VALUES('jaewon','OpenDART','test financial','','20260319000264','기업 공시','2025-12-31','2026-03-19T00:00:00Z','2026-03-19','CFS','원','test-fin',?,0)",(json.dumps({'list':[{'sj_div':'BS','account_nm':'자산총계','thstrm_amount':'123'}]}),)).lastrowid

@@ -16,7 +16,7 @@ from .models import timestamp
 from .parsing import number, parse_notes
 from .note_analysis import TOPICS, UNITS, classify
 
-VERSION='filings-1.1'
+VERSION='filings-1.2'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -286,6 +286,16 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         finding('회계이익과 현금창출력',f'순이익 {money(ni)}, 영업현금흐름 {money(cf)}. 현금흐름과 순이익 차이 {money(gap)}.',
             '순이익이 발생했으나 영업에서 현금이 유출됐습니다.' if ni>0 and cf<0 else '영업현금흐름이 순이익보다 작습니다. 이익의 현금 전환이 제한적입니다.' if ni>0 and cf<ni else '영업현금흐름이 순이익 이상입니다. 비현금 비용과 운전자본 영향을 구분해야 합니다.',
             '현금흐름 관련 주석의 비현금 조정·매출채권·재고·매입채무 변동을 확인하십시오.',['cfo','net_income'],'negative' if cf<0 or (ni>0 and cf<ni*.7) else 'positive',95 if cf<0 else 78)
+    prior_rev,prior_cf=old['revenue'],old['cfo']
+    if rev is not None and prior_rev is not None and rev>prior_rev>0 and cf is not None and prior_cf is not None and cf<prior_cf:
+        margin_change=(v['cfo_margin']-old['cfo_margin'])
+        cash_state='영업현금흐름이 음수로 전환했습니다.' if prior_cf>=0>cf else '매출이 증가하는 동안 영업현금흐름은 감소했습니다.'
+        finding('매출과 영업현금흐름의 엇갈림',
+            f'매출 {money(prior_rev)} → {money(rev)} ({rate(rev,prior_rev):+.1f}%). '
+            f'영업현금흐름 {money(prior_cf)} → {money(cf)} (증감 {money(cf-prior_cf)}). '
+            f'영업현금흐름률 {old["cfo_margin"]:.1f}% → {v["cfo_margin"]:.1f}% ({margin_change:+.1f}%p).',
+            cash_state,'영업현금흐름 조정 내역에서 채권 회수·재고·매입채무 변동과 일회성 지급을 확인하십시오.',
+            ['revenue','cfo'],'negative',96 if cf<0 else 91)
     for m,label in [('inventory','재고자산'),('receivables','매출채권')]:
         gr=rate(v[m],old[m]);rg=rate(rev,old['revenue'])
         if gr is None or rg is None:continue

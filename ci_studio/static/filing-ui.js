@@ -63,15 +63,61 @@ function filingBridge(data) {
  </div>`);
 }
 
-function filingTrend(data, key) {
- const row = data.scorecard.find(item => item.metric === key);
- const points = data.series.map(period => period.values[key]);
- if (!points.some(value => value != null)) return '<p class="muted">선택한 지표의 확인 수치가 없습니다.</p>';
- const percent = row.unit === '%';
- const divisor = percent ? 1 : 1e8;
- const unit = percent ? '%' : '억원';
- return chart(data.series.map(period => period.label), [{name: row.label, values: points.map(value => value == null ? null : value / divisor)}], row.label + ' 추이', unit) +
-   table(['회계연도', ...data.series.map(period => period.label)], [[row.label + ' (' + unit + ')', ...points.map(value => value == null ? '—' : num(value / divisor, 2))]]);
+const trendColors = {revenue: '#2d72ec', operating_profit: '#128581', cfo: '#be7a20', operating_margin: '#a35bba', current_ratio: '#bd5578'};
+
+function trendMetrics(data, mode) {
+ return data.scorecard.filter(row => mode === 'index' || (mode === 'percent' ? row.unit === '%' : row.unit === '원'));
+}
+
+function trendBase(data, rows) {
+ const amounts = rows.filter(row => row.unit === '원');
+ const candidates = amounts.length ? amounts : rows;
+ let best = 0;
+ let coverage = -1;
+ data.series.forEach((period, index) => {
+  const count = candidates.filter(row => period.values[row.metric] > 0).length;
+  if (count > coverage) { best = index; coverage = count; }
+ });
+ return best;
+}
+
+function filingTrend(data, mode, keys, baseIndex) {
+ const rows = trendMetrics(data, mode).filter(row => keys.includes(row.metric));
+ if (!rows.length) return '<p class="muted">지표를 하나 이상 선택하십시오.</p>';
+ const categories = data.series.map(period => period.label);
+ const base = data.series[baseIndex];
+ const missingBase = [];
+ const noValues = [];
+ const lines = [];
+ for (const row of rows) {
+  const points = data.series.map(period => period.values[row.metric]);
+  if (!points.some(Number.isFinite)) { noValues.push(row.label); continue; }
+  const denominator = base?.values[row.metric];
+  if (mode === 'index' && !(denominator > 0)) { missingBase.push(row.label); continue; }
+  const values = points.map(value => !Number.isFinite(value) ? null : mode === 'index' ? value / denominator * 100 : value / (mode === 'amount' ? 1e8 : 1));
+  lines.push({name: row.label, values, color: trendColors[row.metric]});
+ }
+ const unit = mode === 'index' ? base.label + '년 = 100' : mode === 'amount' ? '억원' : '%';
+ const notes = [];
+ if (missingBase.length) notes.push(missingBase.join(', ') + '의 기준연도 수치가 없거나 0 이하입니다. 금액 또는 비율 보기에서 원수치를 확인할 수 있습니다.');
+ if (noValues.length) notes.push(noValues.join(', ') + ' 확인 수치가 없습니다.');
+ const graph = lines.length ? chart(categories, lines, '선택 지표의 겹친 추이', unit, 'line', {reference: mode === 'index' ? 100 : 0, tight: mode === 'index', colors: lines.map(line => line.color)}) : '';
+ const rawRows = rows.map(row => {
+  const unit = row.unit === '%' ? '%' : '억원';
+  const divisor = row.unit === '%' ? 1 : 1e8;
+  return [row.label + ' (' + unit + ')', ...data.series.map(period => Number.isFinite(period.values[row.metric]) ? num(period.values[row.metric] / divisor, 2) : '—')];
+ });
+ return graph + notes.map(note => '<p class="muted small">' + esc(note) + '</p>').join('') +
+  '<details class="filing-trend-values"><summary>기간별 원수치</summary>' + table(['회계연도', ...categories], rawRows) + '</details>';
+}
+
+function filingTrendOptions(data, mode) {
+ const rows = trendMetrics(data, mode);
+ const selected = rows.filter(row => mode !== 'index' || row.unit === '원');
+ const baseIndex = trendBase(data, selected);
+ const basePicker = mode === 'index' ? `<label class="filing-trend-control">기준연도<select id="filing-trend-base">${data.series.map((period, index) => `<option value="${index}" ${index === baseIndex ? 'selected' : ''}>${esc(period.label)}년</option>`).join('')}</select></label>` : '';
+ return `<div class="filing-trend-options">${basePicker}<fieldset class="filing-trend-metrics"><legend>겹쳐 볼 지표</legend>${rows.map(row => `<label><input type="checkbox" name="filing-trend-metric" value="${esc(row.metric)}" ${selected.includes(row) ? 'checked' : ''}>${esc(row.label)}</label>`).join('')}</fieldset></div>
+  <div id="filing-trend">${filingTrend(data, mode, selected.map(row => row.metric), baseIndex)}</div>`;
 }
 
 function filingFindings(data, filter) {
@@ -152,16 +198,16 @@ async function filingPage() {
  const checks = panel('주요 변화와 확인 사항', `<div class="panel-body filing-filters"><label>보기
   <select id="filing-finding-filter"><option value="all">전체 (${data.findings.length})</option><option value="negative">위험·부담 (${riskCount})</option><option value="positive">개선 (${improvements})</option></select></label></div>
   <div id="filing-findings">${filingFindings(data, 'all')}</div>`);
- const trend = panel('지표별 추이', `<div class="panel-body">
-  <label class="filing-trend-control">지표<select id="filing-trend-metric">${data.scorecard.map(row => `<option value="${esc(row.metric)}">${esc(row.label)}</option>`).join('')}</select></label>
-  <div id="filing-trend">${filingTrend(data, 'revenue')}</div>
+ const trend = panel('주요 지표 추이 비교', `<div class="panel-body">
+  <label class="filing-trend-control">표시 기준<select id="filing-trend-mode"><option value="index">기준연도 = 100</option><option value="amount">금액 (억원)</option><option value="percent">비율 (%)</option></select></label>
+  <div id="filing-trend-options">${filingTrendOptions(data, 'index')}</div>
  </div>`);
  const coverage = `<details class="panel filing-note"><summary><span class="finding-title">자료 범위와 추가 확인</span><span class="small muted">재무제표 계정 ${data.coverage.statements}개 · 주석 ${data.coverage.notes}개 · 추출 금액 열 ${data.coverage.tables}개</span></summary>
   <div class="panel-body">${[...data.gaps, ...data.checks, ...data.limits].map(line => `<p class="small">${esc(line)}</p>`).join('')}</div>
  </details>`;
  const narrative = data.narratives.length ? panel('함께 확인할 공시 문장', data.narratives.slice(0, 5).map(note =>
   `<details class="filing-finding"><summary><span class="finding-title">${esc(note.title)}</span></summary><div class="finding-detail"><p>${esc(note.excerpt)}</p><p class="small muted">${esc(note.status)}</p>${sourceBtn(note.document_id)}</div></details>`).join('')) : '';
- return html + filingScorecard(data) + filingBridge(data) + checks + trend + narrative + coverage;
+ return html + filingScorecard(data) + trend + filingBridge(data) + checks + narrative + coverage;
 }
 
 function filingEvidencePeriod(cell) {
@@ -226,6 +272,10 @@ document.addEventListener('input', event => {
 document.addEventListener('change', event => {
  const {id, value} = event.target;
  if (id === 'filing-note-topic' || id === 'filing-note-order') refreshFilingNotes();
- if (id === 'filing-trend-metric') $('#filing-trend').innerHTML = filingTrend(state.filing, value);
+ if (id === 'filing-trend-mode') $('#filing-trend-options').innerHTML = filingTrendOptions(state.filing, value);
+ if (id === 'filing-trend-base' || event.target.name === 'filing-trend-metric') {
+  const keys = $$('input[name="filing-trend-metric"]:checked').map(input => input.value);
+  $('#filing-trend').innerHTML = filingTrend(state.filing, $('#filing-trend-mode').value, keys, Number($('#filing-trend-base')?.value || 0));
+ }
  if (id === 'filing-finding-filter') $('#filing-findings').innerHTML = filingFindings(state.filing, value);
 });

@@ -24,7 +24,7 @@ function metric(v,k){if(v===null||v===undefined)return '<span class="muted">미�
 function table(headers,rows,raw=false){return `<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.map(row=>`<tr>${row.map(c=>`<td>${raw?c:esc(c)}</td>`).join('')}</tr>`).join(''):`<tr><td colspan="${headers.length}" class="muted">확인된 자료가 없습니다.</td></tr>`}</tbody></table></div>`}
 function sourceBtn(id){return `<button class="textlink" data-source="${id}">[${id}] 원문 근거</button>`}
 function gradeBadge(g){return badge(g,['심각','경계'].includes(g)?'red':['주의','관심'].includes(g)?'amber':g==='정상'?'green':'')}
-function chart(categories,series,title='추이',unit='억원',kind='line'){
+function chart(categories,series,title='추이',unit='억원',kind='line',options={}){
  const all=series.flatMap(s=>s.values).filter(v=>v!==null&&v!==undefined&&Number.isFinite(+v)).map(Number);
  if(!all.length)return empty('차트에 필요한 수치가 없습니다.','공식 자료를 수집하거나 확인된 데이터를 등록하십시오.');
  if(kind==='heatmap')return `<div class="heatmap">${table(['항목',...categories],series.map(s=>[esc(s.name),...s.values.map(v=>`<span style="color:${v===null?'#93a1ae':v>=0?'#b14747':'#237c70'}">${num(v)}${v===null?'':'%p'}</span>`)]),true)}</div>`;
@@ -35,16 +35,27 @@ function chart(categories,series,title='추이',unit='억원',kind='line'){
  }
  const width=760,height=285,left=65,right=25,top=20,bottom=45;
  let min=Math.min(0,...all),max=Math.max(0,...all);if(kind==='stacked100'){min=0;max=100}if(max===min)max=min+1;if(kind==='waterfall'){let running=0;const sums=series[0].values.filter(v=>v!==null).map(v=>running+=v);min=Math.min(0,...sums);max=Math.max(1,...sums)}
+ if(kind==='line' && options.tight){
+  const low=Math.min(options.reference,...all),high=Math.max(options.reference,...all);
+  const padding=Math.max(1,(high-low)*.08);
+  min=low-padding;max=high+padding;
+ }
+ const lineColor=index=>options.colors?.[index]||colors[index%colors.length];
  const x=i=>left+i*(width-left-right)/Math.max(1,categories.length-1),y=v=>height-bottom-(v-min)/(max-min)*(height-top-bottom);
- let parts=[];for(let i=0;i<5;i++){const v=min+(max-min)*i/4;parts.push(`<line class="gridline" x1="${left}" y1="${y(v)}" x2="${width-right}" y2="${y(v)}"/><text x="${left-9}" y="${y(v)+4}" text-anchor="end">${num(v,0)}</text>`)}
+ const tickDigits=options.tight && max-min<8 ? 1 : 0;
+ let parts=[];for(let i=0;i<5;i++){const v=min+(max-min)*i/4;parts.push(`<line class="gridline" x1="${left}" y1="${y(v)}" x2="${width-right}" y2="${y(v)}"/><text x="${left-9}" y="${y(v)+4}" text-anchor="end">${num(v,tickDigits)}</text>`)}
+ if(kind==='line'&&Number.isFinite(options.reference)&&options.reference>=min&&options.reference<=max){
+  const baseline=y(options.reference);
+  parts.push(`<line class="trend-reference" x1="${left}" y1="${baseline}" x2="${width-right}" y2="${baseline}"><title>기준선 ${num(options.reference)}</title></line>`);
+ }
  categories.forEach((c,i)=>parts.push(`<text x="${x(i)}" y="${height-18}" text-anchor="middle">${esc(c)}</text>`));
  if(kind==='stacked100'){
   const barWidth=Math.min(60,(width-left-right)/categories.length*.6);categories.forEach((c,i)=>{let sum=0;series.forEach((s,j)=>{const v=s.values[i];if(v===null||v<0)return;parts.push(`<rect x="${x(i)-barWidth/2}" y="${y(sum+v)}" width="${barWidth}" height="${Math.max(0,y(sum)-y(sum+v))}" fill="${colors[j%colors.length]}"><title>${esc(s.name)} ${esc(c)}: ${num(v)}%</title></rect>`);sum+=v})});
  }else if(kind==='bar'||kind==='waterfall'){
   let cumulative=0;if(kind==='waterfall'){let vals=series[0].values.filter(v=>v!==null);let running=0;const sums=vals.map(v=>running+=v);min=Math.min(0,...sums);max=Math.max(1,...sums)}
   series.forEach((s,j)=>s.values.forEach((v,i)=>{if(v===null)return;const base=kind==='waterfall'?cumulative:0;const end=base+v;if(kind==='waterfall')cumulative=end;const w=Math.min(45,(width-left-right)/categories.length/series.length*.7);parts.push(`<rect x="${x(i)-w/2+j*w}" y="${Math.min(y(base),y(end))}" width="${w}" height="${Math.max(1,Math.abs(y(base)-y(end)))}" fill="${kind==='waterfall'?(v>=0?'#19a18c':'#c56d74'):colors[j%colors.length]}"><title>${esc(s.name)} ${esc(categories[i])}: ${num(v)} ${esc(unit)}</title></rect>`)}));
- }else series.forEach((s,j)=>{let d='',open=false;const dots=[];s.values.forEach((v,i)=>{if(v===null||v===undefined){open=false;return}d+=(open?'L':'M')+x(i)+','+y(v)+' ';open=true;dots.push(`<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="${colors[j%colors.length]}"><title>${esc(s.name)} ${esc(categories[i])}: ${num(v)} ${esc(unit)}</title></circle>`)});parts.push(`<g class="series"><path d="${d}" fill="none" stroke="${colors[j%colors.length]}" stroke-width="2.4"/>${dots.join('')}</g>`)});
- return `<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(title)}">${parts.join('')}</svg><div class="legend">${series.map((s,i)=>`<span><i class="legend-dot" style="background:${colors[i%colors.length]}"></i>${esc(s.name)}</span>`).join('')}<span class="muted">단위 ${esc(unit)}</span></div>`;
+ }else series.forEach((s,j)=>{let d='',open=false;const dots=[];s.values.forEach((v,i)=>{if(v===null||v===undefined){open=false;return}d+=(open?'L':'M')+x(i)+','+y(v)+' ';open=true;dots.push(`<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="${lineColor(j)}"><title>${esc(s.name)} ${esc(categories[i])}: ${num(v)} ${esc(unit)}</title></circle>`)});parts.push(`<g class="series"><path d="${d}" fill="none" stroke="${lineColor(j)}" stroke-width="2.4"/>${dots.join('')}</g>`)});
+ return `<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(title)}">${parts.join('')}</svg><div class="legend">${series.map((s,i)=>`<span><i class="legend-dot" style="background:${lineColor(i)}"></i>${esc(s.name)}</span>`).join('')}<span class="muted">단위 ${esc(unit)}</span></div>`;
 }
 function showModal(title,body,submitText,fn){state.pending=fn;$('#modal').innerHTML=`<h2>${esc(title)}</h2>${body}<div class="modal-actions"><button data-action="close-modal">닫기</button>${submitText?`<button class="primary" data-action="modal-submit">${esc(submitText)}</button>`:''}</div>`;$('#overlay').classList.remove('hidden')}
 function closeModal(){$('#overlay').classList.add('hidden');state.pending=null}
