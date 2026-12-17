@@ -1,0 +1,630 @@
+"""Structured, source-linked analyses of explicitly labelled annual disclosures."""
+
+import hashlib
+import math
+import re
+from collections import defaultdict
+
+from .finance import div
+from .note_analysis import UNITS
+from .parsing import number, period_of
+
+
+def clean(text):
+    return re.sub(r'\s+|\((?:\*|주)\d*\)', '', text)
+
+
+def account(text):
+    return clean(re.sub(r'^\s*(?:\(?\d+[.)]|[ⅠⅡⅢⅣⅤ]+[.])\s*', '', text))
+
+
+MONEY_UNIT = re.compile(r'단위\s*[:：]\s*(백만원|천원|억원|원)(?![가-힣])')
+TOTAL = re.compile(r'^(?:기업전체총계(?:합계)?|연결(?:합계|조정후)|지역합계|제품과용역합계|합계|총계|계)$')
+REVENUE = {'매출', '매출액', '수익(매출액)', '매출액(수익)', '순매출액', '영업수익',
+           '외부고객으로부터의수익', '외부고객에대한매출액', '외부고객매출액', '외부매출액', '외부매출'}
+PROFIT = {'영업이익', '영업이익(손실)', '영업손익', '영업손실', '영업손실(이익)'}
+GEO = re.compile(r'지역별|지역에대한|지리적|국가별|^지역$')
+SEGMENT = re.compile(r'영업부문|보고부문|사업부문|부문별보고|부문정보|제품별|품목별')
+ADJUSTMENT = re.compile(r'내부거래|연결조정|부문간거래|연결실체내')
+PERIOD_LABEL = re.compile(r'^(?:당기|전기|전전기)(?:초|말)?$')
+
+
+def table_columns(note, year, terms=None):
+    """Read local headers and period markers while preserving original cells."""
+    for table in note['tables']:
+        grid = table.get('expanded_rows') or table['rows']
+        h = table.get('header_rows', 0)
+        if not grid or table.get('layout'):
+            continue
+        if not h:
+            h = next((i for i, row in enumerate(grid) if any(number(v) is not None for v in row[1:])), 0)
+        if not 0 < h < len(grid):
+            continue
+        context = table.get('context', '')
+        fallback = next((p for line in reversed(context.splitlines())
+                         if (p := period_of(line, year)) is not None), None)
+        periods = [period_of(cell, year) for cell in (row[0] for row in grid[:h]) if cell]
+        fallback = next((p for p in reversed(periods) if p is not None), fallback)
+        headers = [list(dict.fromkeys(row[i] for row in grid[:h] if i < len(row) and row[i]))
+                   for i in range(len(grid[0]))]
+        units = MONEY_UNIT.findall(context + ' ' + ' '.join(' '.join(row) for row in grid[:h]))
+        unit = units[-1] if units else None
+        for i, header in enumerate(headers[1:], 1):
+            if not header:
+                continue
+            header_periods = [period_of(label, year) or (terms or {}).get(clean(label)) for label in header]
+            p = next((p for p in reversed(header_periods) if p is not None), fallback)
+            if p not in (year, year - 1, year - 2):
+                continue
+            labels = []
+            for label, period in zip(header, header_periods):
+                if MONEY_UNIT.search(label):
+                    continue
+                label = clean(label)
+                if period is not None:
+                    label = re.sub(r'(?:당기|전전기|전기)(?:초|말)?|제\d+기|20\d{2}(?:년|[.-]\d{1,2}(?:[.-]\d{1,2})?)', '', label)
+                if label:
+                    labels.append(label)
+            yield table, grid, h, i, p, labels, unit
+
+
+def note_cell(note, table, grid, row, col, year, unit, *, nil=False):
+    raw = grid[row][col]
+    value = number(raw.strip('%').replace('△', '-'))
+    if value is None and nil and raw.strip() in ('-', '−', '–', '—'):
+        value = 0
+    if value is None or not math.isfinite(value):
+        return None
+    paths = table.get('cell_paths')
+    locator = paths[row][col] if paths else f'{table["locator"]}/row[{row+1}]/cell[{col+1}]'
+    return {'value': value * UNITS.get(unit, 1), 'raw': raw, 'original_unit': unit,
+            'year': year, 'table_locator': table['locator'], 'locator': locator, 'note_title': note['title'],
+            **{key: note[key] for key in ('document_id', 'receipt', 'url')}}
+
+
+def register(evidence, label, cell):
+    identity = [cell['document_id'], cell['locator'], cell['year'], label]
+    key = 'D' + hashlib.sha256(repr(identity).encode()).hexdigest()[:20]
+    evidence[key] = {'label': label, 'kind': 'disclosure', 'id': key, **cell}
+    return {'value': cell['value'], 'evidence_ids': [key]}
+
+
+def close_amount(left, right, cells):
+    return left is not None and right is not None and math.isclose(
+        left, right, rel_tol=0, abs_tol=max(1, sum(UNITS.get(c['original_unit'], 1) for c in cells)))
+
+
+def region_basis(note):
+    # Use the note's own definition. The phrase "external customer revenue"
+    # describes the revenue type and does not establish geographic attribution.
+    body = clean(note['body'])
+    if re.search(r'(?:고객|거래처)(?:의)?(?:소재지|위치|소재국가)', body):
+        return '고객 소재지'
+    if re.search(r'(?:각법인|판매법인|종속기업|회사)(?:의)?소재지.{0,10}기준', body):
+        return '법인 소재지'
+    return '집계 기준 미확인'
+
+
+def business_candidates(notes, year):
+    tables = defaultdict(lambda: defaultdict(dict))
+    for note in notes:
+        for table, grid, h, col, y, headers, unit in table_columns(note, year):
+            if not unit or any('%' in label for label in headers):
+                continue
+            title = clean(note['title'])
+            context = clean(table['context'])
+            last = headers[-1] if headers else ''
+            matches = [account(grid[i][0]) for i in range(h, len(grid)) if grid[i] and grid[i][0]]
+            region = any(GEO.search(token) for token in [*headers, context, title])
+            segment = any(SEGMENT.search(token) for token in [*headers, context, title])
+            row_metric = last in REVENUE or last in PROFIT or (
+                last in ('', '구분', '공시금액') and (
+                    segment and '매출액' in context or region and '지역별영업현황' in context)
+                and not any(label in REVENUE | PROFIT for label in matches))
+            if not (region or segment):
+                continue
+            # A parent heading can span both geographic and product tables.
+            if not row_metric and not any(label in REVENUE | PROFIT for label in matches):
+                continue
+            if region:
+                group = 'geography'
+                basis = region_basis(note)
+            else:
+                single = '단일부문' in context or '단일부문' in clean(note['body'])
+                group = 'product' if single or re.search('제품별|품목별|재화및용역|제품과용역', ''.join(headers) + context) else 'segment'
+                basis = '재화·용역별 매출' if group == 'product' else '공시 영업부문'
+            location = (group, y, note['document_id'], table['locator'], basis)
+            # A segment-in-columns table may contain both segment sales and
+            # intersegment eliminations. Keep the elimination out of shares.
+            adjusts = any(ADJUSTMENT.search(label) for label in headers)
+            for i in range(h, len(grid)):
+                if col >= len(grid[i]) or not grid[i][0]:
+                    continue
+                label = account(grid[i][0])
+                metric = 'operating_profit' if (last if row_metric else label) in PROFIT else 'revenue'
+                if (not row_metric and label not in REVENUE | PROFIT) or (group != 'segment' and metric != 'revenue'):
+                    continue
+                cell = note_cell(note, table, grid, i, col, y, unit)
+                if cell is None:
+                    continue
+                name = label if row_metric else last
+                if not name:
+                    continue
+                if row_metric and ADJUSTMENT.search(name) or adjusts:
+                    if not TOTAL.fullmatch(name) and name not in ('부문합계', '내부거래조정', '연결조정', '내부거래', '부문간거래'):
+                        continue
+                    name = '내부거래 조정'
+                elif name == '부문합계':
+                    continue
+                elif TOTAL.fullmatch(name):
+                    name = '합계'
+                group_cells = tables[location][metric]
+                if name in group_cells and group_cells[name] != cell:
+                    group_cells[name] = {}
+                else:
+                    group_cells[name] = cell
+    return tables
+
+
+def select_breakdown(candidates, group, year, totals):
+    choices = []
+    for (kind, y, doc_id, locator, basis), metrics in candidates.items():
+        if kind != group or y != year:
+            continue
+        sales = metrics.get('revenue', {})
+        total = sales.get('합계')
+        details = {name: c for name, c in sales.items() if name != '합계'}
+        if not total or not details or not all(details.values()):
+            continue
+        value = total['value']
+        raw_cells = [total, *details.values()]
+        additive = close_amount(sum(c['value'] for c in details.values()), value, raw_cells)
+        reconciled = close_amount(value, totals['revenue'], [total])
+        if not additive:
+            continue
+        profit = metrics.get('operating_profit', {})
+        profit_total = profit.get('합계')
+        profit_details = {name: c for name, c in profit.items() if name != '합계'}
+        profit_ok = bool(profit_total and all(profit_details.values()) and
+                         close_amount(profit_total['value'], totals['operating_profit'], [profit_total]))
+        profit_complete = bool(profit_ok and close_amount(sum(c['value'] for c in profit_details.values()),
+                                                          profit_total['value'], list(profit.values())))
+        # Do not infer external revenue or composition from gross sales
+        # when the disclosure also carries an elimination.
+        gross = '내부거래 조정' in details
+        choices.append({'basis': basis, 'total': total, 'revenue': details,
+                        'profit': profit_details if profit_ok else {}, 'profit_total': profit_total if profit_ok else None,
+                        'profit_complete': profit_complete, 'gross': gross, 'reconciled': reconciled})
+    if not choices:
+        return None
+    rank = lambda c: (c['reconciled'], c['basis'] != '집계 기준 미확인', bool(c['profit']))
+    best = max(rank(c) for c in choices)
+    choices = [c for c in choices if rank(c) == best]
+    signatures = {(c['basis'], tuple(sorted((k, v['value']) for k, v in c['revenue'].items())),
+                   tuple(sorted((k, v['value']) for k, v in c['profit'].items()))) for c in choices}
+    return choices[0] if len(signatures) == 1 else None
+
+
+def comparable(current, previous):
+    return (current and previous and current['reconciled'] and previous['reconciled']
+            and current['basis'] == previous['basis'] and current['gross'] == previous['gross']
+            and current['revenue'].keys() == previous['revenue'].keys())
+
+
+def breakdown_series(history, reports, totals_evidence, evidence):
+    groups = []
+    for kind, label in [('segment', '영업부문'), ('product', '제품·사업별 매출'), ('geography', '지역별 매출')]:
+        years = []
+        for year, values in reports.items():
+            candidates = history.get(year, {})
+            current = select_breakdown(candidates, kind, year, values)
+            newer = select_breakdown(history.get(year + 1, {}), kind, year, values)
+            if not current and not (newer and newer['reconciled']):
+                years.append({'year': year, 'rows': [], 'status': '합계가 확인되는 공시 표 미확보'})
+                continue
+            selected = newer if newer and newer['reconciled'] else current
+            same = comparable(current, selected) and all(
+                cell['value'] == selected['revenue'][k]['value'] for k, cell in current['revenue'].items())
+            status = '재무제표 매출과 일치' if selected['reconciled'] else '주석 합계와 재무제표 대조 필요'
+            if selected is newer and not same:
+                status += ' · 이후 공시의 비교표 적용'
+            elif same:
+                selected = current
+            total = register(evidence, label + ' 주석 합계', selected['total'])
+            total['evidence_ids'] += totals_evidence('revenue', year)
+            basis = selected['basis']
+            if selected['gross']:
+                basis += ' · 부문 매출은 내부거래 제거 전'
+            points = []
+            show_share = (not selected['gross'] and selected['reconciled'] and
+                          all(cell['value'] >= 0 for cell in selected['revenue'].values()))
+            for name, cell in selected['revenue'].items():
+                profit = selected['profit'].get(name)
+                sale = register(evidence, name + ' 매출', cell)
+                op = register(evidence, name + ' 영업손익', profit) if profit else None
+                share = div(cell['value'], total['value'], 100) if show_share else None
+                margin = div(profit['value'], cell['value'], 100) if profit and name != '내부거래 조정' else None
+                points.append({'name': name, 'revenue': sale, 'share': share, 'profit': op, 'margin': margin})
+            profit_total = selected['profit_total']
+            if profit_total and not selected['profit_complete']:
+                status += ' · 부문 영업손익 합계와 연결 영업이익에 차이 있음'
+            profit_check = register(evidence, label + ' 공시 전체 영업이익', profit_total) if profit_total else None
+            if profit_check:
+                profit_check['evidence_ids'] += totals_evidence('operating_profit', year)
+            years.append({'year': year, 'basis': basis, 'status': status, 'total': total, 'profit_total': profit_check, 'rows': points,
+                          'joined': False})
+        bridges = []
+        for previous, current in zip(years, years[1:]):
+            y = current['year']
+            this_filing = history.get(y, {})
+            before = select_breakdown(this_filing, kind, y - 1, reports[y - 1])
+            after = select_breakdown(this_filing, kind, y, reports[y])
+            if not comparable(after, before):
+                continue
+            def matches(snapshot, breakdown):
+                return {item['name']: item['revenue']['value'] for item in snapshot['rows']} == {
+                    key: cell['value'] for key, cell in breakdown['revenue'].items()}
+            current['joined'] = (previous.get('basis') == current.get('basis')
+                                 and matches(previous, before) and matches(current, after))
+            current['profit_joined'] = bool(current['joined'] and before['profit'] and after['profit']
+                and all({item['name']: item['profit']['value'] for item in snapshot['rows'] if item['profit']}
+                        == {key: cell['value'] for key, cell in snapshot_profit.items() if key in breakdown['revenue']}
+                        for snapshot, snapshot_profit, breakdown in
+                        ((previous, before['profit'], before), (current, after['profit'], after))))
+            effects = []
+            for name, cell in after['revenue'].items():
+                prior = before['revenue'][name]
+                effect = cell['value'] - prior['value']
+                ids = [register(evidence, name + ' 매출', c)['evidence_ids'][0] for c in (prior, cell)]
+                effects.append({'name': name, 'value': effect, 'evidence_ids': ids})
+            change = after['total']['value'] - before['total']['value']
+            bridges.append({'year': y, 'change': change, 'effects': sorted(effects, key=lambda e: -abs(e['value'])),
+                            'evidence_ids': totals_evidence('revenue', y - 1) + totals_evidence('revenue', y)})
+        groups.append({'key': kind, 'label': label, 'years': years, 'bridges': bridges})
+    return groups
+
+
+WC_TOTAL = re.compile(r'^(?:영업활동으로인한)?(?:영업)?자산[·ㆍ,.및과]*부채(?:의)?변동(?:합계|계)?$|^운전자본(?:의)?변동$')
+WC_ITEMS = {
+    'wc_receivables': ('매출채권 현금효과', '매출채권'),
+    'wc_inventory': ('재고자산 현금효과', '재고자산'),
+    'wc_payables': ('매입채무 현금효과', '매입채무'),
+}
+CASH_LABELS = {
+    'wc_total': '영업활동 자산·부채 변동',
+    **{key: label for key, (label, _) in WC_ITEMS.items()},
+    'inventory_raw': '재고 주석 · 원재료 장부금액',
+    'inventory_wip': '재고 주석 · 재공품 장부금액',
+    'inventory_goods': '재고 주석 · 제품 장부금액',
+    'inventory_allowance': '재고 주석 · 평가손실 충당금 잔액',
+    'receivable_allowance': '연령 분석표 · 매출채권 손실충당금',
+    'receivable_overdue': '연령 분석표 · 연체 매출채권 총액',
+    'cip': '건설중인자산 기말 장부금액',
+    'cip_additions': '건설중인자산 당기 취득',
+    'cip_transfers': '건설중인자산 대체 증감',
+    'debt_contract': '1년 미만 차입금 계약 현금흐름',
+}
+CASH_GROUP = r'^(?:영업활동(?:으로인한)?현금흐름|투자활동(?:으로인한)?현금흐름|재무활동(?:으로인한)?현금흐름)$'
+
+
+def working_capital_item(labels, active=False):
+    label = labels[-1]
+    if WC_TOTAL.fullmatch(label):
+        return 'wc_total'
+    if not active and not any(WC_TOTAL.fullmatch(s) for s in labels[:-1]):
+        return None
+    for key, (_, prefix) in WC_ITEMS.items():
+        suffix = label.removeprefix(prefix)
+        if suffix != label and re.fullmatch(r'(?:의)?(?:감소|증가|증감)(?:\((?:감소|증가)\))?', suffix):
+            return key
+    return None
+
+
+def cash_statement_cells(statements, year, docs):
+    grouped = defaultdict(list)
+    operating = False
+    active = False
+    for row in statements:
+        if row['sj_div'] != 'CF' or row.get('currency') != 'KRW':
+            continue
+        name = account(row['account_nm'])
+        if re.match(CASH_GROUP, name):
+            operating = name.startswith('영업')
+            active = False
+        if not operating:
+            continue
+        if re.match(r'^\s*(?:\d+[.]|\(\d+\))', row['account_nm']):
+            active = False
+        key = working_capital_item([name], active)
+        if key == 'wc_total':
+            active = True
+        if not key:
+            continue
+        index = int('amount_cells' in row and year == int(row['frmtrm_nm']))
+        raw = row['frmtrm_amount'] if index else row['thstrm_amount']
+        amount = number(raw)
+        if 'amount_cells' in row:
+            cell = row['amount_cells'][index]
+        else:
+            cell = {'locator': row['locator'] + ' thstrm_amount', 'value': amount, 'raw': raw, 'original_unit': '원'}
+        if cell['value'] is not None and math.isfinite(cell['value']):
+            grouped[key].append(cell | {'year': year, 'note_title': '현금흐름표',
+                                       'document_id': row['document_id'], 'receipt': row['receipt'],
+                                       'url': docs[row['document_id']]['url']})
+    return grouped
+
+
+def receivable_aging(note, year):
+    """Use a same-table gross balance check for ageing bands reported as rows by period."""
+    for table in note['tables']:
+        grid = table.get('expanded_rows') or table['rows']
+        if not grid or '매출채권' not in clean(table['context'] + note['title']):
+            continue
+        headers = [clean(label) for label in grid[0]]
+        overdue = [i for i, label in enumerate(headers) if label.endswith('연체')]
+        current = [i for i, label in enumerate(headers) if label in ('정상', '미연체', '연체되지않은채권')]
+        totals = [i for i, label in enumerate(headers) if TOTAL.fullmatch(label)]
+        units = MONEY_UNIT.findall(table['context'])
+        if not overdue or len(current) != 1 or len(totals) != 1 or not units:
+            continue
+        unit = units[-1]
+        period = None
+        for index, row in enumerate(grid[1:], 1):
+            if len(row) != len(headers):
+                continue
+            label = account(row[0])
+            period = period_of(label, year) or period
+            if period != year:
+                continue
+            if label == '손실충당금':
+                reserve = note_cell(note, table, grid, index, totals[0], year, unit)
+                if reserve:
+                    yield 'receivable_allowance', reserve
+            if label not in ('총장부금액-매출채권', '총장부금액–매출채권', '총장부금액'):
+                continue
+            cells = [note_cell(note, table, grid, index, col, year, unit, nil=True)
+                     for col in (*overdue, current[0], totals[0])]
+            if not all(cells):
+                continue
+            total = cells[-1]
+            if close_amount(sum(c['value'] for c in cells[:-1]), total['value'], cells):
+                bands = cells[:len(overdue)]
+                yield 'receivable_overdue', total | {'value':sum(c['value'] for c in bands),
+                    'cells':bands, 'locator':' + '.join(c['locator'] for c in bands)}
+
+def cash_note_cells(notes, filing_year, year):
+    out = defaultdict(list)
+    for note in notes:
+        if year == filing_year:
+            for key, cell in receivable_aging(note, year):
+                out[key].append(cell)
+        for table, grid, h, col, y, headers, unit in table_columns(note, filing_year):
+            if y not in (year, year - 1) or not unit or any('%' in label for label in headers):
+                continue
+            context = clean(note['title'] + ' ' + table['context'])
+            last = headers[-1] if headers else ''
+            if y == year and '재고자산' in context and last in ('장부금액','평가손실충당금','평가충당금'):
+                for i in range(h, len(grid)):
+                    name = account(grid[i][0])
+                    key = {'원재료':'inventory_raw','재공품':'inventory_wip','제품':'inventory_goods'}.get(name)
+                    if last != '장부금액':
+                        key = 'inventory_allowance' if TOTAL.fullmatch(name) else None
+                    if key and col < len(grid[i]):
+                        cell = note_cell(note, table, grid, i, col, year, unit)
+                        if cell:
+                            out[key].append(cell)
+            aging = '매출채권' in context and bool(re.search('연체|손실충당금', context))
+            period = y
+            if aging:
+                for i in range(h, len(grid)):
+                    row = grid[i]
+                    if col >= len(row):
+                        continue
+                    label = account(row[0])
+                    # Comparative tables may put the periods between row groups.
+                    period = period_of(label, filing_year) or period
+                    if period != year:
+                        continue
+                    key = None
+                    if last == '연체채권' and '매출채권' in headers and label == '금융자산':
+                        key = 'receivable_overdue'
+                    if TOTAL.fullmatch(last) and label == '손실충당금':
+                        key = 'receivable_allowance'
+                    if key and (cell := note_cell(note, table, grid, i, col, year, unit)):
+                        out[key].append(cell)
+            if y != year:
+                continue
+            cash = '현금흐름' in context and not re.search('비현금|현금의유출이없는|수반하지않은', context)
+            active = False
+            for i in range(h, len(grid)):
+                row = grid[i]
+                if col >= len(row) or not row[0]:
+                    continue
+                first = account(row[0])
+                if cash:
+                    labels = [account(value) for value in row[:col] if value and number(value) is None]
+                    if labels and (key := working_capital_item(labels, active and col == 1)):
+                        active = active or key == 'wc_total'
+                        cell = note_cell(note, table, grid, i, col, year, unit)
+                        if cell:
+                            out[key].append(cell)
+                if first == '건설중인자산' and last in ('장부금액', '기말', '기말장부금액'):
+                    cell = note_cell(note, table, grid, i, col, year, unit)
+                    if cell and cell['value'] >= 0:
+                        key = 'cip_book' if last == '장부금액' else 'cip'
+                        out[key].append(cell)
+                    # Only disclose separately identified flows when the
+                    # beginning balance and all movement cells tie to the end.
+                    if last != '기말' or col < 3 or clean(grid[h - 1][1]) != '기초' or not cell:
+                        continue
+                    movements = [note_cell(note, table, grid, i, j, year, unit, nil=True)
+                                 for j in range(1, col)]
+                    if not all(movements) or not close_amount(sum(c['value'] for c in movements), cell['value'], movements + [cell]):
+                        continue
+                    for j, movement in enumerate(movements, 1):
+                        header = clean(grid[h - 1][j])
+                        if header in ('취득', '취득및자본적지출'):
+                            out['cip_additions'].append(movement)
+                        elif header in ('대체', '대체증감'):
+                            out['cip_transfers'].append(movement)
+                if (first == '차입금' and last in ('1년미만', '1년이내', '12개월이내')
+                    and re.search('유동성위험|계약상현금흐름', context)):
+                    cell = note_cell(note, table, grid, i, col, year, unit)
+                    if cell and cell['value'] >= 0:
+                        out['debt_contract'].append(cell)
+    return out
+
+
+def unique_cell(cells):
+    return cells[0] if cells and len({c['value'] for c in cells}) == 1 else None
+
+
+def cash_details(notes, statements, reports, docs, fact_evidence, evidence):
+    periods = []
+    for year, financial in reports.items():
+        statement = cash_statement_cells(statements.get(year, []), year, docs)
+        disclosures = cash_note_cells(notes.get(year, []), year, year)
+        metrics = {}
+        for key, label in CASH_LABELS.items():
+            candidates = statement.get(key) or disclosures.get(key)
+            book = unique_cell(disclosures.get('cip_book'))
+            if key == 'cip' and book and (not candidates or all(
+                close_amount(book['value'], cell['value'], [book, cell]) for cell in candidates
+            )):
+                candidates = [book]
+            cell = unique_cell(candidates)
+            if cell:
+                metrics[key] = register(evidence, label, cell)
+        # Retain movements from the source statement and inventory/receivable
+        # balances as separate facts. Balance deltas are not cash flow.
+        for key in ('inventory', 'receivables', 'payables', 'dso', 'dio', 'dpo', 'ccc',
+                    'cfo', 'capex', 'fcf', 'cash', 'debt_due_12m', 'short_debt', 'current_long_debt'):
+            value = financial[key]
+            if value is None:
+                continue
+            sources = {'fcf': ('cfo', 'capex'), 'dso': ('receivables', 'revenue'),
+                       'dio': ('inventory', 'cogs'), 'dpo': ('payables', 'cogs'),
+                       'ccc': ('inventory', 'cogs', 'receivables', 'revenue', 'payables')}
+            balance_keys = {'inventory', 'receivables', 'payables'}
+            ids = []
+            for metric in sources.get(key, (key,)):
+                ids += fact_evidence(metric, year)
+                if key in ('dso', 'dio', 'dpo', 'ccc') and metric in balance_keys:
+                    ids += fact_evidence(metric, year - 1)
+            metrics[key] = {'value': value, 'evidence_ids': list(dict.fromkeys(ids))}
+        periods.append({'year': year, 'metrics': metrics})
+    return periods
+
+
+TERM = re.compile(r'제(\d+)기')
+YEAR_TERM = re.compile(r'(20\d{2})년\(제(\d+)기\)')
+RD_LABELS = {
+    'rd_total': '연구개발비 총액',
+    'rd_expense': '연구개발비 당기 비용',
+    'rd_capitalized': '개발비 자산화 공시액',
+    'rd_ratio': '공시 연구개발비율',
+}
+RD_ACCOUNTS = {
+    '연구개발비용총계': 'rd_total', '연구개발비총계': 'rd_total',
+    '연구개발비(비용)': 'rd_expense', '연구개발비용(비용)': 'rd_expense',
+    '개발비(무형자산)': 'rd_capitalized', '개발비자산화': 'rd_capitalized',
+    '개발비(자산화)': 'rd_capitalized', '연구개발비(자산화)': 'rd_capitalized',
+}
+
+
+def filing_terms(notes, statements, year):
+    terms = set()
+    for row in statements:
+        if m := TERM.fullmatch(clean(row.get('thstrm_nm') or '')):
+            terms.add(int(m[1]))
+    for note in notes:
+        for text in [note['body'], *(t['context'] for t in note['tables'])]:
+            terms.update(int(m[2]) for m in YEAR_TERM.finditer(clean(text)) if int(m[1]) == year)
+    if len(terms) != 1:
+        return {}
+    term = terms.pop()
+    return {f'제{term-offset}기': year-offset for offset in range(3)}
+
+
+def operations(notes, statements, reports, totals_evidence, evidence):
+    "Read production quantities only with an explicit unit and preserve the denominator of reported utilization."
+    rd = defaultdict(lambda: defaultdict(list))
+    production = defaultdict(lambda: defaultdict(list))
+    for year, year_notes in notes.items():
+        terms = filing_terms(year_notes, statements.get(year, []), year)
+        for note in year_notes:
+            for table, grid, h, col, y, headers, unit in table_columns(note, year, terms):
+                if y not in reports:
+                    continue
+                context = clean(table['context'])
+                if '연구개발' in context and unit:
+                    for i in range(h, len(grid)):
+                        if col >= len(grid[i]) or not col:
+                            continue
+                        name = account(grid[i][col - 1]) if col == 1 else account(grid[i][1])
+                        key = RD_ACCOUNTS.get(name)
+                        if re.match(r'^연구개발비(?:용)?/?매출액(?:비율|대비)', name) and '총계' in name:
+                            key = 'rd_ratio'
+                        if not key:
+                            continue
+                        cell = note_cell(note, table, grid, i, col, y, '%' if key == 'rd_ratio' else unit)
+                        if cell and cell['value'] >= 0 and (key != 'rd_ratio' or '%' in cell['raw']):
+                            rd[y][key].append((year, cell))
+                last = headers[-1] if headers else ''
+                if col < 2 or not re.search('가동률|생산능력|생산실적', context):
+                    continue
+                if '가동률' in last and ('시간대비' in context or '가동시간' in context):
+                    metric, basis = '가동률', '가동시간 기준'
+                elif '가동률' in last and ('생산실적' in context and '생산능력' in context):
+                    metric, basis = '가동률', '생산량 ÷ 생산능력'
+                elif '가동률' in last:
+                    metric, basis = '가동률', '가동률 산식 미확인'
+                elif re.search(r'^생산능력(?:대수|개수)?$|^가동가능시간$', last):
+                    metric, basis = '생산능력' if '시간' not in last else '가동 가능 시간', '공시 산정 기준'
+                elif re.search(r'^실제생산(?:대수|개수)?$|^실제가동시간$', last):
+                    metric, basis = '생산실적' if '시간' not in last else '실제 가동 시간', '공시 산정 기준'
+                else:
+                    # Some issuers report separate capacity and volume tables.
+                    # Match just the last explicit section caption.
+                    captions = re.findall(r'\((생산능력|생산실적)\)', context)
+                    if not captions or last:
+                        continue
+                    metric, basis = captions[-1], '공시 산정 기준'
+                unit_matches = re.findall(r'단위[:：](천대|천개|만개|백만개|대|개|톤|천톤|시간|kg|Kg|M/T|MT|EA)(?=[)\]]|$)', context)
+                measure = '%' if metric == '가동률' else unit_matches[-1] if unit_matches else None
+                if not measure:
+                    continue
+                if not any('품목' in clean(row[1]) or '제품' in clean(row[1]) for row in grid[:h] if len(row) > 1):
+                    continue
+                for i in range(h, len(grid)):
+                    row = grid[i]
+                    if len(row) <= col or not row[0] or not row[1] or TOTAL.fullmatch(account(row[0])):
+                        continue
+                    if measure == '%' and '%' not in row[col]:
+                        continue
+                    cell = note_cell(note, table, grid, i, col, y, measure)
+                    if cell and cell['value'] >= 0:
+                        production[y][(row[0], row[1], metric, basis, measure)].append((year, cell))
+    data = []
+    for year, fin in reports.items():
+        research = {}
+        for key, observations in rd[year].items():
+            newest = max(y for y, _ in observations)
+            cell = unique_cell([c for y, c in observations if y == newest])
+            if cell:
+                research[key] = register(evidence, RD_LABELS[key], cell)
+        total, ratio = research.get('rd_total'), research.get('rd_ratio')
+        ratio_test = div(total['value'], fin['revenue'], 100) if total and ratio else None
+        ratio_ok = ratio_test is not None and math.isclose(ratio_test, ratio['value'], abs_tol=.051)
+        if ratio_ok:
+            ratio['evidence_ids'] += total['evidence_ids'] + totals_evidence('revenue', year)
+        output = []
+        for (branch, product, metric, basis, unit), observations in production[year].items():
+            newest = max(y for y, _ in observations)
+            cell = unique_cell([c for y, c in observations if y == newest])
+            if cell:
+                output.append({'branch': branch, 'product': product, 'metric': metric, 'basis': basis, 'unit': unit,
+                               **register(evidence, product + ' ' + metric, cell)})
+        data.append({'year': year, 'rd': research, 'rd_ratio_verified': ratio_ok, 'production': output,
+                     'collected': bool(notes.get(year)), 'sources': sorted({note['document_id'] for note in notes.get(year, [])})})
+    return data

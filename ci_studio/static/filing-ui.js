@@ -207,13 +207,15 @@ async function filingPage() {
  const data = await api(`/api/filing-analysis/${state.company}?${qs()}`);
  state.filing = data;
  const active = state.filingTab || 'summary';
- const tabs = [['summary','핵심 분석'],['statements','재무제표'],['notes','주석 탐색'],['review','원문·추출 검토']];
+ const tabs = [['summary','핵심 분석'],['business','사업구조'],['cash','현금·투자'],['statements','재무제표'],['notes','주석 탐색'],['review','원문·추출 검토']];
  const controls = '<button class="primary" data-action="analyse-filings">재무·주석 수집 후 자동분석</button><button data-route="reports">보고서·내보내기</button>';
  const period = data.period === 'annual' ? '연간' : `${data.quarter}분기 · ${filingPeriods[data.period]}`;
  const html = heading(data.company + ' 공시 분석', `${data.year}년 ${period} · ${data.scope === 'CFS' ? '연결' : '별도'} · 공개 기준 ${data.as_of}`, controls) +
   `<nav class="analysis-tabs" aria-label="공시 분석 보기">${tabs.map(([id, label]) => `<button class="${id === active ? 'primary' : ''}" aria-pressed="${id === active}" data-action="filing-${id}">${label}</button>`).join('')}</nav>`;
  if (active === 'statements') return html + filingStatements(data);
  if (active === 'notes') return html + filingNotes(data);
+ if (active === 'business') return html + filingBusiness(data);
+ if (active === 'cash') return html + filingCash(data);
 
  const riskCount = data.findings.filter(row => row.tone === 'negative').length;
  const improvements = data.findings.filter(row => row.tone === 'positive').length;
@@ -239,13 +241,13 @@ function filingEvidencePeriod(cell) {
  return cell.year + '년 ' + cell.quarter + '분기' + basis;
 }
 
-function filingEvidenceRows(ids) {
+function filingEvidenceRows(ids, records=state.filing.evidence) {
  return ids.flatMap(id => {
-  const evidence = state.filing.evidence[id];
+  const evidence = records[id];
   return evidence ? (evidence.cells || [evidence]).map(cell => [evidence, cell]) : [];
  }).map(([evidence, cell]) => [
   esc(evidence.label), esc(filingEvidencePeriod(cell)),
-  esc(cell.raw !== undefined ? cell.raw + ' ' + cell.original_unit : num(cell.value, 0) + '원'),
+  esc(cell.raw !== undefined ? cell.raw + (cell.raw.endsWith('%') && cell.original_unit === '%' ? '' : ' ' + cell.original_unit) : num(cell.value, 0) + '원'),
   `<span class="small">${esc(cell.note_title || cell.title || '')}<br>${esc(cell.locator)}${cell.method ? '<br>' + esc(cell.method) : ''}</span>`, esc(cell.receipt || ''), sourceBtn(cell.document_id)
  ]);
 }
@@ -290,6 +292,13 @@ function refreshFilingNotes(limit = notePageSize) {
 document.addEventListener('click', event => {
  const proof = event.target.closest('[data-filing-proof]');
  if (proof) showFilingProof(proof.dataset.filingProof);
+ const detail = event.target.closest('[data-detail-ids]');
+ if (detail) {
+  const {detailIds, detailCompany, detailLabel} = detail.dataset;
+  const records = detailCompany ? state.operatingComparison?.find(item => item.company.id === detailCompany)?.data.evidence : state.filing?.evidence;
+  if (records) showModal(detailLabel, table(['항목','기간','공시 수치·단위','원문 위치','접수번호','출처'],
+    filingEvidenceRows(detailIds.split(' '), records), true), null);
+ }
  const more = event.target.closest('[data-note-more]');
  if (more) refreshFilingNotes(Number(more.dataset.noteMore));
 });
@@ -297,7 +306,18 @@ document.addEventListener('input', event => {
  if (event.target.id === 'filing-note-search') refreshFilingNotes();
 });
 document.addEventListener('change', event => {
- const {id, value} = event.target;
+ const {id, value, dataset} = event.target;
+ if (dataset.businessTrend) {
+  const group = state.filing.business.find(item => item.key === dataset.businessTrend);
+  $('#business-trend-' + group.key).innerHTML = businessTrend(group, value);
+ }
+ if (dataset.businessYear) {
+  const group = state.filing.business.find(item => item.key === dataset.businessYear);
+  $('#business-detail-' + group.key).innerHTML = businessYear(group, Number(value));
+ }
+ if (id === 'cash-detail-year') $('#cash-detail-period').innerHTML = filingCashDetail(state.filing, Number(value));
+ if (id === 'compare-trend-metric') $('#compare-trend').innerHTML = comparisonTrend(state.comparison, value);
+ if (id === 'operations-year') $('#operations-detail').innerHTML = operationYear(state.filing.operations.find(item => item.year === Number(value)));
  if (id === 'filing-note-topic' || id === 'filing-note-order') refreshFilingNotes();
  if (id === 'filing-trend-mode') $('#filing-trend-options').innerHTML = filingTrendOptions(state.filing, value);
  if (id === 'filing-trend-base' || event.target.name === 'filing-trend-metric') {
@@ -306,3 +326,151 @@ document.addEventListener('change', event => {
  }
  if (id === 'filing-finding-filter') $('#filing-findings').innerHTML = filingFindings(state.filing, value);
 });
+
+function detailPoint(point, label, unit='억원', company='') {
+ if (point?.value == null) return '<span class="muted">—</span>';
+ const text = num(point.value / (unit === '억원' ? 1e8 : 1), 2) + (unit === '억원' ? '' : ' ' + unit);
+ if (!point.evidence_ids?.length) return esc(text);
+ return `<button class="textlink" data-detail-ids="${esc(point.evidence_ids.join(' '))}"
+   data-detail-label="${esc(label)}" data-detail-company="${esc(company)}" aria-label="${esc(label + ' 공시 근거')}">${esc(text)}</button>`;
+}
+
+function annualDetailEmpty() {
+ return panel('연간 공시 분석', '<p class="panel-body muted">연간 또는 4분기 누적·최근 12개월로 조회하면 사업구조와 현금·투자 주석을 비교할 수 있습니다.</p>');
+}
+
+function businessYear(group, year) {
+ const point = group.years.find(item => item.year === year);
+ if (!point?.rows.length) return `<p class="muted">${esc(point?.status || '해당 연도 자료 미확보')}</p>`;
+ const bridge = group.bridges.find(item => item.year === year);
+ const growth = new Map((bridge?.effects || []).map(item => [item.name, item]));
+ const rows = point.rows.map(row => [
+  esc(row.name), detailPoint(row.revenue, year + '년 ' + row.name + ' 매출'),
+  row.share == null ? '—' : esc(num(row.share, 1) + '%'), detailPoint(row.profit, year + '년 ' + row.name + ' 영업손익'),
+  row.margin == null ? '—' : esc(num(row.margin, 1) + '%'),
+  detailPoint(growth.get(row.name), row.name + ' 매출 전년 대비 증감')
+ ]);
+ rows.push(['<strong>주석 합계</strong>', detailPoint(point.total, year + '년 매출액 합계 대조'),
+            '—', detailPoint(point.profit_total, year + '년 영업이익 합계 대조'), '—', detailPoint(bridge && {value:bridge.change,evidence_ids:bridge.evidence_ids}, year + '년 전체 매출 증감')]);
+ const alignment = bridge && !point.joined
+  ? '전년 대비 증감은 같은 공시에 실린 비교표 기준입니다. 시계열에 표시한 분류와 다를 수 있습니다.'
+  : bridge ? '전년 대비 증감은 같은 공시의 당기와 전기를 대조한 금액입니다.' : '같은 분류로 검증된 전기 공시 수치가 확보되면 증감액을 표시합니다.';
+ return `<p class="small"><strong>${esc(point.basis)}</strong> · ${esc(point.status)}</p>` +
+  table(['항목 (금액 억원)','매출액','매출 비중','영업손익','영업이익률','전년 대비 매출 증감'], rows, true) +
+  `<p class="small muted">${esc(alignment)}</p>`;
+}
+
+function annualPicker(id, label, years, selected, extra='') {
+ return `<label class="filing-trend-control">${esc(label)}<select id="${esc(id)}" ${extra}>${years.map(year =>
+  `<option value="${year}" ${year === selected ? 'selected' : ''}>${year}년</option>`).join('')}</select></label>`;
+}
+
+function businessTrend(group, key) {
+ const years = group.years;
+ const names = [...new Set(years.flatMap(item => item.rows.map(row => row.name)))].filter(name => name !== '내부거래 조정');
+ const value = (row) => key === 'margin' ? row?.margin : row?.[key]?.value;
+ const available = names.filter(name => years.some(item => value(item.rows.find(row => row.name === name)) != null));
+ const unit = key === 'margin' ? '%' : '억원';
+ const lines = available.slice(0,6).map(name => ({name, breaks: years.map(item => !(key === 'revenue' ? item.joined : item.profit_joined)),
+  values:years.map(item => {
+   const amount = value(item.rows.find(row => row.name === name));
+   return amount == null ? null : amount / (unit === '%' ? 1 : 1e8);
+  })
+ }));
+ if (!lines.length) return '';
+ return chart(years.map(item => item.year),lines,group.label + ' 추이',unit) +
+  '<p class="small muted">같은 분류와 비교 금액이 확인된 연도 사이에 선을 그었습니다.' +
+  (available.length > 6 ? ' 그래프에는 최대 6개 분류를 표시합니다. 표에서 전체 항목을 확인할 수 있습니다.' : '') + '</p>';
+}
+
+function filingBusiness(data) {
+ if (!data.business) return annualDetailEmpty();
+ const charts = data.business.map(group => {
+  const years = group.years;
+  const latest = years.findLast(item => item.rows.length) || years.at(-1);
+  const lines = businessTrend(group, 'revenue');
+  const chartPicker=years.some(item=>item.rows.some(row=>row.profit)) ?
+   `<label class="filing-trend-control">그래프 지표<select data-business-trend="${esc(group.key)}"><option value="revenue">매출액</option><option value="profit">영업손익</option><option value="margin">영업이익률</option></select></label>` : '';
+  return panel(group.label, `<div class="panel-body">
+   ${chartPicker}<div id="business-trend-${esc(group.key)}">${lines}</div>
+   <p class="small muted">${esc(years.map(item => item.year + '년 ' + (item.rows.length ? '공시 표 확인' : '미확보')).join(' · '))}</p>
+   ${annualPicker('business-year-' + group.key, '표 기준연도', years.map(item => item.year), latest.year, 'data-business-year="' + group.key + '"')}
+   <div id="business-detail-${esc(group.key)}">${businessYear(group, latest.year)}</div>
+  </div>`);
+ });
+ return charts.join('') + filingOperations(data);
+}
+
+function filingCashDetail(data, year) {
+ const previous = data.cash_details.find(item => item.year === year - 1)?.metrics || {};
+ const current = data.cash_details.find(item => item.year === year)?.metrics || {};
+ const labels = {...data.financials.labels, ...data.cash_labels};
+ const rows = keys => keys.map(key => {
+  const label = labels[key];
+  const old = previous[key], now = current[key];
+  const unit = ['dso', 'dio', 'dpo', 'ccc'].includes(key) ? '일' : '억원';
+  const delta = old && now ? signedValue(now.value - old.value, unit, unit === '억원' ? 1e8 : 1) : '—';
+  return [esc(label), detailPoint(old, (year - 1) + '년 ' + label, unit), detailPoint(now, year + '년 ' + label, unit), esc(delta)];
+ });
+ const headers = ['항목 (금액 억원)', (year - 1) + '년', year + '년', '전년 대비'];
+ return `<h3>영업현금흐름과 운전자본</h3>
+  ${table(headers, rows(['cfo','wc_total','wc_receivables','wc_inventory','wc_payables','receivables','inventory','payables','dso','dio','dpo','ccc']), true)}
+  <p class="small muted">현금효과는 현금흐름표와 주석의 표시 부호를 따릅니다. 양수는 현금흐름 증가, 음수는 감소입니다. 회전일수는 기초·기말 평균으로 계산하며 매입채무 회전일수는 매출원가를 사용합니다.</p>
+  <details class="filing-trend-values"><summary>재고 구성 · 매출채권 연체와 충당금</summary>
+   ${table(headers, rows(['inventory_raw','inventory_wip','inventory_goods','inventory_allowance','receivable_overdue','receivable_allowance']), true)}
+   <p class="small muted">재고 평가손실 충당금은 기말 잔액입니다. 연체와 매출채권 손실충당금은 공시 연령표에 해당하는 범위입니다.</p>
+  </details>
+  <h3>투자 집행과 단기 상환 부담</h3>
+  ${table(headers, rows(['capex','fcf','cip','cip_additions','cip_transfers','cash','debt_due_12m','debt_contract','short_debt','current_long_debt']), true)}
+  <p class="small muted">건설중인자산의 취득·대체는 장부 변동입니다. 계약 현금흐름은 공시상 차입금 만기 구간의 금액이며 12개월 이내 만기 원금은 별도 항목입니다.</p>`;
+}
+
+function filingCash(data) {
+ if (!data.cash_details) return annualDetailEmpty();
+ return filingInvestment(data) + panel('연도별 현금 변동 근거', `<div class="panel-body">
+   ${annualPicker('cash-detail-year', '상세 기준연도', data.cash_details.map(item => item.year), data.year)}
+   <div id="cash-detail-period">${filingCashDetail(data, data.year)}</div>
+ </div>`);
+}
+
+function filingOperations(data) {
+ const rows = data.operations || [];
+ const latest = rows.findLast(item => item.collected);
+ if (!latest) return panel('생산·연구개발', '<p class="panel-body muted">분석 기간의 사업보고서에서 생산설비·연구개발 절이 확보되면 표시합니다. 감사보고서만 공개된 기업은 사업보고서 자료 범위가 다를 수 있습니다.</p>');
+ const rd = Object.entries(data.rd_labels).map(([key, label]) => [esc(label), ...rows.map(item =>
+  detailPoint(item.rd[key], item.year + '년 ' + label, key === 'rd_ratio' ? '%' : '억원'))]);
+ return panel('생산·연구개발', `<div class="panel-body">
+  ${table(['연구개발 (금액 억원)', ...rows.map(item => item.year)], rd, true)}
+  ${annualPicker('operations-year','생산 공시 기준연도',rows.map(item => item.year),latest.year)}
+  <div id="operations-detail">${operationYear(latest)}</div>
+ </div>`);
+}
+
+function operationYear(item) {
+ if (!item) return '';
+ const sources = item.sources.map(sourceBtn).join(' ');
+ return `<p class="small muted">${item.year}년 · 사업보고서 표시 기준. 생산량 기준 가동률과 시간 기준 가동률은 산식이 다릅니다.</p>` +
+  table(['부문','품목','항목','측정 기준','수치'], item.production.map(row => [
+   esc(row.branch), esc(row.product), esc(row.metric), esc(row.basis), detailPoint(row, row.product + ' ' + row.metric, row.unit)
+  ]), true) +
+  `<p class="small">${sources || '해당 연도 사업보고서 절 미확보'}</p>`;
+}
+
+function compareOperatingSection(all) {
+ if (!all.length) return '';
+ const labels = ['연구개발비 총액 (억원)', '당기 비용 (억원)', '자산화 공시액 (억원)', '동일 매출 기준 연구개발비율'];
+ const rows = all.map(({company, data}) => {
+  const year = data.operations?.find(item => item.year === data.year);
+  const point = (key, unit) => detailPoint(year?.rd[key], company.name + ' ' + data.rd_labels?.[key], unit, company.id);
+  return [esc(company.name), point('rd_total','억원'), point('rd_expense','억원'), point('rd_capitalized','억원'),
+   year?.rd_ratio_verified ? point('rd_ratio','%') : '<span class="muted">기준 미확인</span>'];
+ });
+ const output = all.flatMap(({company,data}) => (data.operations?.find(item => item.year === data.year)?.production || [])
+  .map(row => [esc(company.name), esc(row.branch), esc(row.product), esc(row.metric), esc(row.basis),
+   detailPoint(row, company.name + ' ' + row.product, row.unit, company.id)]));
+ const scope = all[0].data.scope === 'CFS' ? '연결' : '별도';
+ return `<p class="small">${all[0].data.year}년 연간 · ${scope}</p>` + table(['기업', ...labels], rows, true) +
+  '<p class="small muted">연구개발비율은 사업보고서의 총액과 선택 범위 재무제표의 매출액으로 공시 비율이 재현되는 경우에 표시합니다.</p>' +
+  table(['기업','부문','품목','생산 지표','측정 기준','공시 수치'], output, true) +
+  '<p class="small muted">생산 지표의 비교에는 품목·측정 단위·가동률 산식이 모두 일치하는지 확인해야 합니다.</p>';
+}

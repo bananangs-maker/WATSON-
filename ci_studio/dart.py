@@ -178,6 +178,39 @@ class DartClient:
         if len(candidates)!=1:raise DartError('DART 뷰어에서 요청한 범위의 원문 절을 확정하지 못했습니다.')
         return await self.public_viewer('/report/viewer.do',candidates[0],18_000_000)
 
+    async def business_sections(self, company_id, year, receipt, scope):
+        headings = ('원재료및생산설비', '주요계약및연구개발활동')
+        with connection() as conn:
+            saved = dict(conn.execute(
+                "SELECT external_id,MAX(id) FROM documents WHERE company_id=? AND scope=? "
+                "AND provider='DART 사업보고서' AND external_id LIKE ? GROUP BY external_id",
+                (company_id, scope, receipt + ':business:%')))
+        missing = [heading for heading in headings if f'{receipt}:business:{heading}' not in saved]
+        errors = []
+        if missing:
+            page = await self.public_viewer('/dsaf001/main.do', {'rcpNo': receipt}, 2_000_000)
+            nodes = list(viewer_sections(page, receipt))
+            day = receipt[:8]
+            published = f'{day[:4]}-{day[4:6]}-{day[6:8]}'
+            for heading in missing:
+                choices = [params for title, params in nodes if title == heading]
+                if len(choices) != 1:
+                    errors.append(heading + ' 원문 절 미식별')
+                    continue
+                try:
+                    content = await self.public_viewer('/report/viewer.do', choices[0], 8_000_000)
+                    external_id = f'{receipt}:business:{heading}'
+                    bundle = BundleIn(document={'company_id': company_id, 'provider': 'DART 사업보고서',
+                        'title': f'{year}년 사업보고서 · {heading}',
+                        'url': f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}',
+                        'external_id': external_id, 'source_type': '기업 공시',
+                        'reference_date': f'{year}-12-31', 'published_at': published,
+                        'scope': scope, 'content': content}, parse_notes=True)
+                    saved[external_id] = (await asyncio.to_thread(save_bundle, bundle))['document_id']
+                except (DartError, ValueError):
+                    errors.append(heading + ' 원문 수집 실패')
+        return {'document_ids': list(saved.values()), 'gaps': errors}
+
     async def sync_audit(self,c,year,scope):
         """Use the audited annual statement when the structured financial API has no rows."""
         title='연결감사보고서' if scope=='CFS' else '감사보고서'

@@ -10,14 +10,14 @@ import math
 import re
 import time
 from collections import defaultdict
-from . import db, store
+from . import db, disclosure_detail, store
 from .finance import Financials, LABELS, PERCENT
 from .models import timestamp
-from .parsing import number, parse_notes
+from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-1.5'
+VERSION='filings-2.1'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -85,19 +85,6 @@ def profit_bridge(current, previous, evidence_for, year):
     return {'method': method, 'description': description, 'previous': prior_profit, 'current': profit,
             'change': profit - prior_profit, 'effects': effects,
             'total_evidence_ids': evidence_for('operating_profit', year - 1) + evidence_for('operating_profit', year)}
-
-
-def period_of(text,year):
-    """Only explicit period labels. No first-column/current-period guessing."""
-    s=compact(text)
-    years=set(re.findall(r'(?<!\d)(20\d{2})(?:년|[./-]\d|$)',s))
-    if len(years)==1:return int(next(iter(years)))
-    if len(years)>1:return None
-    if '전분기' in s:return None
-    if '전전기' in s:return year-2
-    current=bool(re.search(r'당기|당분기|당반기|당사업연도',s))
-    previous=bool(re.search(r'전기|전분기|전반기|전사업연도',s))
-    return year if current and not previous else year-1 if previous and not current else None
 
 
 def clean_header(s):
@@ -203,9 +190,7 @@ def extract_note_tables(notes,year):
     return tables,dict(skipped)
 
 
-def load_evidence(cid,as_of,year,quarter,scope,demo):
-    docs=[d for d in store.documents(cid,as_of,True,demo) if d['scope']==scope and d['source_type'] in ('기업 공시','공공기관 공식 데이터')]
-    facts=store.facts(cid,as_of,scope,True,demo,True)
+def load_evidence(facts,docs,years,quarter,scope):
     anchors={};latest={}
     byid={d['id']:d for d in docs}
     for f in facts:
@@ -218,36 +203,51 @@ def load_evidence(cid,as_of,year,quarter,scope,demo):
         key=(f['fiscal_year'],f['quarter'])
         anchors[receipt]=key
         if key not in latest or (d['published_at'],d['id'])>(latest[key]['published_at'],latest[key]['id']):latest[key]=d
-    chosen=latest.get((year,quarter));receipt=chosen['external_id'].split(':')[0] if chosen else None
-    note_docs=[d for d in docs if d['external_id'].split(':')[0]==receipt] if receipt else []
-    # Prefer the official scoped note section when both it and legacy ZIP members exist.
-    if any(d['external_id'].endswith(':viewer-notes') for d in note_docs):
-        note_docs=[d for d in note_docs if d['provider']!='OpenDART 원문' or d['external_id'].endswith(':viewer-notes')]
-    notes=[];unknown=[];statements=[]
+    by_receipt=defaultdict(list)
+    for d in docs:
+        by_receipt[d['external_id'].split(':')[0]].append(d)
+    notes_by_year={};statements_by_year={};business_by_year={}
     with db.connection() as conn:
-        for d in note_docs:
-            if d['provider'] in ('OpenDART','DART 감사보고서'):
-                content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]
-            if d['provider']=='OpenDART':
-                try:
-                    payload=json.loads(content)
-                    for i,row in enumerate(payload.get('list',[])):
-                        if row.get('sj_div') not in ('BS','IS','CIS','CF'):continue
-                        statements.append({k:row.get(k,'') for k in ('sj_div','sj_nm','account_id','account_nm','account_detail','currency','thstrm_nm','frmtrm_nm','bfefrmtrm_nm','thstrm_amount','frmtrm_amount','bfefrmtrm_amount','thstrm_add_amount','frmtrm_add_amount')}|{'document_id':d['id'],'locator':f'list[{i}]','receipt':receipt})
-                except (ValueError,AttributeError):pass
-                continue
-            if d['provider']=='DART 감사보고서':
-                audit_rows,_=audit_statements(content,year,scope)
-                statements.extend(row|{'document_id':d['id'],'receipt':receipt} for row in audit_rows)
-            saved=db.rows(conn,'SELECT * FROM notes WHERE document_id=? AND scope=?',(d['id'],scope))
-            for note in saved:note['tables']=json.loads(note.pop('tables_json'))
-            if any('expanded_rows' not in table for note in saved for table in note['tables']):
-                content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]
-                ids={note['locator']:note['id'] for note in saved}
-                saved=[note|{'id':ids.get(note['locator'])} for note in parse_notes(content,scope) if note['scope']==scope]
-            notes.extend(note|{'document_id':d['id'],'receipt':receipt,'url':d['url']} for note in saved)
+        for year in years:
+            chosen=latest.get((year,quarter))
+            if not chosen:continue
+            receipt=chosen['external_id'].split(':')[0]
+            selected=by_receipt[receipt]
+            if any(d['external_id'].endswith(':viewer-notes') for d in selected):
+                selected=[d for d in selected if d['provider']!='OpenDART 원문' or d['external_id'].endswith(':viewer-notes')]
+            business_docs=[d for d in selected if d['provider']=='DART 사업보고서']
+            note_docs=[d for d in selected if d['provider']!='DART 사업보고서']
+            notes_by_year[year],statements_by_year[year]=read_receipt(conn,note_docs,receipt,year,scope)
+            if business_docs:
+                business_by_year[year],_=read_receipt(conn,business_docs,receipt,year,scope)
     unknown=[d['id'] for d in docs if d['provider']=='OpenDART 원문' and d['external_id'].split(':')[0] not in anchors]
-    return facts,notes,statements,docs,unknown
+    return notes_by_year,statements_by_year,business_by_year,unknown
+
+
+def read_receipt(conn, note_docs, receipt, year, scope):
+    notes=[];statements=[]
+    for d in note_docs:
+        if d['provider'] in ('OpenDART','DART 감사보고서'):
+            content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]
+        if d['provider']=='OpenDART':
+            try:
+                payload=json.loads(content)
+                for i,row in enumerate(payload.get('list',[])):
+                    if row.get('sj_div') not in ('BS','IS','CIS','CF'):continue
+                    statements.append({k:row.get(k,'') for k in ('sj_div','sj_nm','account_id','account_nm','account_detail','currency','thstrm_nm','frmtrm_nm','bfefrmtrm_nm','thstrm_amount','frmtrm_amount','bfefrmtrm_amount','thstrm_add_amount','frmtrm_add_amount')}|{'document_id':d['id'],'locator':f'list[{i}]','receipt':receipt})
+            except (ValueError,AttributeError):pass
+            continue
+        if d['provider']=='DART 감사보고서':
+            audit_rows,_=audit_statements(content,year,scope)
+            statements.extend(row|{'document_id':d['id'],'receipt':receipt} for row in audit_rows)
+        saved=db.rows(conn,'SELECT * FROM notes WHERE document_id=? AND scope=?',(d['id'],scope))
+        for note in saved:note['tables']=json.loads(note.pop('tables_json'))
+        if any('expanded_rows' not in table for note in saved for table in note['tables']):
+            content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]
+            ids={note['locator']:note['id'] for note in saved}
+            saved=[note|{'id':ids.get(note['locator'])} for note in parse_notes(content,scope) if note['scope']==scope]
+        notes.extend(note|{'document_id':d['id'],'receipt':receipt,'url':d['url']} for note in saved)
+    return notes,statements
 
 
 def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_year=None):
@@ -262,7 +262,11 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     with db.connection() as conn:
         cached=conn.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(cache_key,time.time())).fetchone()
     if cached:return json.loads(cached[0])
-    facts,notes,statements,docs,unmatched=load_evidence(cid,as_of,year,quarter,scope,demo)
+    facts=store.facts(cid,as_of,scope,True,demo,True)
+    years=range(start_year,year+1) if quarter==4 and period in ('annual','ttm','ytd') else (year,)
+    notes_by_year,statements_by_year,business_by_year,unmatched=load_evidence(facts,docs,years,quarter,scope)
+    notes=notes_by_year.get(year,[])
+    statements=statements_by_year.get(year,[])
     receipts={d['id']:d['external_id'].split(':')[0] for d in docs if re.fullmatch(r'\d{14}',d['external_id'].split(':')[0])}
     fin=Financials(facts);current=fin.report(year,quarter,period);previous=fin.report(year-1,quarter,period)
     trace=Financials(facts)
@@ -429,6 +433,16 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         if metric=='capex_advance' and all(point['value'] is None for point in points):continue
         investment.append({'metric':metric,'label':LABELS[metric],'unit':'%' if metric in PERCENT else '원',
                            'formula':current['formulas'].get(metric),'points':points})
+    detail={}
+    if quarter==4 and period in ('annual','ttm','ytd'):
+        annual_values={row['year']:row['values'] for row in series}
+        breakdowns={y:disclosure_detail.business_candidates(ns,y) for y,ns in notes_by_year.items()}
+        detail['business']=disclosure_detail.breakdown_series(breakdowns,annual_values,fact_evidence,evidence)
+        detail['cash_details']=disclosure_detail.cash_details(notes_by_year,statements_by_year,annual_values,
+                                                              {d['id']:d for d in docs},fact_evidence,evidence)
+        detail['cash_labels']=disclosure_detail.CASH_LABELS
+        detail['operations']=disclosure_detail.operations(business_by_year,statements_by_year,annual_values,fact_evidence,evidence)
+        detail['rd_labels']=disclosure_detail.RD_LABELS
     topic_coverage=[]
     for key,(label,words) in TOPICS.items():
         matched=[n for n in notes if key in classify(n['title']+' '+n['body'])]
@@ -437,7 +451,7 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     for t in tables:
         for r in t['rows']:r.pop('evidence',None)
     result={'version':VERSION,'fingerprint':fingerprint,'company':c['name'],'company_id':cid,'year':year,'quarter':quarter,'period':period,
-        'scorecard':scorecard,'profit_bridge':bridge,'investment':investment,
+        'scorecard':scorecard,'profit_bridge':bridge,'investment':investment,**detail,
         'start_year':start_year,'scope':scope,'as_of':as_of,'generated_at':db.now(),'engine':'공식 수치·주석 근거 기반 자동분석',
         'financials':current,'series':series,'statements':statements,'findings':findings,'evidence':evidence,'note_tables':tables,
         'narratives':narrative[:20],'coverage':{'notes':len(notes),'tables':len(tables),'statements':len(statements),'topics':topic_coverage},

@@ -96,7 +96,8 @@ def audit_statements(content, year, scope):
             units = set(AMOUNT_UNIT.findall(metadata))
             if years != {str(year), str(year - 1)} or len(units) != 1:
                 continue
-            multiplier = UNITS[units.pop()]
+            amount_unit = units.pop()
+            multiplier = UNITS[amount_unit]
             grid, paths = expand_table(element)
             if not grid:
                 continue
@@ -132,7 +133,10 @@ def audit_statements(content, year, scope):
                     'currency': 'KRW', 'thstrm_nm': str(year), 'frmtrm_nm': str(year - 1),
                     'thstrm_amount': f'{values[0][0]:,.0f}' if values[0][0] is not None else values[0][2],
                     'frmtrm_amount': f'{values[1][0]:,.0f}' if values[1][0] is not None else values[1][2],
-                    'locator': values[0][1] or values[1][1]})
+                    'locator': values[0][1] or values[1][1],
+                    'amount_cells': [{'locator': locator, 'value': value, 'raw': raw,
+                                      'original_unit': amount_unit}
+                                     for value, locator, raw in values]})
                 if not metric:
                     continue
                 for index, (value, locator, raw) in enumerate(values):
@@ -140,7 +144,6 @@ def audit_statements(content, year, scope):
                     if capex_line:
                         outflow = acquisition_outflow(raw)
                         value = outflow * multiplier if outflow is not None else None
-                        amount_unit = next(unit for unit, scale in UNITS.items() if scale == multiplier)
                         method = f'DART 감사보고서 현금흐름표 취득 지출. 공시 표시값 {raw} {amount_unit}'
                     if value is None:
                         continue

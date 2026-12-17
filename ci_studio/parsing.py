@@ -48,7 +48,8 @@ def parse_notes(content, default_scope="CFS"):
         tag=str(el.tag).lower()
         heading_text=' '.join(el.itertext()).strip() if tag in ('p','h1','h2','h3','h4','title') else ''
         numbered=bool(re.match(r'^(?:[IVX]+\.|[0-9]{1,2}[.)]|[가-하]\.)\s*',heading_text))
-        if tag in ('p','h1','h2','h3','h4','title') and len(heading_text)<160:
+        in_table = tag in ('p','h1','h2','h3','h4','title') and bool(el.xpath('ancestor::table'))
+        if not in_table and tag in ('p','h1','h2','h3','h4','title') and len(heading_text)<160:
             compact=''.join(heading_text.split())
             if '연결재무제표주석' in compact:
                 active_scope='CFS';in_notes=True;current=None
@@ -59,14 +60,14 @@ def parse_notes(content, default_scope="CFS"):
             elif 'SECTION-2' in el.get('class','').upper() or tag in ('h1','h2','h3') and re.match(r'^\d+[.]',compact):
                 if has_note_sections:in_notes=False;current=None
         if not in_notes:continue
-        is_heading=tag in ('h1','h2','h3','h4','title') or (tag=='p' and len(heading_text)<160 and numbered and not el.xpath('ancestor::table'))
+        is_heading=not in_table and (tag in ('h1','h2','h3','h4','title') or (tag=='p' and len(heading_text)<160 and numbered))
         if is_heading:
             title=heading_text
             if not title or len(title)>250: continue
             current={'title':title,'standard_key':standard(title),'body':'','tables':[],
                      'review_status':'사용자 검토 필요','locator':root.getroottree().getpath(el),'scope':active_scope}
             result.append(current)
-        elif tag=='p' and current is not None:
+        elif tag=='p' and not in_table and current is not None:
             text=' '.join(el.itertext()).strip()
             if text: current['body']+=(text+'\n')
         elif tag=='table' and not el.xpath('ancestor::table'):
@@ -228,3 +229,17 @@ def dart_facts(items,year,quarter,scope):
         if len(set(f['value'] for f in fs))==1: out.append(fs[0])
         else: rejected.append({'metric':key[0],'reason':'동일 표준계정 복수 값: 범위 확인 필요'})
     return add_capex_total(out),rejected
+
+def period_of(text, year):
+    """Recognize an explicit fiscal year or a relative period heading."""
+    s = re.sub(r'\s+', '', str(text))
+    years = set(re.findall(r'(?<!\d)(20\d{2})(?:년|[./-]\d|$)', s))
+    if len(years) == 1:
+        return int(next(iter(years)))
+    if len(years) > 1 or '전분기' in s:
+        return None
+    if '전전기' in s:
+        return year - 2
+    current = bool(re.search(r'당기|당분기|당반기|당사업연도', s))
+    previous = bool(re.search(r'전기|전반기|전사업연도', s))
+    return year if current and not previous else year - 1 if previous and not current else None

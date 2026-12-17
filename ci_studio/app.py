@@ -229,6 +229,18 @@ def filing_summary(cid:str,as_of:str='2026-12-15',year:int=Query(default=2025,ge
     return filing_analysis.build(cid,as_of,year,quarter,period,scope,demo,start_year)
 
 
+@app.get('/api/operating-analysis/{cid}')
+def operating_analysis(cid:str,as_of:str='2026-12-15',year:int=Query(default=2025,ge=1990,le=2100),
+        scope:Literal['CFS','OFS']='CFS',demo:bool=False):
+    context_company(cid,demo)
+    result=filing_analysis.build(cid,as_of,year,scope=scope,demo=demo,start_year=year)
+    references={ref for period in result['operations']
+                for point in [*period['rd'].values(),*period['production']]
+                for ref in point['evidence_ids']}
+    return {key:result[key] for key in ('year','scope','operations','rd_labels')} | {
+        'evidence':{key:result['evidence'][key] for key in references}}
+
+
 def dataset_rows(cid,as_of,scope,demo):
     docs=store.documents(cid,as_of,True,demo);ids=[d['id'] for d in docs if d['scope']==scope and d['source_type'] in ('기업 공시','공공기관 공식 데이터')]
     if not ids:return []
@@ -452,6 +464,7 @@ class CollectRequest(StrictModel):
     end_year:int=Field(ge=2015,le=2100)
     scope:Literal['CFS','OFS']='CFS'
     include_notes:bool=True
+    include_business:bool=False
     quarter:int=Field(default=4,ge=1,le=4)
 
 
@@ -467,6 +480,9 @@ async def collect_range(payload:CollectRequest,job_id=None):
             if payload.include_notes and r.get('receipt') and not r.get('notes'):
                 try:r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope,prefer_viewer=True)
                 except (DartError,ValueError) as e:r['notes_error']=str(e) if isinstance(e,DartError) else '공시 원문 크기 또는 형식 처리 실패. 재무 수치는 보존했습니다.'
+            if payload.include_business and payload.quarter==4 and r.get('receipt') and r.get('basis')!='audit':
+                try:r['business']=await client.business_sections(payload.company_id,year,r['receipt'],payload.scope)
+                except (DartError,ValueError):r['business']={'document_ids':[], 'gaps':['사업보고서 원문 절 수집 실패']}
             results.append({'year':year,**r})
         except (DartError,ValueError) as error:
             reason=str(error) if isinstance(error,DartError) else '재무 데이터 형식 검증 실패. 기존 수집 자료는 보존했습니다.'
