@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 from . import db,store,reports,note_analysis,filing_analysis
 from .models import StrictModel,CompanyIn,BundleIn,SyncIn,StressIn,timestamp
-from .dart import DartClient,DartError
+from .dart import DartClient,DartError,DartUnavailable
 from .risk import evaluate,DEFAULT,backtest,GRADE_ORDER
 from .exports import export_report,MIMES,safe_cell
 from .seed import seed
@@ -468,7 +468,10 @@ async def collect_range(payload:CollectRequest,job_id=None):
                 try:r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope,prefer_viewer=True)
                 except (DartError,ValueError) as e:r['notes_error']=str(e) if isinstance(e,DartError) else '공시 원문 크기 또는 형식 처리 실패. 재무 수치는 보존했습니다.'
             results.append({'year':year,**r})
-        except (DartError,ValueError) as e:results.append({'year':year,'status':'failed','reason':str(e) if isinstance(e,DartError) else '재무 데이터 형식 검증 실패. 기존 수집 자료는 보존했습니다.'});break
+        except (DartError,ValueError) as error:
+            reason=str(error) if isinstance(error,DartError) else '재무 데이터 형식 검증 실패. 기존 수집 자료는 보존했습니다.'
+            results.append({'year':year,'status':'failed','reason':reason})
+            if isinstance(error,DartUnavailable):break
     return {'results':results,'status':'completed' if len(results)==payload.end_year-payload.start_year+1 and all(r['status']!='failed' and not r.get('notes_error') for r in results) else 'partial_or_pending'}
 
 

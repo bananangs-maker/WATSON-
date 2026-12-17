@@ -85,6 +85,15 @@ class CompanyWorkflowTests(unittest.TestCase):
         self.assertEqual(job['status'],'partial_or_pending');self.assertEqual(len(job['detail']['results']),2)
         self.assertNotIn('raw-document-fragment',json.dumps(job))
 
+    def test_year_specific_financial_failure_does_not_stop_later_years(self):
+        self.catalog()
+        response_data=[DartError('2021년 재무제표 형식 확인 필요'),{'status':'collected','facts':12}]
+        with patch.object(DartClient,'sync',new=AsyncMock(side_effect=response_data)):
+            response=self.client.post('/api/dart/collect/start',json={'company_id':'lookup-a','start_year':2021,'end_year':2022})
+        job=self.client.get('/api/jobs/'+str(response.json()['job_id'])).json()
+        self.assertEqual(job['status'],'partial_or_pending')
+        self.assertEqual([(row['year'],row['status']) for row in job['detail']['results']],[(2021,'failed'),(2022,'collected')])
+
 
 class CatalogTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_official_document_over_five_megabytes_preserves_source_and_extracts_notes(self):

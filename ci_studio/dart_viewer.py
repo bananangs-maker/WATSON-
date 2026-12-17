@@ -36,6 +36,13 @@ STATEMENTS = {
     '재무상태표': 'BS', '대차대조표': 'BS',
     '포괄손익계산서': 'CIS', '손익계산서': 'IS', '현금흐름표': 'CF',
 }
+STATEMENT_HEADINGS = tuple(
+    (prefix + title, prefix, kind)
+    for prefix in ('연결', '')
+    for title, kind in (STATEMENTS | {'자본변동표': None}).items()
+)
+YEAR_IN_DATE = re.compile(r'(?<!\d)(20\d{2})(?=년|[./-]\d)')
+AMOUNT_UNIT = re.compile(r'단위[:：](백만원|천원|억원|원)(?:\)|$)')
 AUDIT_ACCOUNTS = {
     'BS': {
         '자산총계': 'assets', '부채총계': 'liabilities', '자본총계': 'equity',
@@ -73,6 +80,7 @@ def audit_statements(content, year, scope):
     statements = []
     observations = defaultdict(list)
     header = None
+    context = []
     scope_prefix = '연결' if scope == 'CFS' else ''
     for element in root.xpath('//body/*[self::table or self::p or self::h1 or self::h2]'):
         text = table_text(element)
@@ -81,8 +89,14 @@ def audit_statements(content, year, scope):
         if element.tag == 'table' and element.xpath('.//th'):
             if not header:
                 continue
-            statement_title, kind, multiplier = header
+            statement_title, kind = header
             header = None
+            metadata = ''.join(context)
+            years = set(YEAR_IN_DATE.findall(metadata))
+            units = set(AMOUNT_UNIT.findall(metadata))
+            if years != {str(year), str(year - 1)} or len(units) != 1:
+                continue
+            multiplier = UNITS[units.pop()]
             grid, paths = expand_table(element)
             if not grid:
                 continue
@@ -122,13 +136,17 @@ def audit_statements(content, year, scope):
                     observations[metric, year - index].append((value, locator))
             continue
         clean = compact(text)
-        for title, kind in STATEMENTS.items():
-            if clean.startswith(scope_prefix + title):
-                years = set(re.findall(r'(?<!\d)(20\d{2})(?=년|[./-]\d)', clean))
-                unit = re.search(r'단위[:：](백만원|천원|억원|원)\)', clean)
-                if years == {str(year), str(year - 1)} and unit:
-                    header = (scope_prefix + title, kind, UNITS[unit[1]])
-                break
+        heading = next((item for item in STATEMENT_HEADINGS if clean.startswith(item[0])), None)
+        if heading:
+            title, prefix, kind = heading
+            header = (title, kind) if kind and prefix == scope_prefix else None
+            context = [clean[len(title):]]
+        elif header and clean:
+            # Older audits put the heading in a paragraph, then put dates and
+            # the amount unit in one or more layout tables above the data table.
+            context.append(clean)
+            if sum(map(len, context)) > 3000:
+                header = None
 
     facts = []
     for (metric, fiscal_year), pairs in observations.items():

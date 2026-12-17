@@ -39,7 +39,7 @@ def parse_notes(content, default_scope="CFS"):
         node.drop_tree()
     text_all=' '.join(root.itertext())
     has_note_sections=bool(re.search(r'재무제표\s*주석',text_all)) or any(
-        ''.join(el.itertext()).strip()=='주석' for el in root.xpath('//p|//title'))
+        ''.join(''.join(el.itertext()).split())=='주석' for el in root.xpath('//p|//title'))
     in_notes=not has_note_sections
     active_scope=default_scope
     result=[]; current=None

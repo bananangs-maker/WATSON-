@@ -60,6 +60,15 @@ class AuditFallback(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audit_statements(AUDIT, 2026, 'CFS'), ([], []))
         self.assertEqual(audit_statements(AUDIT, 2025, 'OFS'), ([], []))
 
+    def test_older_audit_heading_and_period_unit_are_in_separate_elements(self):
+        source = AUDIT.replace('<table><tr><td>연 결 포 괄 손 익 계 산 서</td></tr>',
+                               '<p>연 결 포 괄 손 익 계 산 서</p><table>')
+        rows, facts = audit_statements(source, 2025, 'CFS')
+        self.assertEqual(len(rows), 3)
+        revenue = next(fact for fact in facts if fact['metric'] == 'revenue' and fact['fiscal_year'] == 2025)
+        self.assertEqual(revenue['value'], 404_000_000)
+        self.assertTrue(revenue['locator'].endswith('/td[4]'))
+
     def test_html_doctype_with_system_in_business_text_is_accepted(self):
         source = '<!DOCTYPE HTML PUBLIC "public" "http://example.invalid/html.dtd"><h2>재무 위험</h2><p>System LSI</p>'
         self.assertEqual(len(parse_notes(source)), 1)

@@ -27,12 +27,16 @@ class DartError(Exception):
     pass
 
 
+class DartUnavailable(DartError):
+    """A credential, service, or quota problem that affects every period."""
+
+
 class DartClient:
     def __init__(self,client=None): self.client=client
     async def request(self,endpoint,params=None,binary=False):
         if endpoint not in ALLOWED: raise DartError('허용되지 않은 OpenDART API')
         key=os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')
-        if not key: raise DartError('OpenDART 연동 대기: Render 환경변수 DART_API_KEY 설정 필요')
+        if not key: raise DartUnavailable('OpenDART 연동 대기: Render 환경변수 DART_API_KEY 설정 필요')
         params=params or {}
         cachekey=hashlib.sha256(json.dumps([endpoint,params],sort_keys=True).encode()).hexdigest()
         # Raw binary ZIP responses are stored as parsed source documents, not API cache.
@@ -43,7 +47,7 @@ class DartClient:
                 if not binary and cached and cached['expires_at']>time.time(): return json.loads(cached['content'])
                 db.execute('INSERT OR IGNORE INTO usage(day,calls) VALUES(?,0)',(today,))
                 count=db.execute('SELECT calls FROM usage WHERE day=?',(today,)).fetchone()[0]
-                if count>=int(os.getenv('DART_DAILY_LIMIT','500')): raise DartError('앱 일일 호출 상한 도달. 유료 전환/자동 상한 해제 없음')
+                if count>=int(os.getenv('DART_DAILY_LIMIT','500')): raise DartUnavailable('앱 일일 호출 상한 도달. 유료 전환/자동 상한 해제 없음')
             client=self.client
             owns=client is None
             if owns: client=httpx.AsyncClient(timeout=30,follow_redirects=False)
@@ -52,7 +56,7 @@ class DartClient:
                 for attempt in range(attempts):
                     with connection() as db:
                         count=db.execute('SELECT calls FROM usage WHERE day=?',(today,)).fetchone()[0]
-                        if count>=int(os.getenv('DART_DAILY_LIMIT','500')): raise DartError('앱 일일 호출 상한 도달')
+                        if count>=int(os.getenv('DART_DAILY_LIMIT','500')): raise DartUnavailable('앱 일일 호출 상한 도달')
                         db.execute('UPDATE usage SET calls=calls+1 WHERE day=?',(today,))
                     try:
                         r=await asyncio.wait_for(client.get('https://opendart.fss.or.kr/api/'+endpoint,params={**params,'crtfc_key':key}),timeout=60 if binary else 35)
@@ -72,7 +76,8 @@ class DartClient:
                         status=data.get('status')
                         if status not in ('000','013'):
                             explanation={'010':'등록되지 않은 인증키','011':'사용이 중지된 인증키','012':'허용되지 않은 IP','020':'OpenDART 요청 한도 초과','800':'OpenDART 점검 중'}.get(status,'인증 설정 또는 제공기관 응답 확인 필요')
-                            raise DartError(f'OpenDART 오류 {status}: {explanation}')
+                            error = DartUnavailable if status in ('010','011','012','020','800','901') else DartError
+                            raise error(f'OpenDART 오류 {status}: {explanation}')
                         remember('dart_verified_at',now())
                         if status=='013': return {'status':'013','list':[]}
                         if not binary:

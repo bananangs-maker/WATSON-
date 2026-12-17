@@ -17,7 +17,7 @@ from .parsing import number, parse_notes
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-1.3'
+VERSION='filings-1.4'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
