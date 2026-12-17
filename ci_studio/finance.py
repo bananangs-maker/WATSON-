@@ -84,11 +84,13 @@ class Financials:
         for f in sorted(facts,key=lambda x:(x['published_at'],x['document_id'],x['id'])):
             self.index[(f['metric'],f['fiscal_year'],f['quarter'],f['basis'])] = f
         self.used = set()
+        self.used_facts = {}
 
     def get(self,metric,year,quarter,basis):
         f = self.index.get((metric,year,quarter,basis))
         if f:
             self.used.add(f['document_id'])
+            self.used_facts[f['id']] = f
             return f['value']
         return None
 

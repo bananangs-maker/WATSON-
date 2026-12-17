@@ -6,6 +6,7 @@ Ambiguous periods, currencies, classifications and duplicate values are withheld
 """
 import hashlib
 import json
+import math
 import re
 import time
 from collections import defaultdict
@@ -15,7 +16,7 @@ from .models import timestamp
 from .parsing import number, parse_notes
 from .note_analysis import TOPICS, UNITS, classify
 
-VERSION='filings-1.0'
+VERSION='filings-1.1'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -26,6 +27,54 @@ def rate(cur,old):
 
 
 def money(v):return '미확인' if v is None else f'{v/1e8:,.1f}억원'
+
+
+SUMMARY_METRICS = {
+    'revenue': ('revenue',),
+    'operating_profit': ('operating_profit',),
+    'operating_margin': ('operating_profit', 'revenue'),
+    'cfo': ('cfo',),
+    'current_ratio': ('current_assets', 'current_liabilities'),
+}
+
+
+def profit_bridge(current, previous, evidence_for, year):
+    """Decompose changes on comparable periods using the reported sign convention."""
+    revenue, prior_revenue = current['revenue'], previous['revenue']
+    profit, prior_profit = current['operating_profit'], previous['operating_profit']
+    if any(value is None for value in (revenue, prior_revenue, profit, prior_profit)):
+        return {'reason': '당기와 전기의 매출액·영업이익이 모두 필요합니다.'}
+
+    def item(label, amount, *metrics):
+        refs = list(dict.fromkeys(ref for metric in metrics for y in (year - 1, year)
+                                  for ref in evidence_for(metric, y)))
+        return {'label': label, 'amount': amount, 'evidence_ids': refs}
+
+    def reconciles(values):
+        cost, expense = values['cogs'], values['sga']
+        return (cost is not None and expense is not None and cost >= 0 and expense >= 0
+                and math.isclose(values['revenue'] - cost - expense, values['operating_profit'],
+                                 rel_tol=0, abs_tol=1))
+
+    if reconciles(current) and reconciles(previous):
+        method = '손익계산서 항목별 분해'
+        description = '매출액－매출원가－판매관리비가 두 기간 모두 영업이익과 일치합니다.'
+        effects = [item('매출 증감', revenue - prior_revenue, 'revenue'),
+                   item('매출원가 증감 효과', previous['cogs'] - current['cogs'], 'cogs'),
+                   item('판매관리비 증감 효과', previous['sga'] - current['sga'], 'sga')]
+    elif revenue > 0 and prior_revenue > 0:
+        prior_margin = prior_profit / prior_revenue
+        scale = (revenue - prior_revenue) * prior_margin
+        method = '매출과 이익률 효과 분해'
+        description = '매출 효과는 전기 이익률을 적용했습니다. 이익률 효과는 당기 매출에 이익률 변화를 곱한 값입니다.'
+        effects = [item('매출 규모 효과', scale, 'revenue', 'operating_profit'),
+                   item('영업이익률 변화 효과', profit - prior_profit - scale, 'revenue', 'operating_profit')]
+    else:
+        return {'reason': '매출이 0 이하이거나 비용 계정의 합계가 영업이익과 일치하지 않습니다.'}
+
+    return {'method': method, 'description': description, 'previous': prior_profit, 'current': profit,
+            'change': profit - prior_profit, 'effects': effects,
+            'total_evidence_ids': evidence_for('operating_profit', year - 1) + evidence_for('operating_profit', year)}
 
 
 def period_of(text,year):
@@ -196,18 +245,26 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     if cached:return json.loads(cached[0])
     facts,notes,statements,docs,unmatched=load_evidence(cid,as_of,year,quarter,scope,demo)
     fin=Financials(facts);current=fin.report(year,quarter,period);previous=fin.report(year-1,quarter,period)
+    trace=Financials(facts)
     v=current['values'];old=previous['values'];evidence={};findings=[]
     def fact_evidence(metric,y):
-        fs=[f for f in facts if f['metric']==metric and f['fiscal_year']==y and (f['quarter']==quarter or period=='ttm')]
-        # Keep latest evidence per quarter/basis, consistent with Financials.
-        idx={}
-        for f in sorted(fs,key=lambda x:(x['published_at'],x['document_id'],x['id'])):idx[(f['quarter'],f['basis'])]=f
+        trace.used_facts.clear()
+        if trace.value(metric,y,quarter,period) is None:return []
         ids=[]
-        for f in idx.values():
+        for f in trace.used_facts.values():
             eid='F'+str(f['id']);ids.append(eid)
-            evidence[eid]={'id':eid,'kind':'financial','label':LABELS[metric],'value':f['value'],'unit':'원','year':y,
+            evidence[eid]={'id':eid,'kind':'financial','label':LABELS[metric],'value':f['value'],'unit':'원','year':f['fiscal_year'],'quarter':f['quarter'],
                 'document_id':f['document_id'],'locator':f['locator'],'url':f['url'],'title':f['title'],'basis':f['basis']}
         return ids
+    scorecard=[]
+    for metric,inputs in SUMMARY_METRICS.items():
+        value,prior=v[metric],old[metric]
+        delta=value-prior if value is not None and prior is not None else None
+        scorecard.append({'metric':metric,'label':LABELS[metric],'value':value,'previous':prior,'change':delta,
+            'rate':rate(value,prior) if prior is not None and prior>0 and value is not None and value>=0 else None,
+            'unit':'%' if metric in PERCENT else '원','formula':current['formulas'].get(metric),
+            'evidence_ids':list(dict.fromkeys(ref for key in inputs for y in (year-1,year) for ref in fact_evidence(key,y)))})
+    bridge=profit_bridge(v,old,fact_evidence,year)
     def finding(title,fact,meaning,followup,metrics,tone='neutral',priority=50,topic='financial'):
         ids=list(dict.fromkeys(e for m in metrics for y in (year-1,year) for e in fact_evidence(m,y)))
         if not ids:return
@@ -221,7 +278,7 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         if v['operating_margin'] is not None and old['operating_margin'] is not None:
             pp=v['operating_margin']-old['operating_margin']
             detail+=f', 영업이익률 {old["operating_margin"]:.1f}% → {v["operating_margin"]:.1f}% ({pp:+.1f}%p).'
-            meaning='매출 확대가 이익률 개선으로 이어졌습니다.' if (gr or 0)>0 and pp>0 else '매출이 늘었지만 매출 1원당 영업이익은 줄었습니다.' if (gr or 0)>0 and pp<0 else '매출과 영업이익률의 방향을 함께 확인해야 합니다.'
+            meaning='매출과 영업이익률이 함께 상승했습니다.' if (gr or 0)>0 and pp>0 else '매출이 늘었지만 매출 1원당 영업이익은 줄었습니다.' if (gr or 0)>0 and pp<0 else '매출과 영업이익률의 방향을 함께 확인해야 합니다.'
             finding('매출 성장과 수익성',detail,meaning,'비용 성격별 주석과 사업부문 손익에서 원가·제품 구성 변화를 확인하십시오.',['revenue','operating_profit'], 'negative' if pp<0 else 'positive' if pp>0 else 'neutral',90)
         else:finding('매출 변화',detail+'.','매출 변동 원인은 부문·지역·가격·물량 근거가 필요합니다.','영업이익과 부문별 수익을 추가 확인하십시오.',['revenue'],priority=70)
     if cf is not None and v['net_income'] is not None:
@@ -337,6 +394,7 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     for t in tables:
         for r in t['rows']:r.pop('evidence',None)
     result={'version':VERSION,'fingerprint':fingerprint,'company':c['name'],'company_id':cid,'year':year,'quarter':quarter,'period':period,
+        'scorecard':scorecard,'profit_bridge':bridge,
         'start_year':start_year,'scope':scope,'as_of':as_of,'generated_at':db.now(),'engine':'공식 수치·주석 근거 기반 자동분석',
         'financials':current,'series':series,'statements':statements,'findings':findings,'evidence':evidence,'note_tables':tables,
         'narratives':narrative[:20],'coverage':{'notes':len(notes),'tables':len(tables),'statements':len(statements),'topics':topic_coverage},

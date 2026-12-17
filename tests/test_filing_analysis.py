@@ -63,3 +63,21 @@ class AnnualRiskCoverage(unittest.TestCase):
   f=Financials([{'id':1,'metric':'cfo','fiscal_year':2025,'quarter':4,'basis':'ytd','value':-200,'document_id':1,'published_at':'2026-03-19'}])
   self.assertEqual(f.value('cfo',2025,4,'ttm'),-200)
   self.assertIsNone(f.value('cfo',2025,3,'ttm'))
+
+class ProfitBridge(unittest.TestCase):
+ def test_cost_effects_tie_to_reported_profit_in_both_periods(self):
+  from ci_studio.filing_analysis import profit_bridge
+  previous={'revenue':1000,'cogs':600,'sga':250,'operating_profit':150}
+  current={'revenue':1200,'cogs':780,'sga':270,'operating_profit':150}
+  out=profit_bridge(current,previous,lambda k,y:[f'{k}-{y}'],2025)
+  self.assertEqual([e['amount'] for e in out['effects']],[200,-180,-20])
+  self.assertEqual(sum(e['amount'] for e in out['effects']),out['change'])
+  self.assertEqual(out['effects'][1]['evidence_ids'],['cogs-2024','cogs-2025'])
+
+ def test_unreconciled_costs_fall_back_to_scale_and_margin(self):
+  from ci_studio.filing_analysis import profit_bridge
+  previous={'revenue':1000,'cogs':600,'sga':250,'operating_profit':150}
+  current={'revenue':1200,'cogs':700,'sga':270,'operating_profit':120}
+  out=profit_bridge(current,previous,lambda k,y:[],2025)
+  self.assertEqual([e['amount'] for e in out['effects']],[30,-60])
+  self.assertIn('reason',profit_bridge(current|{'revenue':None},previous,lambda k,y:[],2025))
