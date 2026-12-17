@@ -1,0 +1,140 @@
+import asyncio
+import os
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+
+from ci_studio import benchmark, business_metrics
+from ci_studio.app import app
+from ci_studio.dart import DartClient
+from ci_studio.models import BundleIn
+from ci_studio.parsing import parse_notes
+from ci_studio.store import save_bundle
+
+RECEIPT='20260319000264'
+SALES="""<h2>매출실적</h2><p>매출실적 (단위: 백만원)</p><table>
+<thead><tr><th>구분</th><th>경로</th><th>제53기 (25.1.1~12.31)</th><th>(24.1.1~12.31)</th></tr></thead>
+<tr><td>총합계</td><td>수출</td><td>85</td><td>65</td></tr>
+<tr><td>총합계</td><td>내수</td><td>15</td><td>15</td></tr>
+<tr><td>총합계</td><td>합계</td><td>100</td><td>80</td></tr></table>"""
+ORDER="""<h2>수주상황</h2><p>수주상황 (단위: 백만 달러)</p>
+<table><thead><tr><th>사업부</th><th>발주처</th><th>계약 체결일</th><th>계약 종료일</th><th>수주총액</th></tr></thead>
+<tr><td>소재</td><td>A사</td><td>2025.07.26</td><td>2033.12.31</td><td>16,544</td></tr>
+<tr><td>합계</td><td>합계</td><td>합계</td><td>합계</td><td>16,544</td></tr></table>"""
+PRODUCTION="""<h2>생산실적 및 가동률</h2><p>(2) 당해 사업연도의 가동률</p>
+<table><tr><td>사업부문</td><td>품목</td><td>생산능력</td><td>생산실적</td><td>가동률(%)</td></tr>
+<tr><td>반도체 소재</td><td>HF(ton)</td><td>146,232</td><td>87,140</td><td>60%</td></tr></table>"""
+
+
+def notes(s):
+    return [n|{'document_id':1,'receipt':RECEIPT,'url':'https://dart.fss.or.kr/'} for n in parse_notes(s)]
+
+
+class Metrics(unittest.TestCase):
+    def test_exports_must_tie_to_selected_financial_scope_each_period(self):
+        out=business_metrics.business_metrics({2025:notes(SALES)}, {},
+                  {2024:{'revenue':80e6},2025:{'revenue':120e6}},lambda *_:[],{})
+        self.assertEqual(out[0]['sales_mix']['share'],81.25)
+        self.assertIsNone(out[1]['sales_mix'])
+
+    def test_usd_contract_is_not_backlog_and_total_is_not_double_counted(self):
+        out=business_metrics.business_metrics({2025:notes(ORDER)}, {},
+                   {2025:{'revenue':None}},lambda *_:[],{})
+        project=out[0]['projects']
+        self.assertEqual([(p['metric'],p['unit'],p['value']) for p in project],[('contract','백만달러',16544)])
+        self.assertEqual(project[0]['dates'][-1][1],'2033.12.31')
+
+    def test_use_rounded_reported_utilization_and_compare_only_shared_basis(self):
+        from ci_studio.disclosure_detail import operations
+        out=operations({2025:notes(PRODUCTION)},{},{2025:{'revenue':None}},lambda *_:[],{})
+        prod=out[0]['production']
+        self.assertEqual(len(prod),3)
+        self.assertEqual(next(p for p in prod if p['metric']=='가동률')['basis'],'생산량 ÷ 생산능력')
+        a={'company_id':'a','operations':out}
+        b={'company_id':'b','operations':out}
+        self.assertEqual(len(benchmark.comparable_operations([a,b],2025)),1)
+        changed=[row|{'basis':'가동시간 기준'} for row in prod]
+        self.assertEqual(benchmark.comparable_operations([a,b|{'operations':[out[0]|{'production':changed}]}],2025),[])
+
+
+    def test_explicit_rd_scope_prevents_a_coincidental_numeric_match(self):
+        from ci_studio.disclosure_detail import operations
+        source="""<h2>연구개발</h2><p>2025년(제6기) 연구개발비용 (단위 : 백만원)</p>
+        <table><thead><tr><th>과목</th><th>제6기</th><th>제5기</th></tr></thead>
+        <tr><td>연구개발비 계</td><td>50</td><td>40</td></tr>
+        <tr><td>연구개발비 / 매출액 비율 [연구개발비용계÷당기매출액×100]</td><td>5.00%</td><td>4.00%</td></tr>
+        </table><p>상기 연구개발비/매출액 비율은 별도재무제표상의 비율입니다.</p>"""
+        annual={2024:{'revenue':1e9},2025:{'revenue':1e9}}
+        linked=operations({2025:notes(source)},{},annual,lambda *_:[],{},'CFS')
+        separate=operations({2025:notes(source)},{},annual,lambda *_:[],{},'OFS')
+        self.assertEqual(linked[-1]['rd_ratio_scope'],'OFS')
+        self.assertFalse(linked[-1]['rd_ratio_verified'])
+        self.assertTrue(all(r['rd_ratio_verified'] for r in separate))
+
+
+class BenchmarkAPI(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        env=patch.dict(os.environ,{'CI_DATA_DIR':temp.name,'CI_REQUIRE_AUTH':'false','CI_ENABLE_DEMO':'false'})
+        self.addCleanup(temp.cleanup)
+        env.start()
+        self.addCleanup(env.stop)
+        self.client=TestClient(app).__enter__()
+        self.addCleanup(self.client.__exit__,None,None,None)
+
+    def add_facts(self,cid,receipt,year,amount):
+        day=receipt[:8]
+        data={'company_id':cid,'provider':'OpenDART','title':'Annual test','external_id':receipt,
+              'url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,'scope':'CFS',
+              'reference_date':f'{year}-12-31','source_type':'기업 공시',
+              'published_at':f'{day[:4]}-{day[4:6]}-{day[6:8]}','content':'{"list":[]}'}
+        save_bundle(BundleIn(document=data,facts=[{'metric':'revenue','value':amount,'locator':'revenue',
+                    'basis':'ytd','fiscal_year':year,'quarter':4,'scope':'CFS'}]))
+        return data
+
+    def test_comparison_lists_common_years_without_zero_filling(self):
+        self.add_facts('dongjin','20260319000264',2025,100e6)
+        self.add_facts('dongjin','20250319000732',2024,80e6)
+        self.add_facts('soulbrain','20260316001567',2025,130e6)
+        result=self.client.post('/api/benchmark',json={'company_ids':['dongjin','soulbrain'],'scope':'CFS',
+             'as_of':'2026-12-18','start_year':2024,'end_year':2025})
+        result.raise_for_status()
+        revenue=result.json()['coverage']['revenue']
+        self.assertEqual(revenue,[{'year':2024,'available':1,'common':False,'median':None},
+                                  {'year':2025,'available':2,'common':True,'median':115e6}])
+        points=result.json()['companies'][1]['series']
+        self.assertNotIn('revenue',points[0]['metrics'])
+        refs=points[1]['metrics']['revenue']['evidence_ids']
+        self.assertEqual(result.json()['companies'][1]['evidence'][refs[0]]['receipt'],'20260316001567')
+
+    def test_saved_period_reuses_receipt_without_api_call_and_checks_scope(self):
+        data=self.add_facts('dongjin',RECEIPT,2025,100e6)
+        self.assertIsNone(DartClient.saved_period('dongjin',2025,4,'CFS',True,False))
+        save_bundle(BundleIn(document=data|{'provider':'OpenDART 원문','external_id':RECEIPT+':viewer-notes','content':SALES},
+                             parse_notes=True))
+        from ci_studio.db import connection
+        with connection() as conn:
+            conn.execute("UPDATE companies SET corp_code='00118804' WHERE id='dongjin'")
+        with patch.object(DartClient,'disclosures',new=AsyncMock(side_effect=AssertionError('network called'))):
+            self.assertTrue(asyncio.run(DartClient().document('dongjin',RECEIPT,'CFS',prefer_viewer=True))['documents'][0]['deduplicated'])
+        with patch.object(DartClient,'sync',new=AsyncMock(side_effect=AssertionError('network called'))):
+            result=self.client.post('/api/dart/collect',json={'company_id':'dongjin','start_year':2025,'end_year':2025,
+                                      'scope':'CFS','only_missing':True}).json()
+            self.assertEqual(result['results'][0]['status'],'reused')
+        self.assertIsNone(DartClient.saved_period('dongjin',2025,4,'OFS',True,False))
+
+    def test_event_followup_needs_verified_outcome_and_uses_cutoff_facts(self):
+        self.add_facts('dongjin','20240314001382',2023,80e6)
+        self.add_facts('dongjin','20250319000732',2024,85e6)
+        base={'company_id':'dongjin','as_of':'2024-07-01','followup_until':'2025-07-01'}
+        response=self.client.post('/api/backtest/replay',json={'samples':[base]})
+        response.raise_for_status()
+        self.assertIn('미발생 검토',response.json()['details'][0]['excluded'])
+        response=self.client.post('/api/backtest/replay',json={'samples':[base|{'confirmed_no_event':True}]})
+        response.raise_for_status()
+        detail=response.json()['details'][0]
+        self.assertEqual(detail['year'],2023)
+        self.assertEqual(detail['grade'],'평가 유보')
+        self.assertIsNone(response.json()['false_positive_rate'])

@@ -398,7 +398,7 @@ function filingBusiness(data) {
    <div id="business-detail-${esc(group.key)}">${businessYear(group, latest.year)}</div>
   </div>`);
  });
- return charts.join('') + filingOperations(data) + revisionPanel(data);
+ return charts.join('') + filingCommercial(data) + filingOperations(data) + revisionPanel(data);
 }
 
 function filingCashDetail(data, year) {
@@ -441,6 +441,7 @@ function filingOperations(data) {
   detailPoint(item.rd[key], item.year + '년 ' + label, key === 'rd_ratio' ? '%' : '억원'))]);
  return panel('생산·연구개발', `<div class="panel-body">
   ${table(['연구개발 (금액 억원)', ...rows.map(item => item.year)], rd, true)}
+  ${rows.some(item=>item.rd_ratio_scope&&item.rd_ratio_scope!==data.scope)?'<p class="small muted">일부 공시의 연구개발비율은 선택한 재무 범위와 기준이 다릅니다. 비교 화면에서는 해당 연도의 공시 기준을 표시합니다.</p>':''}
   ${annualPicker('operations-year','생산 공시 기준연도',rows.map(item => item.year),latest.year)}
   <div id="operations-detail">${operationYear(latest)}</div>
  </div>`);
@@ -484,4 +485,24 @@ function revisionPanel(data){
   table(['회계연도','항목 (억원)','변경 경로','이전 공시값','이후 공시값'],changes.map(item=>[
    esc(item.year),esc(item.label),esc(item.kind),point(item.before),point(item.after)
   ]),true)+'</div>');
+}
+
+
+function filingCommercial(data){
+ const years=data.business_metrics || [];
+ if(!years.length)return '';
+ const mixtures=years.filter(entry=>entry.sales_mix);
+ const projects=years.flatMap(entry=>entry.projects.map(item=>[entry.year,item]));
+ const salesRows=mixtures.map(entry=>{
+  const item=entry.sales_mix;
+  return [esc(entry.year),detailPoint(item.exports,entry.year+'년 수출 매출'),detailPoint(item.domestic,entry.year+'년 내수 매출'),
+   detailPoint(item.total,entry.year+'년 매출 합계 대조'),esc(num(item.share,2)+'%')];
+ });
+ const deals=projects.map(([year,item])=>[esc(year),esc(item.title),esc(projectLabels[item.metric]),esc(item.basis),
+  esc(item.dates.map(([label,range])=>label+' '+range).join(' · ')),detailPoint(item,item.title+' '+projectLabels[item.metric],item.unit==='원'?'억원':item.unit)]);
+ const views=(salesRows.length?'<h3>내수·수출</h3>'+table(['회계연도','수출(억원)','내수(억원)','매출 합계(억원)','수출 비중'],salesRows,true)+
+  '<p class="small muted">기업이 사업보고서에 구분한 매출입니다. 선택한 범위의 재무제표 매출 합계와 대조한 기간을 표시합니다.</p>':'')+
+  (deals.length?'<h3>수주·시설투자</h3>'+table(['공시연도','공시 항목','금액 유형','공시 기준','기간','금액'],deals,true)+
+  '<p class="small muted">수주총액과 수주잔고는 별개입니다. 개별 시설투자액은 사업보고서 집계 기준입니다.</p>':'');
+ return panel('판매 구조·주요계약·투자',`<div class="panel-body">${views||'<p class="small muted">선택 범위와 합계가 대조되는 내수·수출표 또는 금액과 단위가 표시된 수주·투자표를 확보하면 표시합니다.</p>'}</div>`);
 }

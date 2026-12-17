@@ -45,6 +45,8 @@ def table_columns(note, year, terms=None):
                          if (p := period_of(line, year)) is not None), None)
         periods = [period_of(cell, year) for cell in (row[0] for row in grid[:h]) if cell]
         fallback = next((p for p in reversed(periods) if p is not None), fallback)
+        if fallback is None and re.search(r'당해사업연도|당해연도',clean(context)):
+            fallback=year
         headers = [list(dict.fromkeys(row[i] for row in grid[:h] if i < len(row) and row[i]))
                    for i in range(len(grid[0]))]
         units = MONEY_UNIT.findall(context + ' ' + ' '.join(' '.join(row) for row in grid[:h]))
@@ -52,7 +54,13 @@ def table_columns(note, year, terms=None):
         for i, header in enumerate(headers[1:], 1):
             if not header:
                 continue
-            header_periods = [period_of(label, year) or (terms or {}).get(clean(label)) for label in header]
+            header_periods = []
+            for label in header:
+                p=period_of(label,year) or (terms or {}).get(clean(label))
+                short=re.search(r'(?<!\d)(\d{2})[.]0?1[.]0?1\s*[~～]\s*(?:20\d{2}[.])?12[.]31',label)
+                if p is None and short:
+                    p=2000+int(short[1])
+                header_periods.append(p)
             p = next((p for p in reversed(header_periods) if p is not None), fallback)
             if p not in (year, year - 1, year - 2):
                 continue
@@ -62,7 +70,7 @@ def table_columns(note, year, terms=None):
                     continue
                 label = clean(label)
                 if period is not None:
-                    label = re.sub(r'(?:당기|전전기|전기)(?:초|말)?|제\d+기|20\d{2}(?:년|[.-]\d{1,2}(?:[.-]\d{1,2})?)', '', label)
+                    label = re.sub(r'\(?(?:20)?\d{2}[.]0?1[.]0?1[~～](?:20\d{2}[.])?12[.]31\)?|(?:당기|전전기|전기)(?:초|말)?|제\d+기|20\d{2}(?:년|[.-]\d{1,2}(?:[.-]\d{1,2})?)', '', label)
                 if label:
                     labels.append(label)
             yield table, grid, h, i, p, labels, unit
@@ -548,42 +556,55 @@ def filing_terms(notes, statements, year):
     return {f'제{term-offset}기': year-offset for offset in range(3)}
 
 
-def operations(notes, statements, reports, totals_evidence, evidence):
+def operations(notes, statements, reports, totals_evidence, evidence, scope='CFS'):
     "Read production quantities only with an explicit unit and preserve the denominator of reported utilization."
     rd = defaultdict(lambda: defaultdict(list))
     production = defaultdict(lambda: defaultdict(list))
     for year, year_notes in notes.items():
         terms = filing_terms(year_notes, statements.get(year, []), year)
         for note in year_notes:
+            declared_scope=None
+            body=clean(note['body'])
+            if re.search(r'연구개발비.{0,35}매출액비율.{0,25}별도재무제표',body):
+                declared_scope='OFS'
+            elif re.search(r'연구개발비.{0,35}매출액비율.{0,25}연결재무제표',body):
+                declared_scope='CFS'
             for table, grid, h, col, y, headers, unit in table_columns(note, year, terms):
                 if y not in reports:
                     continue
                 context = clean(table['context'])
                 if '연구개발' in context and unit:
+                    explicit_total=any(account(cell) in ('연구개발비총계','연구개발비용총계')
+                                       for row in grid[h:] for cell in row[:2])
                     for i in range(h, len(grid)):
                         if col >= len(grid[i]) or not col:
                             continue
-                        name = account(grid[i][col - 1]) if col == 1 else account(grid[i][1])
-                        key = RD_ACCOUNTS.get(name)
-                        if re.match(r'^연구개발비(?:용)?/?매출액(?:비율|대비)', name) and '총계' in name:
-                            key = 'rd_ratio'
+                        labels=[account(raw) for raw in grid[i][:col] if raw.strip() not in ('','-','—') and number(raw.strip().rstrip('%').replace('△','-')) is None]
+                        if not labels:
+                            continue
+                        name=labels[-1]
+                        key=RD_ACCOUNTS.get(name)
+                        if not explicit_total and name in ('연구개발비계','연구개발비용계'):
+                            key='rd_total'
+                        if re.match(r'^연구개발비(?:용)?/?매출액(?:비율|대비)', name) and re.search(r'연구개발비(?:용)?(?:총계|계)÷',name):
+                            key='rd_ratio'
                         if not key:
                             continue
                         cell = note_cell(note, table, grid, i, col, y, '%' if key == 'rd_ratio' else unit)
                         if cell and cell['value'] >= 0 and (key != 'rd_ratio' or '%' in cell['raw']):
-                            rd[y][key].append((year, cell))
+                            rd[y][key].append((year, cell|{'declared_scope':declared_scope}))
                 last = headers[-1] if headers else ''
-                if col < 2 or not re.search('가동률|생산능력|생산실적', context):
+                if col < 2 or not re.search('가동[률율]|생산능력|생산실적', context):
                     continue
-                if '가동률' in last and ('시간대비' in context or '가동시간' in context):
+                if re.search('가동[률율]',last) and ('시간대비' in context or '가동시간' in context):
                     metric, basis = '가동률', '가동시간 기준'
-                elif '가동률' in last and ('생산실적' in context and '생산능력' in context):
+                elif re.search('가동[률율]',last) and ('생산실적' in context and '생산능력' in context):
                     metric, basis = '가동률', '생산량 ÷ 생산능력'
-                elif '가동률' in last:
+                elif re.search('가동[률율]',last):
                     metric, basis = '가동률', '가동률 산식 미확인'
                 elif re.search(r'^생산능력(?:대수|개수)?$|^가동가능시간$', last):
                     metric, basis = '생산능력' if '시간' not in last else '가동 가능 시간', '공시 산정 기준'
-                elif re.search(r'^실제생산(?:대수|개수)?$|^실제가동시간$', last):
+                elif re.search(r'^(?:생산실적|실제생산(?:대수|개수)?|실제가동시간)$', last):
                     metric, basis = '생산실적' if '시간' not in last else '실제 가동 시간', '공시 산정 기준'
                 else:
                     # Some issuers report separate capacity and volume tables.
@@ -594,39 +615,61 @@ def operations(notes, statements, reports, totals_evidence, evidence):
                     metric, basis = captions[-1], '공시 산정 기준'
                 unit_matches = re.findall(r'단위[:：](천대|천개|만개|백만개|대|개|톤|천톤|시간|kg|Kg|M/T|MT|EA)(?=[)\]]|$)', context)
                 measure = '%' if metric == '가동률' else unit_matches[-1] if unit_matches else None
-                if not measure:
-                    continue
-                if not any('품목' in clean(row[1]) or '제품' in clean(row[1]) for row in grid[:h] if len(row) > 1):
+                item_kind=next((kind for kind in ('품목','제품','사업장')
+                               if any(kind in clean(row[1]) for row in grid[:h] if len(row)>1)),None)
+                if item_kind is None:
                     continue
                 for i in range(h, len(grid)):
                     row = grid[i]
                     if len(row) <= col or not row[0] or not row[1] or TOTAL.fullmatch(account(row[0])):
                         continue
-                    if measure == '%' and '%' not in row[col]:
+                    row_measure=measure
+                    if not row_measure:
+                        hint=re.search(r'\((?:단위[:：])?(ton|톤|kg|천톤|EA|M/T)\)',clean(row[1]),re.I)
+                        row_measure='톤' if hint and hint[1].lower() in ('ton','m/t','톤') else hint[1] if hint else None
+                    if not row_measure or row_measure=='%' and '%' not in row[col]:
                         continue
-                    cell = note_cell(note, table, grid, i, col, y, measure)
+                    row_basis=basis
+                    if metric=='가동률' and row_basis=='가동률 산식 미확인':
+                        fields={clean(label):i for i,label in enumerate(grid[h-1])}
+                        cap=number(row[fields['생산능력']]) if '생산능력' in fields else None
+                        out=number(row[fields['생산실적']]) if '생산실적' in fields else None
+                        shown=number(row[col].strip('%'))
+                        found=div(out,cap,100)
+                        if found is not None and shown is not None:
+                            precision=len(row[col].strip('%').split('.')[-1]) if '.' in row[col] else 0
+                            if math.isclose(found,shown,rel_tol=0,abs_tol=.5*10**(-precision)+.0001):
+                                row_basis='생산량 ÷ 생산능력'
+                    cell = note_cell(note, table, grid, i, col, y, row_measure)
                     if cell and cell['value'] >= 0:
-                        production[y][(row[0], row[1], metric, basis, measure)].append((year, cell))
+                        production[y][(row[0], row[1], metric, row_basis, row_measure, item_kind)].append((year, cell))
     data = []
     for year, fin in reports.items():
         research = {}
+        ratio_basis=None
+        ratio_precision=1
         for key, observations in rd[year].items():
             newest = max(y for y, _ in observations)
             cell = unique_cell([c for y, c in observations if y == newest])
             if cell:
                 research[key] = register(evidence, RD_LABELS[key], cell)
+                if key=='rd_ratio':
+                    ratio_basis=cell.get('declared_scope')
+                    raw=cell['raw'].strip('% ')
+                    ratio_precision=len(raw.split('.')[-1]) if '.' in raw else 0
         total, ratio = research.get('rd_total'), research.get('rd_ratio')
         ratio_test = div(total['value'], fin['revenue'], 100) if total and ratio else None
-        ratio_ok = ratio_test is not None and math.isclose(ratio_test, ratio['value'], abs_tol=.051)
+        ratio_ok=(ratio_basis in (None,scope) and ratio_test is not None
+                  and math.isclose(ratio_test,ratio['value'],rel_tol=0,abs_tol=.5*10**(-ratio_precision)+.0001))
         if ratio_ok:
             ratio['evidence_ids'] += total['evidence_ids'] + totals_evidence('revenue', year)
         output = []
-        for (branch, product, metric, basis, unit), observations in production[year].items():
+        for (branch, product, metric, basis, unit, item_kind), observations in production[year].items():
             newest = max(y for y, _ in observations)
             cell = unique_cell([c for y, c in observations if y == newest])
             if cell:
-                output.append({'branch': branch, 'product': product, 'metric': metric, 'basis': basis, 'unit': unit,
+                output.append({'branch': branch, 'product': product, 'metric': metric, 'basis': basis, 'unit': unit, 'item_kind': item_kind,
                                **register(evidence, product + ' ' + metric, cell)})
-        data.append({'year': year, 'rd': research, 'rd_ratio_verified': ratio_ok, 'production': output,
+        data.append({'year': year, 'rd': research, 'rd_ratio_verified': ratio_ok, 'rd_ratio_scope': ratio_basis, 'production': output,
                      'collected': bool(notes.get(year)), 'sources': sorted({note['document_id'] for note in notes.get(year, [])})})
     return data

@@ -102,6 +102,25 @@ def filing_blocks(analysis):
             choice('operations_table','생산 및 연구개발',{'type':'table',
                 'headers':['연도','사업·품목','항목','수치','단위','측정 기준'],'rows':rows},refs,
                 '생산량 기준 가동률과 시간 기준 가동률은 공시 산식을 함께 표시합니다.')
+    commercial=analysis.get('business_metrics', [])
+    sales,projects,sales_refs,project_refs=[],[],[],[]
+    for entry in commercial:
+        mix=entry['sales_mix']
+        if mix:
+            sales.append([str(entry['year']),quoted(mix['exports']),quoted(mix['domestic']),
+                          quoted(mix['total']),round(mix['share'],2)])
+            sales_refs.extend(ref for key in ('exports','domestic','total') for ref in mix[key]['evidence_ids'])
+        for p in entry['projects']:
+            title={'contract':'수주총액','backlog':'수주잔고','delivered':'기납품액','investment':'시설투자'}.get(p['metric'],p['metric'])
+            projects.append([str(entry['year']),p['title'],title,quoted(p,1e8 if p['unit']=='원' else 1),
+                             '억원' if p['unit']=='원' else p['unit'],
+                             ' · '.join(label+' '+value for label,value in p['dates'])])
+            project_refs+=p['evidence_ids']
+    choice('exports_table','내수·수출 매출 비교',{'type':'table','headers':['회계연도','수출(억원)','내수(억원)','매출(억원)','수출 비중(%)'],
+        'rows':sales},sales_refs,'재무제표 매출과 일치하는 사업보고서 표시 기준입니다.')
+    if len(projects)<=500:
+        choice('projects_table','수주·주요 시설투자',{'type':'table','headers':['공시연도','공시 항목','금액 유형','금액','단위','기간'],
+            'rows':projects},project_refs,'공시상 수주총액, 기납품액, 수주잔고 및 시설투자액은 서로 다른 범위의 수치입니다.')
     return selections
 
 

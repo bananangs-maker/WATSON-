@@ -1,6 +1,6 @@
 import base64,hashlib,hmac,io,json,os,re,secrets,time,uuid
 from contextlib import asynccontextmanager
-from datetime import datetime,timedelta,timezone
+from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Literal
@@ -8,7 +8,7 @@ from fastapi import FastAPI,HTTPException,Request,Query,BackgroundTasks
 from fastapi.responses import JSONResponse,FileResponse,Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
-from . import db,store,reports,note_analysis,filing_analysis,report_evidence,workspace_backup
+from . import db,store,reports,note_analysis,filing_analysis,report_evidence,workspace_backup,benchmark
 from .models import StrictModel,CompanyIn,BundleIn,SyncIn,StressIn,timestamp
 from .dart import DartClient,DartError,DartUnavailable
 from .risk import evaluate,DEFAULT,backtest,GRADE_ORDER,config_with_defaults
@@ -212,14 +212,14 @@ def context_company(cid,demo):
 
 
 @app.get('/api/financials/{cid}')
-def financial_report(cid:str,as_of:str='2026-12-14',year:int=2025,quarter:int=4,period:Literal['annual','quarter','ttm','ytd']='annual',scope:Literal['CFS','OFS']='CFS',exclude_news:bool=True,demo:bool=False):
+def financial_report(cid:str,as_of:str='2026-12-14',year:int=2025,quarter:int=4,period:Literal['annual','quarter','ttm','ytd']='annual',scope:Literal['CFS','OFS']='CFS',exclude_news:bool=True,demo:bool=False,include_facts:bool=True):
     context_company(cid,demo)
     if not 1990<=year<=2100 or quarter not in (1,2,3,4):raise ValueError('연도/분기 범위 확인 필요')
     if period=='annual':quarter=4
     fin=store.financials(cid,as_of,scope,exclude_news,demo)
     out=fin.report(year,quarter,period)
     out['series']=fin.series(year,quarter,period,5 if period=='annual' else 8)
-    out['facts']=store.facts(cid,as_of,scope,exclude_news,demo)
+    if include_facts:out['facts']=store.facts(cid,as_of,scope,exclude_news,demo)
     out['scope']=scope;out['demo']=demo;out['as_of']=as_of
     return out
 
@@ -242,6 +242,28 @@ def operating_analysis(cid:str,as_of:str='2026-12-15',year:int=Query(default=202
                 for ref in point['evidence_ids']}
     return {key:result[key] for key in ('year','scope','operations','rd_labels')} | {
         'evidence':{key:result['evidence'][key] for key in references}}
+
+
+class BenchmarkRequest(StrictModel):
+    company_ids:list[str]=Field(min_length=2,max_length=5)
+    start_year:int=Field(ge=2015,le=2100)
+    end_year:int=Field(ge=2015,le=2100)
+    as_of:str
+    scope:Literal['CFS','OFS']='CFS'
+    demo:bool=False
+
+
+@app.post('/api/benchmark')
+def annual_benchmark(payload:BenchmarkRequest):
+    if not 0<=payload.end_year-payload.start_year<=9:
+        raise ValueError('비교 기간은 1~10개년이어야 합니다.')
+    if len(set(payload.company_ids))!=len(payload.company_ids):
+        raise ValueError('비교 기업은 중복 없이 선택하십시오.')
+    for cid in payload.company_ids:
+        context_company(cid,payload.demo)
+    analyses=[filing_analysis.build(cid,payload.as_of,payload.end_year,scope=payload.scope,
+                                   demo=payload.demo,start_year=payload.start_year) for cid in payload.company_ids]
+    return benchmark.compare(analyses)
 
 
 def dataset_rows(cid,as_of,scope,demo):
@@ -340,6 +362,66 @@ def stress_test(cid:str,payload:StressIn,as_of:str='2026-12-14',year:int=2025,qu
 
 @app.post('/api/backtest')
 def test_backtest(payload:dict):return backtest(payload.get('samples',[]))
+
+
+class ReplaySample(StrictModel):
+    company_id:str
+    as_of:date
+    followup_until:date
+    confirmed_no_event:bool=False
+
+
+class ReplayRequest(StrictModel):
+    samples:list[ReplaySample]=Field(min_length=1,max_length=20)
+    scope:Literal['CFS','OFS']='CFS'
+
+
+@app.post('/api/backtest/replay')
+def replay_risk_history(payload:ReplayRequest):
+    samples=[];excluded=[];seen=set()
+    for sample in payload.samples:
+        cid=sample.company_id
+        context_company(cid,False)
+        cutoff=sample.as_of.isoformat()
+        followup=sample.followup_until.isoformat()
+        identity=(cid,cutoff)
+        if identity in seen:raise ValueError('동일 기업·기준일 중복 표본')
+        if sample.followup_until<sample.as_of or sample.followup_until>datetime.now(KST).date():
+            raise ValueError('기준일 이후의 실제 추적종료일을 입력하십시오.')
+        seen.add(identity)
+        fin=store.financials(cid,cutoff,payload.scope,True,False,True)
+        base={'company_id':cid,'as_of':cutoff,'followup_until':followup}
+        if not fin.facts:
+            excluded.append(base|{'excluded':'평가 기준일까지 공식 재무 수치 미확보'})
+            continue
+        permitted=[r for r in store.records(cid,followup,True,False,payload.scope)
+                   if r['category']=='event' and r['state']=='확인'
+                   and r['source_type'] in ('기업 공시','공공기관 공식 데이터')
+                   and r['payload'].get('event_type') in ('default','rehabilitation')]
+        events=[]
+        for record in permitted:
+            try:event=date.fromisoformat(record['payload'].get('occurred_at',''))
+            except (TypeError,ValueError):continue
+            if event<=sample.followup_until:events.append((event,record['document_id']))
+        if any(event<=sample.as_of for event,_ in events):
+            excluded.append(base|{'excluded':'기준일 전에 해당 사건이 이미 발생함'})
+            continue
+        matched=sorted((event,doc) for event,doc in events if (event-sample.as_of).days<=365)
+        if not matched and not sample.confirmed_no_event:
+            excluded.append(base|{'excluded':'365일 사건 미발생 검토 확인 없음'})
+            continue
+        y,q=max((f['fiscal_year'],f['quarter']) for f in fin.facts)
+        calculated=risk_result(cid,cutoff,y,q,payload.scope,False)
+        samples.append(base|{'grade':calculated['grade'],'year':y,'quarter':q,
+                             'coverage':calculated['coverage'],
+                             'signal_codes':[row['code'] for row in calculated['signals']],
+                             'event_date':matched[0][0].isoformat() if matched else None,
+                             'event_source_id':matched[0][1] if matched else None})
+    result=backtest(samples)
+    result['details']+=excluded
+    result['eligible']=sum('excluded' not in row for row in result['details'])
+    result['method']='기준일까지 공개된 보관 공시로 현재 모델을 재평가합니다. 사건 표본은 확인된 공식 공시, 미발생 표본은 검토 확인을 사용합니다.'
+    return result
 
 
 @app.get('/api/risk-config')
@@ -488,6 +570,7 @@ class CollectRequest(StrictModel):
     scope:Literal['CFS','OFS']='CFS'
     include_notes:bool=True
     include_business:bool=False
+    only_missing:bool=False
     quarter:int=Field(default=4,ge=1,le=4)
 
 
@@ -499,6 +582,11 @@ async def collect_range(payload:CollectRequest,job_id=None):
         try:
             if job_id:
                 with db.connection() as conn:conn.execute('UPDATE jobs SET detail=? WHERE id=?',(json.dumps({'company_id':payload.company_id,'current_year':year,'results':results},ensure_ascii=False),job_id))
+            if payload.only_missing:
+                saved=client.saved_period(payload.company_id,year,payload.quarter,payload.scope,payload.include_notes,payload.include_business)
+                if saved:
+                    results.append({'year':year,**saved})
+                    continue
             r=await client.sync(payload.company_id,year,payload.quarter,payload.scope)
             if payload.include_notes and r.get('receipt') and not r.get('notes'):
                 try:r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope,prefer_viewer=True)

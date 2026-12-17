@@ -10,14 +10,14 @@ import math
 import re
 import time
 from collections import defaultdict
-from . import db, disclosure_detail, filing_risk, store
+from . import benchmark, business_metrics, db, disclosure_detail, filing_risk, store
 from .finance import Financials, LABELS, PERCENT
 from .models import timestamp
 from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.4'
+VERSION='filings-2.7'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -478,8 +478,11 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         detail['cash_details']=disclosure_detail.cash_details(notes_by_year,statements_by_year,annual_values,
                                                               {d['id']:d for d in docs},fact_evidence,evidence)
         detail['cash_labels']=disclosure_detail.CASH_LABELS
-        detail['operations']=disclosure_detail.operations(business_by_year,statements_by_year,annual_values,fact_evidence,evidence)
+        detail['operations']=disclosure_detail.operations(business_by_year,statements_by_year,annual_values,fact_evidence,evidence,scope)
         detail['rd_labels']=disclosure_detail.RD_LABELS
+        detail['business_metrics']=business_metrics.business_metrics(business_by_year,statements_by_year,annual_values,
+                                                                    fact_evidence,evidence)
+        detail['benchmark_series']=benchmark.financial_series(annual_values,detail, fact_evidence)
         detail['revision_checks']=revision_checks(facts,docs,start_year,year)
         detail['risk_observations']=filing_risk.observations(notes,year,v,old,fact_evidence,evidence)
     topic_coverage=[]
