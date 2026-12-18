@@ -9,7 +9,7 @@ from .parsing import safe_zip_entries,dart_facts
 from .models import BundleIn, timestamp
 from .store import save_bundle,company
 from .finance import Financials
-from .dart_viewer import audit_statements, viewer_sections
+from .dart_viewer import annual_cash_flow, audit_statements, viewer_sections
 
 logging.getLogger('httpx').setLevel(logging.WARNING)
 logging.getLogger('httpcore').setLevel(logging.WARNING)
@@ -202,7 +202,24 @@ class DartClient:
             'source_type':'기업 공시','reference_date':ref,'published_at':published,'scope':scope,
             'content':json.dumps(data,ensure_ascii=False)},facts=facts)
         result=save_bundle(bundle)
-        return {**result,'status':'collected','mapping_review':rejected,'receipt':receipt,
+        supplemental={}
+        confirmed={fact['metric'] for fact in facts if fact['fiscal_year']==year and fact['basis']=='ytd'}
+        if quarter==4 and not {'cfo','capex'}<=confirmed:
+            try:
+                heading='연결현금흐름표' if scope=='CFS' else '현금흐름표'
+                content=await self.viewer_section(receipt,heading)
+                from_viewer=await asyncio.to_thread(annual_cash_flow,content,year,scope)
+                need={'cfo'} if 'cfo' not in confirmed else set()
+                if 'capex' not in confirmed and any(fact['metric']=='capex' for fact in from_viewer):
+                    need.update(('capex','capex_ppe','capex_intangible'))
+                from_viewer=[fact for fact in from_viewer if fact['metric'] in need]
+                if from_viewer:
+                    source=bundle.document.model_dump()|{'provider':'DART 현금흐름표 원문',
+                        'title':f'{c["name"]} {year}년 {heading}','external_id':receipt+':cash-flow','content':content}
+                    supplemental=save_bundle(BundleIn(document=source,facts=from_viewer))
+            except (DartError,ValueError,etree.LxmlError):
+                pass
+        return {**result,'status':'collected','mapping_review':rejected,'receipt':receipt,'supplemental_facts':supplemental.get('facts',0),
             'note':'API 현재 응답만으로 과거 정정 전 재무값이 복원되지는 않습니다. 최초 수집 이후의 응답 버전을 보존합니다.'}
 
     async def credit_disclosures(self, company_id, scope, cutoff):
@@ -353,8 +370,8 @@ class DartClient:
                 observations=rows(conn,"""SELECT f.*,d.published_at FROM facts f JOIN documents d ON d.id=f.document_id
                     WHERE f.company_id=? AND f.fiscal_year=? AND f.quarter=? AND f.scope=? AND f.currency='KRW'
                     AND f.state IN ('확인','산출') AND d.published_at<=? AND d.source_type='기업 공시'
-                    AND d.id=?""",
-                    (company_id,year,quarter,scope,cutoff,document['id']))
+                    AND (d.id=? OR (d.provider='DART 현금흐름표 원문' AND d.external_id=?))""",
+                    (company_id,year,quarter,scope,cutoff,document['id'],receipt+':cash-flow'))
                 notes=conn.execute("""SELECT COUNT(*) FROM notes n JOIN documents d ON n.document_id=d.id
                     WHERE n.scope=? AND d.company_id=? AND d.scope=? AND d.source_type='기업 공시'
                     AND d.published_at<=? AND (d.id=? OR (d.external_id LIKE ? AND d.provider='OpenDART 원문'))""",

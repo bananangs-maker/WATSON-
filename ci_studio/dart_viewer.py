@@ -6,7 +6,7 @@ from collections import defaultdict
 from lxml import html
 
 from .note_analysis import UNITS
-from .parsing import CAPEX_COMPONENTS, CAPEX_LABELS, acquisition_outflow, add_capex_total, expand_table, number
+from .parsing import CAPEX_COMPONENTS, acquisition_outflow, add_capex_total, capex_row, expand_table, number
 
 
 # A viewer node is a literal declaration issued by DART. Do not execute report JS.
@@ -75,6 +75,53 @@ def table_text(element):
     return ' '.join(' '.join(element.itertext()).split())
 
 
+def annual_cash_flow(content, year, scope):
+    """Read current-year cash flows from a DART cash-flow TOC section."""
+    root=html.fromstring(content,parser=html.HTMLParser(no_network=True))
+    tables=root.xpath('//body/table')
+    title='연결현금흐름표' if scope=='CFS' else '현금흐름표'
+    context=[(index,compact(table_text(table))) for index,table in enumerate(tables)
+             if compact(table_text(table)).startswith(title)]
+    if len(context)!=1:
+        return []
+    index,label=context[0]
+    term=re.match(rf'제(\d+)기{year}[.\-/]0?1[.\-/]0?1부터{year}[.\-/]12[.\-/]31까지',label[len(title):])
+    units=AMOUNT_UNIT.findall(label)
+    if not term or len(units)!=1 or index+1>=len(tables):
+        return []
+    grid, paths=expand_table(tables[index+1])
+    if not grid:
+        return []
+    columns=[column for column,value in enumerate(grid[0]) if compact(value)==f'제{term[1]}기']
+    if len(columns)!=1:
+        return []
+    column=columns[0]
+    investing=False
+    values=defaultdict(list)
+    for index,row in enumerate(grid[1:],1):
+        if column>=len(row) or not row[0]:
+            continue
+        name=compact(row[0])
+        cash=AUDIT_ACCOUNTS['CF'].get(name)
+        if cash:
+            investing=cash=='cfi'
+        metric='cfo' if cash=='cfo' else capex_row(name) if investing and not cash else None
+        if not metric:
+            continue
+        amount=acquisition_outflow(row[column]) if metric in CAPEX_COMPONENTS else number(row[column])
+        if amount is None or not math.isfinite(amount):
+            continue
+        values[metric].append((amount*UNITS[units[0]],paths[index][column]))
+    facts=[]
+    for metric,observed in values.items():
+        if len(observed)==1:
+            amount,locator=observed[0]
+            facts.append({'metric':metric,'fiscal_year':year,'quarter':4,'scope':scope,'basis':'ytd','value':amount,'currency':'KRW',
+                          'state':'산출' if metric in CAPEX_COMPONENTS else '확인','locator':locator,
+                          'method':'DART 현금흐름표 회계기간·기수 및 금액 단위 확인'})
+    return add_capex_total(facts)
+
+
 def audit_statements(content, year, scope):
     """Extract validated annual values and raw statement rows from an audit attachment.
 
@@ -122,7 +169,7 @@ def audit_statements(content, year, scope):
                     if metric in ('cfo', 'cfi', 'cff'):
                         cash_activity = metric
                     if cash_activity == 'cfi' and not metric:
-                        metric = CAPEX_LABELS.get(name)
+                        metric = capex_row(name)
                 capex_line = metric in CAPEX_COMPONENTS
                 values = []
                 for cols in (curr, prev):

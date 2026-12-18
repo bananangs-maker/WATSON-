@@ -151,6 +151,33 @@ class BenchmarkAPI(unittest.TestCase):
         self.assertEqual(result['status'],'partial_or_pending')
         self.assertEqual(result['results'][0]['revision']['checked_receipt'],corrected)
 
+    def test_cash_flow_falls_back_to_verified_same_receipt_cells(self):
+        from ci_studio.db import connection
+        with connection() as conn:
+            conn.execute("UPDATE companies SET corp_code='00118804' WHERE id='dongjin'")
+        amount={'rcept_no':RECEIPT,'thstrm_nm':'제 6 기','thstrm_amount':'100000000','sj_div':'IS',
+                'account_id':'ifrs-full_Revenue','account_nm':'매출액','currency':'KRW'}
+        source='''<html><body><table><tr><td>연결 현금흐름표</td></tr>
+          <tr><td>제 6 기 2025.01.01 부터 2025.12.31 까지</td></tr>
+          <tr><td>(단위 : 백만원)</td></tr></table>
+          <table><tr><th>구분</th><th>제 6 기</th></tr>
+          <tr><td>영업활동현금흐름</td><td>24</td></tr>
+          <tr><td>투자활동현금흐름</td><td>(10)</td></tr>
+          <tr><td>유형자산의 취득 (주13)</td><td>(8)</td></tr>
+          <tr><td>무형자산의 취득 (주15)</td><td>(2)</td></tr></table></body></html>'''
+        capture=AsyncMock(return_value=source)
+        with patch.object(DartClient,'request',new=AsyncMock(return_value={'list':[amount]})), \
+             patch.object(DartClient,'viewer_section',new=capture):
+            response=self.client.post('/api/dart/collect',json={'company_id':'dongjin','start_year':2025,
+                'end_year':2025,'as_of':'2026-12-18','include_notes':False})
+        response.raise_for_status()
+        capture.assert_awaited_once_with(RECEIPT,'연결현금흐름표')
+        coverage=response.json()['results'][0]['coverage']['metrics']
+        self.assertEqual(coverage['capex'],'확인')
+        self.assertEqual(coverage['cfo'],'확인')
+        fin=self.client.get('/api/financials/dongjin',params={'year':2025,'as_of':'2026-12-18'}).json()
+        self.assertEqual(fin['values']['fcf'],14e6)
+
     def test_new_revision_supersedes_saved_comparison_until_values_are_verified(self):
         from ci_studio.db import connection
         old='20260319000264'; new='20261217000005'

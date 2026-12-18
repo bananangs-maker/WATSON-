@@ -149,6 +149,12 @@ CAPEX_LABELS = {
 CAPEX_COMPONENTS = frozenset(CAPEX_LABELS.values())
 
 
+def capex_row(label):
+    compact=re.sub(r'\s+','',label)
+    compact=re.sub(r'\(주\d+(?:[,，·]\d+)*\)$','',compact)
+    return CAPEX_LABELS.get(compact)
+
+
 def acquisition_outflow(raw):
     """Read an identified acquisition outflow. A printed dash is a nil amount."""
     if str(raw).strip() in ('-', '—', '–', '－'):
@@ -200,7 +206,7 @@ def dart_facts(items,year,quarter,scope):
         if sj=='CF' and not metric:
             metric=CAPEX_ACCOUNTS.get(account_id)
             if not metric and cash_activity=='cfi':
-                metric=CAPEX_LABELS.get(re.sub(r'\s+','',item.get('account_nm') or ''))
+                metric=capex_row(item.get('account_nm') or '')
         if sj=='CF' and metric in ('cfo','cfi','cff'):cash_activity=metric
         if not metric or item.get('currency','KRW')!='KRW': continue
         if sj not in ('BS','IS','CIS','CF'): continue
