@@ -4,19 +4,31 @@ from datetime import date,timedelta
 import httpx
 from lxml import etree
 from .db import connection,rows,now
+from . import credit_events
 from .parsing import safe_zip_entries,dart_facts
-from .models import BundleIn
+from .models import BundleIn, timestamp
 from .store import save_bundle,company
+from .finance import Financials
 from .dart_viewer import audit_statements, viewer_sections
 
 logging.getLogger('httpx').setLevel(logging.WARNING)
 logging.getLogger('httpcore').setLevel(logging.WARNING)
 
 REPORT_CODES={1:'11013',2:'11012',3:'11014',4:'11011'}
+REQUIRED_METRICS={'revenue':'매출액','operating_profit':'영업이익','cfo':'영업현금흐름','capex':'CAPEX'}
 BUSINESS_HEADINGS=('원재료및생산설비','주요계약및연구개발활동','매출및수주상황')
 ALLOWED={'corpCode.xml','list.json','company.json','fnlttSinglAcntAll.json','empSttus.json','document.xml'}
 GATE=asyncio.Lock()
 CATALOG_GATE=asyncio.Lock()
+
+
+def latest_filing(filings, title, end):
+    def matches(filing):
+        name=re.sub(r'\s|\[(?:기재정정|첨부정정|첨부추가)\]','',filing.get('report_nm',''))
+        receipt=filing.get('rcept_no','')
+        return (name==title and '철' not in filing.get('rm','') and re.fullmatch(r'\d{14}',receipt)
+                and receipt[:8]<=end)
+    return max((item for item in filings if matches(item)),key=lambda item:item['rcept_no'],default=None)
 
 
 def remember(key,value):
@@ -36,6 +48,7 @@ class DartClient:
     def __init__(self,client=None):
         self.client=client
         self.viewer_index={}
+        self.refresh=False
     async def request(self,endpoint,params=None,binary=False):
         if endpoint not in ALLOWED: raise DartError('허용되지 않은 OpenDART API')
         key=os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')
@@ -47,7 +60,7 @@ class DartClient:
             today=date.today().isoformat()
             with connection() as db:
                 cached=db.execute('SELECT * FROM cache WHERE key=?',(cachekey,)).fetchone()
-                if not binary and cached and cached['expires_at']>time.time(): return json.loads(cached['content'])
+                if not self.refresh and not binary and cached and cached['expires_at']>time.time(): return json.loads(cached['content'])
                 db.execute('INSERT OR IGNORE INTO usage(day,calls) VALUES(?,0)',(today,))
                 count=db.execute('SELECT calls FROM usage WHERE day=?',(today,)).fetchone()[0]
                 if count>=int(os.getenv('DART_DAILY_LIMIT','500')): raise DartUnavailable('앱 일일 호출 상한 도달. 유료 전환/자동 상한 해제 없음')
@@ -129,28 +142,60 @@ class DartClient:
         await self.request('list.json',{'bgn_de':(today-timedelta(days=7)).strftime('%Y%m%d'),'end_de':today.strftime('%Y%m%d'),'page_count':'1'})
         return {'status':'connected','message':'OpenDART 실제 응답으로 인증을 확인했습니다.'}
 
-    async def disclosures(self,corp_code,start,end):
+    async def disclosures(self,corp_code,start,end,detail=None):
         result=[]
         for page in range(1,21):
-            data=await self.request('list.json',{'corp_code':corp_code,'bgn_de':start,'end_de':end,'page_count':'100','page_no':str(page),'last_reprt_at':'N'})
+            data=await self.request('list.json',{'corp_code':corp_code,'bgn_de':start,'end_de':end,'page_count':'100','page_no':str(page),'last_reprt_at':'N',**({'pblntf_detail_ty':detail} if detail else {})})
             result.extend(data.get('list',[]))
             if page>=int(data.get('total_page',1)): return result
         raise DartError('공시 목록 2,000건 초과: 기간을 나눠 수집하십시오.')
 
-    async def sync(self,company_id,year,quarter,scope):
+    async def periodic_filing(self, corp_code, year, quarter, end):
+        month=quarter*3
+        detail={1:'A003',2:'A002',3:'A003',4:'A001'}[quarter]
+        name={1:'분기보고서',2:'반기보고서',3:'분기보고서',4:'사업보고서'}[quarter]
+        start=f'{year+1}0101' if quarter==4 else f'{year}{month:02}01'
+        if end<start:
+            return None
+        filings=await self.disclosures(corp_code,start,end,detail)
+        return latest_filing(filings,f'{name}({year}.{month:02})',end)
+
+    async def sync(self,company_id,year,quarter,scope,as_of=None):
         c=company(company_id)
         if c['demo']: raise DartError('가상 기업은 공식 API 수집 대상이 아닙니다.')
         if not c['corp_code']: raise DartError('공식 고유번호 목록을 먼저 동기화하십시오.')
         data=await self.request('fnlttSinglAcntAll.json',{'corp_code':c['corp_code'],'bsns_year':str(year),'reprt_code':REPORT_CODES[quarter],'fs_div':scope})
         items=data.get('list',[])
         if not items:
-            if quarter==4:return await self.sync_audit(c,year,scope)
+            if quarter==4:return await self.sync_audit(c,year,scope,as_of)
             return {'status':'no_data','message':'해당 분기의 재무 API 자료가 없습니다. 연간 감사보고서는 연간에서 조회할 수 있습니다.'}
         receipts=set(i['rcept_no'] for i in items if i.get('rcept_no'))
         if len(receipts)!=1: raise DartError('서로 다른 접수번호 혼합: 원문 확인 필요')
         receipt=receipts.pop()
-        facts,rejected=dart_facts(items,year,quarter,scope)
+        if not re.fullmatch(r'\d{14}',receipt):raise DartError('OpenDART 재무제표 접수번호 형식 확인 필요')
         ref=f'{year}-{["03-31","06-30","09-30","12-31"][quarter-1]}'
+        end=as_of.replace('-','') if as_of else date.today().strftime('%Y%m%d')
+        selected=None
+        if self.refresh or receipt[:8]>end:
+            selected=await self.periodic_filing(c['corp_code'],year,quarter,end)
+        if selected and selected['rcept_no']!=receipt:
+            target=selected['rcept_no']
+            coverage=self.period_coverage(company_id,year,quarter,scope,False,False,as_of)
+            if coverage['receipt']==target and not coverage['gaps']:
+                return {'status':'collected','receipt':target,'message':'공개 기준일에 해당하는 보관 공시의 수치를 사용했습니다.',
+                        'latest_receipt':target}
+            day=f'{target[:4]}-{target[4:6]}-{target[6:8]}'
+            save_bundle(BundleIn(document={'company_id':company_id,'provider':'DART 공시 버전',
+                'title':selected['report_nm'],'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={target}',
+                'external_id':target,'source_type':'기업 공시','reference_date':ref,'published_at':day,
+                'scope':scope,'content':json.dumps(selected,ensure_ascii=False)}))
+            return {'status':'revision_pending' if target>receipt else 'after_cutoff',
+                    'receipt':target,'latest_receipt':target,
+                    'message':'공시 목록의 접수번호와 재무 API 응답이 달라 해당 버전 재무 수치를 확인하지 못했습니다.'}
+        if receipt[:8]>end:
+            return {'status':'after_cutoff','latest_receipt':receipt,
+                    'message':'재무 API가 공개 기준일 이후의 공시 버전만 반환했습니다.'}
+        facts,rejected=dart_facts(items,year,quarter,scope)
         published=f'{receipt[:4]}-{receipt[4:6]}-{receipt[6:8]}'
         bundle=BundleIn(document={'company_id':company_id,'provider':'OpenDART','title':f'{c["name"]} {year} Q{quarter} 재무제표',
             'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}','external_id':receipt,
@@ -159,6 +204,74 @@ class DartClient:
         result=save_bundle(bundle)
         return {**result,'status':'collected','mapping_review':rejected,'receipt':receipt,
             'note':'API 현재 응답만으로 과거 정정 전 재무값이 복원되지는 않습니다. 최초 수집 이후의 응답 버전을 보존합니다.'}
+
+    async def credit_disclosures(self, company_id, scope, cutoff):
+        c=company(company_id)
+        if not c['corp_code']:
+            await self.ensure_catalog()
+            c=company(company_id)
+        if not c['corp_code']:
+            raise DartError('기업의 DART 고유번호를 확인하지 못했습니다.')
+        start=cutoff-timedelta(days=365)
+        filings=await self.disclosures(c['corp_code'],start.strftime('%Y%m%d'),cutoff.strftime('%Y%m%d'))
+        periods=[]
+        for filing in filings:
+            receipt=filing.get('rcept_no','')
+            match=re.search(r'(?:사업|반기|분기)보고서\s*\((20\d{2})\.(03|06|09|12)\)\s*$',filing.get('report_nm',''))
+            if match and '철' not in filing.get('rm','') and re.fullmatch(r'\d{14}',receipt):
+                year,month=map(int,match.groups())
+                periods.append((year,month//3,receipt))
+        added=0
+        gaps=[]
+        for filing in filings:
+            title=filing.get('report_nm','')
+            receipt=filing.get('rcept_no','')
+            kind=credit_events.classify(title)
+            if not kind or not re.fullmatch(r'\d{14}',receipt) or '철' in filing.get('rm',''):
+                continue
+            with connection() as conn:
+                complete=conn.execute("SELECT 1 FROM documents WHERE company_id=? AND scope=? AND provider=? AND external_id=?",
+                    (company_id,scope,'DART 신용사건 원문',receipt)).fetchone()
+            if complete:
+                continue
+            content=''
+            try:
+                nodes=await self.viewer_nodes(receipt)
+                keywords={'rehabilitation':('회생절차개시신청',),'default':('사채원리금미지급발생','부도발생','대출원리금연체사실발생'),
+                          'acceleration':('상장채권기한의이익상실',),'bond_notice':('상장채권관련기타주요사항',)}
+                choices=[params for heading,params in nodes if heading in keywords[kind[0]]]
+                if len(nodes)==1:choices=[nodes[0][1]]
+                if len(choices)==1:
+                    content=await self.public_viewer('/report/viewer.do',choices[0],4_000_000)
+            except (DartError,ValueError):
+                pass
+            if not content:
+                try:
+                    archive=await self.request('document.xml',{'rcept_no':receipt},binary=True)
+                    if isinstance(archive,bytes):
+                        for name,body in safe_zip_entries(archive):
+                            if name.lower().endswith(('.xml','.html','.htm')):
+                                content=body.decode('utf-8-sig',errors='replace')
+                                if '\ufffd' in content:
+                                    content=body.decode('euc-kr',errors='replace')
+                                break
+                except (DartError,ValueError):
+                    pass
+            if not content:gaps.append(receipt+' 원문 확인 필요')
+            event=credit_events.parse(title,content)
+            if not event:
+                continue
+            day=date.fromisoformat(f'{receipt[:4]}-{receipt[4:6]}-{receipt[6:8]}').isoformat()
+            event.update(published_on=day,receipt=receipt)
+            result=save_bundle(BundleIn(document={'company_id':company_id,'provider':'DART 신용사건 원문' if content else 'DART 공시 목록',
+                'title':title,'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}',
+                'external_id':receipt,'source_type':'기업 공시','reference_date':event['occurred_at'] or day,
+                'published_at':day,'scope':scope,'content':content or title},
+                records=[{'category':'event','record_key':f'credit:{receipt}','payload':event}]))
+            added+=not result['deduplicated']
+        newest=max(periods,default=None)
+        return {'added':added,'gaps':gaps,'as_of':cutoff.isoformat(),'start_date':start.isoformat(),
+                'latest_period':{'year':newest[0],'quarter':newest[1],'receipt':newest[2]} if newest else None}
 
     async def public_viewer(self,path,params,limit):
         """Read official public HTML on a fixed host without forwarding the API key."""
@@ -170,7 +283,10 @@ class DartClient:
                     async for block in response.aiter_bytes():
                         if len(body)+len(block)>limit:raise DartError('DART 뷰어의 선택 절이 수집 크기 한도를 초과합니다.')
                         body.extend(block)
-                    return body.decode('utf-8-sig')
+                    try:
+                        return body.decode('utf-8-sig')
+                    except UnicodeDecodeError:
+                        return body.decode('cp949')
         try:return await asyncio.wait_for(download(),timeout=30)
         except (httpx.HTTPError,asyncio.TimeoutError,UnicodeDecodeError) as exc:
             raise DartError('DART 뷰어의 원문을 받지 못했습니다.') from exc
@@ -219,45 +335,69 @@ class DartClient:
         return {'document_ids': list(saved.values()), 'gaps': errors}
 
     @staticmethod
-    def saved_period(company_id, year, quarter, scope, include_notes, include_business):
+    def period_coverage(company_id, year, quarter, scope, include_notes, include_business, as_of=None):
         reference=f'{year}-{["03-31","06-30","09-30","12-31"][quarter-1]}'
+        cutoff=timestamp(as_of) if as_of else now()
         with connection() as conn:
-            document=conn.execute("""SELECT d.id,d.external_id,d.provider,
-               (SELECT COUNT(*) FROM facts f WHERE f.document_id=d.id AND f.fiscal_year=? AND f.quarter=?) facts
-               FROM documents d WHERE d.company_id=? AND d.scope=? AND d.reference_date=?
-               AND d.source_type='기업 공시' AND d.provider IN ('DART 감사보고서','OpenDART')
-               ORDER BY d.published_at DESC,d.id DESC LIMIT 1""",
-               (year,quarter,company_id,scope,reference)).fetchone()
-            if not document or not document['facts'] or not re.fullmatch(r'\d{14}',document['external_id']):
-                return None
-            receipt=document['external_id']
-            audit=document['provider']=='DART 감사보고서'
-            notes=conn.execute("""SELECT COUNT(*) FROM notes n JOIN documents d ON n.document_id=d.id
-                WHERE n.scope=? AND d.company_id=? AND d.scope=? AND d.source_type='기업 공시'
-                AND (d.id=? OR (d.external_id=? AND d.provider='OpenDART 원문'))""",
-                (scope,company_id,scope,document['id'],receipt+':viewer-notes')).fetchone()[0]
-            if include_notes and not notes:
-                return None
-            if include_business and quarter==4 and not audit:
-                saved={row[0] for row in conn.execute("""SELECT external_id FROM documents WHERE
-                       company_id=? AND scope=? AND source_type='기업 공시' AND provider='DART 사업보고서'
-                       AND external_id LIKE ?""",(company_id,scope,receipt+':business:%'))}
-                if any(f'{receipt}:business:{heading}' not in saved for heading in BUSINESS_HEADINGS):
-                    return None
-        return {'status':'reused','receipt':receipt,'facts':document['facts'],
-                'notes':{'status':'extracted'} if notes else None,
-                'message':'이 기간은 보관한 공식 재무제표와 원문을 사용했습니다.'}
+            documents=rows(conn,"""SELECT id,external_id,provider,scope,published_at
+                FROM documents WHERE company_id=? AND reference_date=? AND source_type='기업 공시'
+                AND provider IN ('DART 감사보고서','OpenDART','DART 공시 버전') AND published_at<=?
+                ORDER BY published_at DESC,external_id DESC,(provider='DART 공시 버전') ASC,id DESC""", (company_id,reference,cutoff))
+            valid=[doc for doc in documents if re.fullmatch(r'\d{14}',doc['external_id'])]
+            document=next((doc for doc in valid if doc['scope']==scope),None)
+            receipt=document['external_id'] if document else None
+            observations=[]
+            notes=0
+            business=[]
+            if document:
+                observations=rows(conn,"""SELECT f.*,d.published_at FROM facts f JOIN documents d ON d.id=f.document_id
+                    WHERE f.company_id=? AND f.fiscal_year=? AND f.quarter=? AND f.scope=? AND f.currency='KRW'
+                    AND f.state IN ('확인','산출') AND d.published_at<=? AND d.source_type='기업 공시'
+                    AND d.id=?""",
+                    (company_id,year,quarter,scope,cutoff,document['id']))
+                notes=conn.execute("""SELECT COUNT(*) FROM notes n JOIN documents d ON n.document_id=d.id
+                    WHERE n.scope=? AND d.company_id=? AND d.scope=? AND d.source_type='기업 공시'
+                    AND d.published_at<=? AND (d.id=? OR (d.external_id LIKE ? AND d.provider='OpenDART 원문'))""",
+                    (scope,company_id,scope,cutoff,document['id'],receipt+':%')).fetchone()[0]
+                if include_business and quarter==4 and document['provider']!='DART 감사보고서':
+                    saved={row[0] for row in conn.execute("""SELECT external_id FROM documents WHERE company_id=?
+                           AND scope=? AND source_type='기업 공시' AND provider='DART 사업보고서' AND published_at<=?
+                           AND external_id LIKE ?""",(company_id,scope,cutoff,receipt+':business:%'))}
+                    business=[heading+' 미확보' for heading in BUSINESS_HEADINGS
+                              if f'{receipt}:business:{heading}' not in saved]
+        fin=Financials(observations)
+        if not document:
+            reason='연결·별도 범위 불일치' if valid else '미수집'
+        else:
+            reason='선택 공시 버전 수치 미확보' if document['provider']=='DART 공시 버전' else '원문 수치 미확인·추출 점검 필요'
+        metrics={metric:'확인' if fin.value(metric,year,quarter,'ytd') is not None else reason
+                 for metric in REQUIRED_METRICS}
+        gaps=[REQUIRED_METRICS[key]+' · '+status for key,status in metrics.items() if status!='확인']
+        if include_notes and not notes:
+            gaps.append('재무제표 주석 미확보')
+        return {'receipt':receipt,'facts':len(observations),'metrics':metrics,'gaps':gaps+business,
+                'notes':{'status':'extracted'} if notes else None}
 
-    async def sync_audit(self,c,year,scope):
+    @staticmethod
+    def saved_period(company_id, year, quarter, scope, include_notes, include_business, as_of=None):
+        coverage=DartClient.period_coverage(company_id,year,quarter,scope,include_notes,include_business,as_of)
+        if not coverage['gaps']:
+            return coverage|{'status':'reused','message':'공개 기준일 이전의 보관 공시에서 필수 지표를 확인했습니다.'}
+
+    async def sync_audit(self,c,year,scope,as_of=None):
         """Use the audited annual statement when the structured financial API has no rows."""
         title='연결감사보고서' if scope=='CFS' else '감사보고서'
-        filings=await self.disclosures(c['corp_code'],f'{year+1}0101',f'{year+1}1231')
-        def matches(item):
-            name=re.sub(r'\s|\[(?:기재정정|첨부정정)\]','',item.get('report_nm',''))
-            return name==f'{title}({year}.12)' and bool(re.fullmatch(r'\d{14}',item.get('rcept_no','')))
-        filing=max((item for item in filings if matches(item)),key=lambda item:item['rcept_no'],default=None)
+        start=f'{year+1}0101'
+        end=as_of.replace('-','') if as_of else date.today().strftime('%Y%m%d')
+        filings=await self.disclosures(c['corp_code'],start,end,'F002' if scope=='CFS' else 'F001') if end>=start else []
+        filing=latest_filing(filings,f'{title}({year}.12)',end)
         if not filing:
-            return {'status':'no_data','message':f'재무 API 자료와 {year}년 {title}를 찾지 못했습니다.'}
+            alternative='감사보고서' if scope=='CFS' else '연결감사보고서'
+            if end>=start:
+                others=await self.disclosures(c['corp_code'],start,end,'F001' if scope=='CFS' else 'F002')
+                if latest_filing(others,f'{alternative}({year}.12)',end):
+                    return {'status':'scope_mismatch','message':f'공개 기준일까지 {alternative}만 확인했습니다.'}
+            return {'status':'no_data','message':f'재무 API 자료와 {year}년 {title}를 공개 기준일까지 찾지 못했습니다.'}
         receipt=filing['rcept_no']
         with connection() as conn:
             saved=conn.execute("""SELECT d.id document_id,
@@ -267,7 +407,8 @@ class DartClient:
                    AND d.provider='DART 감사보고서' AND d.reference_date=?
                    AND d.source_type='기업 공시' ORDER BY d.id DESC LIMIT 1""",
                    (year,scope,c['id'],receipt,scope,f'{year}-12-31')).fetchone()
-        if saved and saved['facts'] and saved['notes']:
+        previous=self.saved_period(c['id'],year,4,scope,True,False,as_of) if saved else None
+        if previous and previous['receipt']==receipt:
             result=dict(saved)|{'deduplicated':True}
             return {**result,'status':'collected','receipt':receipt,'basis':'audit',
                     'notes':{'documents':[result],'status':'extracted'},

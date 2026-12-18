@@ -11,7 +11,7 @@ from pydantic import Field
 from . import db,store,reports,note_analysis,filing_analysis,report_evidence,workspace_backup,benchmark
 from .models import StrictModel,CompanyIn,BundleIn,SyncIn,StressIn,timestamp
 from .dart import DartClient,DartError,DartUnavailable
-from .risk import evaluate,DEFAULT,backtest,GRADE_ORDER,config_with_defaults
+from .risk import evaluate,DEFAULT,VERSION as RISK_VERSION,backtest,GRADE_ORDER,config_with_defaults,validate_config
 from .exports import export_report,MIMES,safe_cell
 from .seed import seed
 
@@ -278,9 +278,11 @@ def risk_result(cid,as_of,year,quarter,scope,demo,with_review=False):
     context_company(cid,demo)
     fin=store.financials(cid,as_of,scope,True,demo,True)
     recs=store.records(cid,as_of,True,demo,scope)
+    recs.extend(store.additional_credit_records(cid,as_of,demo,scope))
+    recs.sort(key=lambda row:(row['published_at'],row['id']))
     datasets=dataset_rows(cid,as_of,scope,demo)
     recs+=note_analysis.risk_signals(datasets,fin,year,quarter)
-    analysis=filing_analysis.build(cid,as_of,year,quarter,'annual' if quarter==4 else 'ytd',scope,demo,start_year=year) if quarter==4 or with_review else None
+    analysis=filing_analysis.build(cid,as_of,year,quarter,'annual' if quarter==4 else 'ytd',scope,demo,start_year=year)
     result=evaluate(fin,year,quarter,recs,db.setting('risk_config',DEFAULT),analysis=analysis)
     if with_review:
         result['note_review']=[f for f in analysis['findings'] if f['tone']=='negative' and f['topic']!='financial']
@@ -298,6 +300,45 @@ class RiskRun(StrictModel):
     quarter:int=Field(default=4,ge=1,le=4)
     scope:Literal['CFS','OFS']='CFS'
     demo:bool=False
+
+
+class CreditSync(StrictModel):
+    as_of:date
+    scope:Literal['CFS','OFS']='CFS'
+    sync_financials:bool=False
+
+
+@app.post('/api/risk/{cid}/disclosures')
+async def sync_credit_disclosures(cid:str,payload:CreditSync):
+    context_company(cid,False)
+    if payload.as_of>datetime.now(KST).date():raise ValueError('공개 기준일은 오늘까지 선택하십시오.')
+    # Issuer-level events apply to both financial statement views.
+    client=DartClient()
+    result=await client.credit_disclosures(cid,'OFS',payload.as_of)
+    latest=result['latest_period']
+    if payload.sync_financials and latest:
+        try:
+            financial=await client.sync(cid,latest['year'],latest['quarter'],payload.scope,as_of=result['as_of'])
+            receipt=financial.get('receipt')
+            if receipt and not financial.get('notes'):
+                await client.document(cid,receipt,payload.scope,prefer_viewer=True)
+            if financial['status']!='collected':
+                result['gaps'].append(financial.get('message','선택 재무 범위의 최신 자료 미확보'))
+        except (DartError,ValueError) as error:
+            result['gaps'].append(str(error))
+    fin=store.financials(cid,result['as_of'],payload.scope,True,False,True)
+    if fin.facts:
+        year,quarter=max((f['fiscal_year'],f['quarter']) for f in fin.facts)
+        result['evaluated_period']={'year':year,'quarter':quarter}
+        from asyncio import to_thread
+        latest_run=RiskRun(as_of=result['as_of'],year=year,quarter=quarter,scope=payload.scope)
+        result['monitor']=await to_thread(monitor,cid,latest_run)
+    else:
+        current=payload.as_of
+        from asyncio import to_thread
+        result['monitor']=await to_thread(monitor,cid,RiskRun(as_of=result['as_of'],year=current.year,
+            quarter=(current.month+2)//3,scope=payload.scope))
+    return result
 
 
 @app.post('/api/risk/{cid}/monitor')
@@ -394,8 +435,9 @@ def replay_risk_history(payload:ReplayRequest):
         if not fin.facts:
             excluded.append(base|{'excluded':'평가 기준일까지 공식 재무 수치 미확보'})
             continue
-        permitted=[r for r in store.records(cid,followup,True,False,payload.scope)
-                   if r['category']=='event' and r['state']=='확인'
+        permitted=[r for r in store.records(cid,followup,True,False)
+                   if (r['scope']==payload.scope or r['provider'] in ('DART 신용사건 원문','DART 공시 목록'))
+                   and r['category']=='event' and r['state']=='확인'
                    and r['source_type'] in ('기업 공시','공공기관 공식 데이터')
                    and r['payload'].get('event_type') in ('default','rehabilitation')]
         events=[]
@@ -415,6 +457,8 @@ def replay_risk_history(payload:ReplayRequest):
         samples.append(base|{'grade':calculated['grade'],'year':y,'quarter':q,
                              'coverage':calculated['coverage'],
                              'signal_codes':[row['code'] for row in calculated['signals']],
+                             'note_signal_codes':[row['code'] for row in calculated['signals'] if row.get('origin')=='note'],
+                             'note_evaluated':any(row['evaluable'] for row in calculated['rules'] if row.get('origin')=='note'),
                              'event_date':matched[0][0].isoformat() if matched else None,
                              'event_source_id':matched[0][1] if matched else None})
     result=backtest(samples)
@@ -430,17 +474,9 @@ def risk_config():return config_with_defaults(db.setting('risk_config',DEFAULT))
 
 @app.put('/api/risk-config')
 def save_risk_config(payload:dict):
-    if set(payload.get('weights',{}))!=set(DEFAULT['weights']):raise ValueError('가중치 영역 불일치')
-    required=set(DEFAULT['thresholds'])-{'overdue_ratio_pp','valuation_ratio_pp','maturity_share'}
-    submitted=set(payload.get('thresholds',{}))
-    if not required<=submitted<=set(DEFAULT['thresholds']):raise ValueError('임계값 항목 불일치')
-    payload=config_with_defaults(payload)
-    if any(not isinstance(v,(int,float)) or not 0<=v<=100 for v in payload['weights'].values()) or sum(payload['weights'].values())!=100:raise ValueError('가중치는 0~100, 합계 100 필요')
-    if any(not isinstance(v,(int,float)) or not 0<v<=1000 for v in payload['thresholds'].values()):raise ValueError('임계값 범위 확인')
-    if any(payload['thresholds'][key]>1 for key in ('minimum_coverage','maturity_share')):raise ValueError('확보율과 만기 집중 임계값은 0~1')
-    if any(payload['thresholds'][key]>100 for key in ('overdue_ratio_pp','valuation_ratio_pp')):raise ValueError('비중 변화 임계값은 0~100%p')
+    payload=validate_config(payload)
     with db.connection() as conn:conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('risk_config',json.dumps(payload)))
-    return {'status':'saved','model':'rules-0.2 (사용자 설정)'}
+    return {'status':'saved','model':RISK_VERSION+' (사용자 설정)'}
 
 
 @app.get('/api/documents')
@@ -571,36 +607,55 @@ class CollectRequest(StrictModel):
     include_notes:bool=True
     include_business:bool=False
     only_missing:bool=False
+    recheck:bool=False
+    as_of:date|None=None
     quarter:int=Field(default=4,ge=1,le=4)
 
 
 async def collect_range(payload:CollectRequest,job_id=None):
     if not 0<=payload.end_year-payload.start_year<=9:raise ValueError('최대 10개년 수집')
-    client=DartClient();results=[]
-    if not store.company(payload.company_id)['corp_code']:await client.ensure_catalog()
+    company=context_company(payload.company_id,False)
+    today=datetime.now(KST).date()
+    if payload.as_of and payload.as_of>today:raise ValueError('공개 기준일은 오늘까지 선택하십시오.')
+    as_of=(payload.as_of or today).isoformat()
+    client=DartClient()
+    results=[]
+    client.refresh=payload.recheck
+    if not company['corp_code']:await client.ensure_catalog()
     for year in range(payload.start_year,payload.end_year+1):
         try:
             if job_id:
                 with db.connection() as conn:conn.execute('UPDATE jobs SET detail=? WHERE id=?',(json.dumps({'company_id':payload.company_id,'current_year':year,'results':results},ensure_ascii=False),job_id))
-            if payload.only_missing:
-                saved=client.saved_period(payload.company_id,year,payload.quarter,payload.scope,payload.include_notes,payload.include_business)
-                if saved:
-                    results.append({'year':year,**saved})
-                    continue
-            r=await client.sync(payload.company_id,year,payload.quarter,payload.scope)
+            coverage_args=(payload.company_id,year,payload.quarter,payload.scope,payload.include_notes,payload.include_business,as_of)
+            previous=client.period_coverage(*coverage_args)
+            if payload.only_missing and not payload.recheck and not previous['gaps']:
+                results.append({'year':year,'status':'reused','coverage':previous,'receipt':previous['receipt']})
+                continue
+            r=await client.sync(payload.company_id,year,payload.quarter,payload.scope,as_of=as_of)
             if payload.include_notes and r.get('receipt') and not r.get('notes'):
                 try:r['notes']=await client.document(payload.company_id,r['receipt'],payload.scope,prefer_viewer=True)
                 except (DartError,ValueError) as e:r['notes_error']=str(e) if isinstance(e,DartError) else '공시 원문 크기 또는 형식 처리 실패. 재무 수치는 보존했습니다.'
             if payload.include_business and payload.quarter==4 and r.get('receipt') and r.get('basis')!='audit':
                 try:r['business']=await client.business_sections(payload.company_id,year,r['receipt'],payload.scope)
                 except (DartError,ValueError):r['business']={'document_ids':[], 'gaps':['사업보고서 원문 절 수집 실패']}
-            results.append({'year':year,**r})
+            coverage=client.period_coverage(*coverage_args)
+            status=r['status']
+            reason={'no_data':'공개 기준일까지 공시 미확인','scope_mismatch':'연결·별도 범위 불일치',
+                    'after_cutoff':'기준일 이전 공시 버전 미확보','revision_pending':'정정공시 재무 수치 미확보'}.get(status)
+            if payload.recheck:
+                before=previous['receipt']
+                after=r.get('latest_receipt') or r.get('receipt')
+                r['revision']={'previous_receipt':before,'checked_receipt':after,
+                               'changed':bool(before and after and before!=after)}
+            if reason:
+                coverage['gaps']=[reason,*coverage['gaps']]
+            results.append({'year':year,**r,'coverage':coverage})
         except (DartError,ValueError) as error:
             reason=str(error) if isinstance(error,DartError) else '재무 데이터 형식 검증 실패. 기존 수집 자료는 보존했습니다.'
             results.append({'year':year,'status':'failed','reason':reason})
             if isinstance(error,DartUnavailable):break
     collected=[r for r in results if r.get('status')=='collected']
-    if collected and collected[-1]['year']==payload.end_year:
+    if collected and collected[-1]['year']==payload.end_year and as_of==today.isoformat():
         from asyncio import to_thread
         run=RiskRun(as_of=datetime.now(KST).date().isoformat(),
                     year=payload.end_year,quarter=payload.quarter,scope=payload.scope)
@@ -609,7 +664,10 @@ async def collect_range(payload:CollectRequest,job_id=None):
             collected[-1]['risk_monitor']=monitored['state']
         except (ValueError,KeyError):
             collected[-1]['risk_monitor']='자료를 보존했습니다. 재무위험 화면에서 판정을 다시 확인하십시오.'
-    return {'results':results,'status':'completed' if len(results)==payload.end_year-payload.start_year+1 and all(r['status']!='failed' and not r.get('notes_error') for r in results) else 'partial_or_pending'}
+    complete=len(results)==payload.end_year-payload.start_year+1 and all(
+        r['status'] in ('reused','collected') and not r['coverage']['gaps'] and not r.get('notes_error')
+        and not r.get('business',{}).get('gaps') for r in results)
+    return {'results':results,'as_of':as_of,'status':'completed' if complete else 'partial_or_pending'}
 
 
 @app.post('/api/dart/collect')
@@ -685,12 +743,16 @@ class ReportRequest(StrictModel):
     exclude_news:bool=True
     sections:list[str]|None=None
     peer_ids:list[str]=Field(default_factory=list,max_length=10)
+    benchmark_metric:str|None=None
+    benchmark_common_only:bool=True
     template_id:int|None=1
 
 
 @app.post('/api/reports')
 def create_report(payload:ReportRequest):
     timestamp(payload.as_of)
+    if payload.benchmark_metric is not None and payload.benchmark_metric not in benchmark.INDICATORS:
+        raise ValueError('비교 지표를 확인하십시오.')
     context=payload.model_dump(exclude={'template_id'})
     return reports.create_report(context,payload.template_id)
 
@@ -828,9 +890,13 @@ def insert_filing_blocks(rid:int,payload:FilingInsert):
 
 
 @app.get('/api/workspace/backup')
-def backup_workspace():
+def backup_workspace(company_id:str|None=None,start_year:int|None=None,end_year:int|None=None):
+    if company_id and (start_year is None or end_year is None):
+        raise ValueError('기업별 백업은 시작 연도와 종료 연도를 선택하십시오.')
+    if not company_id and (start_year is not None or end_year is not None):
+        raise ValueError('기간별 백업에는 기업을 선택하십시오.')
     day=datetime.now(KST).date().isoformat()
-    return Response(workspace_backup.snapshot(),media_type='application/gzip',
+    return Response(workspace_backup.snapshot(company_id,start_year,end_year),media_type='application/gzip',
                     headers={'Content-Disposition':f'attachment; filename="ci-studio-{day}.ci-backup.gz"'})
 
 

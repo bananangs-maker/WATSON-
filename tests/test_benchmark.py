@@ -84,14 +84,15 @@ class BenchmarkAPI(unittest.TestCase):
         self.client=TestClient(app).__enter__()
         self.addCleanup(self.client.__exit__,None,None,None)
 
-    def add_facts(self,cid,receipt,year,amount):
+    def add_facts(self,cid,receipt,year,amount,extra=None,scope='CFS'):
         day=receipt[:8]
         data={'company_id':cid,'provider':'OpenDART','title':'Annual test','external_id':receipt,
-              'url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,'scope':'CFS',
+              'url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,'scope':scope,
               'reference_date':f'{year}-12-31','source_type':'기업 공시',
               'published_at':f'{day[:4]}-{day[4:6]}-{day[6:8]}','content':'{"list":[]}'}
-        save_bundle(BundleIn(document=data,facts=[{'metric':'revenue','value':amount,'locator':'revenue',
-                    'basis':'ytd','fiscal_year':year,'quarter':4,'scope':'CFS'}]))
+        inputs={'revenue':amount}|(extra or {})
+        save_bundle(BundleIn(document=data,facts=[{'metric':key,'value':value,'locator':key,
+                    'basis':'ytd','fiscal_year':year,'quarter':4,'scope':scope} for key,value in inputs.items()]))
         return data
 
     def test_comparison_lists_common_years_without_zero_filling(self):
@@ -110,7 +111,7 @@ class BenchmarkAPI(unittest.TestCase):
         self.assertEqual(result.json()['companies'][1]['evidence'][refs[0]]['receipt'],'20260316001567')
 
     def test_saved_period_reuses_receipt_without_api_call_and_checks_scope(self):
-        data=self.add_facts('dongjin',RECEIPT,2025,100e6)
+        data=self.add_facts('dongjin',RECEIPT,2025,100e6,{'operating_profit':10e6,'cfo':20e6,'capex':5e6})
         self.assertIsNone(DartClient.saved_period('dongjin',2025,4,'CFS',True,False))
         save_bundle(BundleIn(document=data|{'provider':'OpenDART 원문','external_id':RECEIPT+':viewer-notes','content':SALES},
                              parse_notes=True))
@@ -124,6 +125,71 @@ class BenchmarkAPI(unittest.TestCase):
                                       'scope':'CFS','only_missing':True}).json()
             self.assertEqual(result['results'][0]['status'],'reused')
         self.assertIsNone(DartClient.saved_period('dongjin',2025,4,'OFS',True,False))
+
+    def test_collection_retries_missing_metrics_and_respects_cutoff_and_recheck(self):
+        self.add_facts('dongjin',RECEIPT,2025,100e6)
+        from ci_studio.db import connection
+        with connection() as conn:
+            conn.execute("UPDATE companies SET corp_code='00118804' WHERE id='dongjin'")
+        body={'company_id':'dongjin','start_year':2025,'end_year':2025,
+              'scope':'CFS','include_notes':False,'only_missing':True,'as_of':'2026-12-18'}
+        with patch.object(DartClient,'sync',new=AsyncMock(return_value={'status':'collected','receipt':RECEIPT})) as collect:
+            result=self.client.post('/api/dart/collect',json=body).json()
+        collect.assert_awaited_once()
+        self.assertEqual(result['status'],'partial_or_pending')
+        self.assertNotEqual(result['results'][0]['coverage']['metrics']['capex'],'확인')
+        self.add_facts('dongjin',RECEIPT,2025,100e6,{'operating_profit':10e6,'cfo':20e6,'capex':5e6})
+        earlier='2025-12-31'
+        with patch.object(DartClient,'sync',new=AsyncMock(return_value={'status':'after_cutoff','latest_receipt':RECEIPT})) as collect:
+            result=self.client.post('/api/dart/collect',json=body|{'as_of':earlier}).json()
+        self.assertEqual(collect.await_args.kwargs['as_of'],earlier)
+        self.assertIsNone(result['results'][0]['coverage']['receipt'])
+        corrected='20261210000088'
+        with patch.object(DartClient,'sync',new=AsyncMock(return_value={'status':'revision_pending','receipt':corrected})) as collect:
+            result=self.client.post('/api/dart/collect',json=body|{'recheck':True}).json()
+        collect.assert_awaited_once()
+        self.assertEqual(result['status'],'partial_or_pending')
+        self.assertEqual(result['results'][0]['revision']['checked_receipt'],corrected)
+
+    def test_new_revision_supersedes_saved_comparison_until_values_are_verified(self):
+        from ci_studio.db import connection
+        old='20260319000264'; new='20261217000005'
+        self.add_facts('dongjin',old,2025,100e6,{'operating_profit':10e6,'cfo':20e6,'capex':5e6})
+        with connection() as conn:
+            conn.execute("UPDATE companies SET corp_code='00118804' WHERE id='dongjin'")
+        response={'list':[{'rcept_no':old}]}
+        filings=[{'rcept_no':new,'report_nm':'[기재정정] 사업보고서 (2025.12)'}]
+        with patch.object(DartClient,'request',new=AsyncMock(return_value=response)), \
+             patch.object(DartClient,'disclosures',new=AsyncMock(return_value=filings)):
+            result=self.client.post('/api/dart/collect',json={'company_id':'dongjin','start_year':2025,
+                'end_year':2025,'as_of':'2026-12-18','recheck':True,'include_notes':False})
+        result.raise_for_status()
+        self.assertEqual(result.json()['results'][0]['status'],'revision_pending')
+        request={'company_ids':['dongjin','soulbrain'],'start_year':2025,'end_year':2025,'scope':'CFS'}
+        def series(as_of):
+            comparison=self.client.post('/api/benchmark',json=request|{'as_of':as_of})
+            comparison.raise_for_status()
+            return comparison.json()['companies'][0]['series'][0]
+        early=series('2026-12-16')
+        self.assertIn('revenue',early['metrics'])
+        pending=series('2026-12-18')
+        self.assertEqual(pending['revision_pending']['receipt'],new)
+        self.assertEqual(pending['metrics'],{})
+
+    def test_report_comparison_uses_selected_scope_and_all_years(self):
+        for cid,mult in [('dongjin',1),('soulbrain',2)]:
+            for year in (2024,2025):
+                self.add_facts(cid,f'{year+1}0319000264',year,100e8*mult,
+                               {'cfo':20e8*mult,'capex':10e8*mult},'OFS')
+        result=self.client.post('/api/reports',json={'company_id':'dongjin','peer_ids':['soulbrain'],'scope':'OFS',
+            'start_year':2024,'end_year':2025,'as_of':'2026-12-18','sections':['comparison'],'benchmark_metric':'fcf'})
+        result.raise_for_status()
+        comparison=next(s for s in result.json()['sections'] if s['key']=='comparison')
+        self.assertIn('별도재무제표',comparison['blocks'][0]['text'])
+        chart=next(block for block in comparison['blocks'] if block['type']=='chart')
+        self.assertEqual(chart['categories'],['2024','2025'])
+        self.assertEqual([line['values'] for line in chart['series']],[[10.0,10.0],[20.0,20.0]])
+        self.assertTrue(chart['evidence_cells'])
 
     def test_event_followup_needs_verified_outcome_and_uses_cutoff_facts(self):
         self.add_facts('dongjin','20240314001382',2023,80e6)

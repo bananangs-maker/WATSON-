@@ -7,13 +7,13 @@ const sections=[['financial','재무·주석 분석'],['comparison','기업 간 
 const menus=[['notes','공시 자동분석','book'],['compare','기업 간 재무 비교','bars'],['risk','재무위험 탐지','shield'],['reports','보고서·내보내기','file'],['settings','데이터 소스·설정','settings']];
 const icons={file:'M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8 M8 16h6',grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',building:'M5 21V3h14v18 M9 7h1 M14 7h1 M9 11h1 M14 11h1 M9 15h1 M14 15h1',book:'M12 5v16 M12 5C8 2 4 3 2 4v16c4-1 7-1 10 1 3-2 6-2 10-1V4c-4-1-7-1-10 1',people:'M16 21v-2c0-4-10-4-10 0v2 M11 13a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M20 21v-3c0-2-2-3-3-3',flask:'M9 3h6 M10 3v7L4 20h16l-6-10V3 M8 15h8',check:'M12 2 3 6v6c0 6 9 10 9 10s9-4 9-10V6z M8 12l3 3 5-6',clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 7v6l4 2',bars:'M4 21V10h4v11 M10 21V3h4v18 M16 21V7h4v14',shield:'M12 2 3 6v6c0 6 9 10 9 10s9-4 9-10V6z M12 7v6 M12 16v1',network:'M12 3v6 M5 20v-5h14v5 M12 9v6 M9 3h6v6H9z M2 20h6v3H2z M16 20h6v3h-6z',search:'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2'};
 function icon(k){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[k]||icons.file}"/></svg>`}
-function nav(){$('#nav').innerHTML=menus.map(([key,label,i],n)=>`${n===3?'<div class="nav-divider"></div><div class="side-label nav-utility-label">작업 도구</div>':''}<button class="nav-item ${state.route===key?'active':''}" data-route="${key}"><span class="nav-icon">${icon(i)}</span><span class="nav-label">${label}</span>${n<3?`<span class="nav-number">0${n+1}</span>`:''}</button>`).join('');$('#crumb').textContent=menus.find(x=>x[0]===state.route)?.[1]||'분석';}
+function nav(){$('#nav').innerHTML=menus.map(([key,label,i],n)=>`${n===3?'<div class="nav-divider"></div><div class="side-label nav-utility-label">작업 도구</div>':''}<button class="nav-item ${state.route===key?'active':''}" data-route="${key}" aria-label="${esc(label)}" ${state.route===key?'aria-current="page"':''}><span class="nav-icon">${icon(i)}</span><span class="nav-label">${label}</span></button>`).join('');$('#crumb').textContent=menus.find(x=>x[0]===state.route)?.[1]||'분석';}
 function ctx(){return {as_of:$('#asof').value,year:+$('#year').value,quarter:$('#period').value==='annual'?4:+$('#quarter').value,period:$('#period').value,scope:$('#scope').value,exclude_news:!$('#news').checked,demo:state.demo}}
 function qs(extra={}){return new URLSearchParams({...ctx(),...extra}).toString()}
 function companyName(){return state.companies.find(c=>c.id===state.company)?.name||''}
 async function api(path,body,method){const opt={method:method||(body?'POST':'GET'),headers:{}};if(body!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body)}const r=await fetch(path,opt);if(r.status===401){window.CIProgress.suspend();$('#login').classList.remove('hidden');throw Error('로그인이 필요합니다.')}if(!r.ok){let x;try{x=await r.json()}catch{x={detail:'서버 응답을 확인하지 못했습니다.'}}throw Error(typeof x.detail==='string'?x.detail:JSON.stringify(x.detail))}return r.json()}
 function toast(text){$('#toast').textContent=text;$('#toast').classList.remove('hidden');clearTimeout(state.toastTimer);state.toastTimer=setTimeout(()=>$('#toast').classList.add('hidden'),4500)}
-function heading(title,sub,buttons=''){return `<div class="heading"><div><div class="eyebrow">COMPETITIVE INTELLIGENCE</div><h1>${esc(title)}</h1><p>${esc(sub)}</p></div><div class="heading-actions">${buttons}</div></div>`}
+function heading(title,sub,buttons=''){return `<div class="heading"><div><h1>${esc(title)}</h1><p>${esc(sub)}</p></div><div class="heading-actions">${buttons}</div></div>`}
 function panel(title,body,action=''){return `<section class="panel"><div class="panel-header"><h2>${esc(title)}</h2>${action}</div>${body}</section>`}
 function empty(title,text,btn=''){return `<div class="empty"><div class="empty-icon">${icon('file')}</div><strong>${esc(title)}</strong><p>${esc(text)}</p>${btn}</div>`}
 function badge(text,color=''){return `<span class="pill ${color}">${esc(text)}</span>`}
@@ -78,7 +78,58 @@ async function notesPage(){const d=await api(`/api/notes/${state.company}?${qs()
 function datasetHTML(ds){const a=ds.analysis,d=ds.data;return `<div class="chip-row">${badge(d.unit)}${badge(d.scope)}${badge(d.definition)}${badge(a.comparable?'동일 분류':'분류 변경',a.comparable?'green':'amber')}${sourceBtn(d.document_id)}</div>${table(['항목',...a.periods,'CAGR'],a.rows.map(r=>[r.label,...r.values.map(v=>num(v)),r.cagr===null?'산출 유보':num(r.cagr)+'%']))}<div class="divider"></div><div class="analysis-grid">${a.charts.map(c=>`<div><h3>${esc(c.title)}</h3>${chart(c.categories,c.series,c.title,c.kind==='stacked100'||c.kind==='pie'?'%':c.kind==='heatmap'?'%p':d.unit,c.kind)}</div>`).join('')}</div><div class="divider"></div><h3>합계 및 구성비 검증</h3>${table(['기간','세부 합계','공시 총계','차이','결과'],a.checks.map(c=>[c.period,num(c.sum),num(c.total),num(c.difference),c.status]))}${a.anomalies.length?`<h3 style="margin-top:20px">주요 변화</h3>${table(['항목','시점','증감','증감률','구성비'],a.anomalies.map(x=>[x.label,x.period,num(x.change),num(x.rate)+'%',num(x.share)+'%']))}`:''}<p class="section-caption">${esc(a.cagr_note)} / ${esc(d.table_locator)} / 기준 기간 ${esc(a.periods.at(-1))}</p>`}
 const recordConfig={workforce:['인력·조직 분석','workforce','직군별 인원과 집계 범위를 구분합니다.'],technology:['기술·연구개발 분석',null,'연구개발 근거와 특허의 상태·패밀리를 함께 확인합니다.'],quality:['품질·분석 경쟁력','quality','분석 대상과 조건이 일치하는 항목만 비교합니다.'],trends:['주요 사업동향','event','계획, 집행, 준공, 가동 개시를 구분해 기록합니다.'],relations:['재원산업 경영 시사점','relation','확인된 거래관계와 잠재적 제품 연관성을 구분합니다.']};
 async function recordsPage(){const [title,cat,desc]=recordConfig[state.route];let all=await api(`/api/records/${state.company}?${qs()}`);let data=all.filter(r=>cat?r.category===cat:['technology','patent'].includes(r.category));let body='';if(state.route==='workforce')body=table(['직군','인원','집계범위','기준일','상태','근거'],data.map(r=>[esc(r.payload.role||r.record_key),num(r.payload.count,0),esc(r.payload.population||'미확인'),esc(r.payload.as_of||r.reference_date),badge(r.state),sourceBtn(r.document_id)]),true);else if(state.route==='technology'){const patents=data.filter(r=>r.category==='patent');const families=new Set(patents.map(r=>r.payload.family_id||'application:'+r.payload.application_id||r.record_key));body=`<div class="panel-body"><div class="chip-row">${badge('등록 근거 '+data.length)}${badge('특허 패밀리 '+families.size)}</div><p class="small muted">출원·등록·소멸·만료를 구분합니다. 최근 출원 공개 시차와 출원인·계열사 범위를 확인하십시오.</p></div>`+table(['유형','기술·특허명','IPC/CPC','법적상태','패밀리','근거'],data.map(r=>[esc(r.category),esc(r.payload.title||r.record_key),esc(r.payload.ipc||r.payload.cpc||'미확인'),esc(r.payload.legal_status||'미확인'),esc(r.payload.family_id||'미확인'),sourceBtn(r.document_id)]),true)}else if(state.route==='quality')body=table(['항목','장비/방법','대상/매질','지표/수치','비교 조건','근거'],data.map(r=>[esc(r.record_key),esc(r.payload.equipment||r.payload.method||'미확인'),esc((r.payload.analyte||'미확인')+' / '+(r.payload.matrix||'미확인')),esc((r.payload.metric_type||'')+' '+num(r.payload.value)+' '+(r.payload.unit||'')),badge(r.payload.analyte&&r.payload.method&&r.payload.matrix&&r.payload.unit?'조건 명시':'비교 유보'),sourceBtn(r.document_id)]),true);else if(state.route==='trends')body=table(['발생일','공표일','사건','진행상태','자료유형','근거'],data.map(r=>[esc(r.payload.occurred_at||'미확인'),esc(r.published_at.slice(0,10)),esc(r.payload.title||r.record_key),badge(r.payload.stage||'미확인'),badge(r.source_type,r.source_type==='언론 보도'?'amber':''),sourceBtn(r.document_id)]),true);else body=data.map(r=>`<div class="panel-body"><div class="chip-row">${badge(r.payload.relation_type||'미확인')}${badge(r.payload.confirmed?'관계 확인':'잠재적 연관성',r.payload.confirmed?'green':'amber')}${sourceBtn(r.document_id)}</div><h3>${esc(r.payload.product||'제품 미확인')}</h3><p>확인된 사실: ${esc(r.payload.fact||'미확인')}</p><p>예상 영향·검토사항: ${esc(r.payload.action||'추가 근거 확인 필요')}</p></div>`).join('');return heading(title,companyName()+' · '+desc,`<button data-record-add="${cat||'technology'}">공식 근거 등록</button>`)+panel('확인된 자료',data.length?body:empty('확인된 '+title+' 자료가 없습니다.','공식 공시·IR·인증자료 등의 근거를 등록하십시오. 미공개 인력이나 장비 수량을 임의로 추정하지 않습니다.'))+(state.route==='relations'?panel('재원산업 사업 프로필',`<div class="panel-body"><p class="small muted">공개자료 기반의 제품·공정·거점·연구개발·분석 역량과 사용자 메모를 구분해 관리합니다.</p><button data-action="profile">프로필 편집</button></div>`):'')}
-async function riskPage(){const r=await api(`/api/risk/${state.company}?${qs()}`);state.risk=r;return heading('재무위험 조기경보',companyName()+' · 현금창출력, 만기 부담, 주석의 위험정보를 검토합니다.','<button data-action="risk-history">과거 시점 분석</button><button class="primary" data-action="monitor">경보 갱신</button>')+`<div class="kpis"><div class="kpi"><div class="label">위험등급</div><div class="value">${gradeBadge(r.grade)}</div><div class="meta">규칙 기반 초기 모델</div></div><div class="kpi"><div class="label">위험점수</div><div class="value">${num(r.score)}</div><div class="meta">부도확률로 해석하지 않습니다.</div></div><div class="kpi"><div class="label">평가 가능 범위</div><div class="value">${r.coverage}%</div><div class="meta">미확인 영역 별도 관리</div></div><div class="kpi"><div class="label">확인된 중대 사건</div><div class="value" style="font-size:17px">${r.event_state?esc(r.event_state.title||'사건 발생'):'확인 자료 없음'}</div><div class="meta">위험등급과 별도 표시</div></div></div>`+panel('영역별 평가',table(['영역','위험점수','지표 확보율'],Object.values(r.areas).map(a=>[esc(a.label),num(a.score),`${num(a.coverage*100)}%<div class="metricbar"><i style="width:${a.coverage*100}%"></i></div>`]),true))+panel('탐지 근거',table(['위험신호','판단기준','관측값','상태','근거'],r.rules.map(s=>[esc(s.title),esc(s.criterion),`<span class="small">${esc(riskObservation(s))}</span>`,badge(!s.evaluable?'판단 유보':s.triggered?'탐지':'미탐지',s.triggered?'amber':''),s.evidence?.length?`<button class="textlink" data-risk-evidence="${esc(s.code)}">원문 수치</button>`:s.source_ids.map(sourceBtn).join(' ')]),true))+panel('유동성 스트레스 테스트',`<div class="panel-body"><p class="small muted">TTM 현금흐름과 공시된 누적 만기 구간에 사용자 가정을 적용합니다. 미공시 만기를 월별로 배분하지 않습니다.</p><div class="form-row"><label>매출 감소 (%)<input id="stress-sales" type="number" value="10" min="0" max="100"></label><label>마진 하락 (%p)<input id="stress-margin" type="number" value="2" min="0" max="100"></label><label>매출채권 회수 지연 (일)<input id="stress-dso" type="number" value="15" min="0" max="365"></label><label>차환 가능 비율 (%)<input id="stress-refinance" type="number" value="50" min="0" max="100"></label></div><div class="form-row form-line"><button data-stress="optimistic">낙관 가정</button><button data-stress="base">기본 가정</button><button data-stress="pessimistic">비관 가정</button><button class="primary" data-action="stress">가정 적용</button><button data-action="stress-advanced">전체 가정 조정</button></div><div id="stress-results"></div></div>`)+panel('모델 검증 상태',`<div class="panel-body"><p class="small">${r.limitations.map(esc).join('<br>')}</p><p class="small muted">엔켐 검증은 공식 원문과 사건 전 3~5개년 자료 확보 후 수행해야 합니다. 사례에 맞춘 점수 조정이나 검증되지 않은 선행 탐지 결과를 표시하지 않습니다.</p><button data-action="backtest">검증 표본 평가</button></div>`)}
+async function riskPage(){
+ const c=ctx();
+ const [r,log]=await Promise.all([api(`/api/risk/${state.company}?${qs()}`),
+  api('/api/alerts?'+new URLSearchParams({demo:state.demo,company_id:state.company,scope:c.scope}))]);
+ state.risk=r;
+ const source=signal=>signal.evidence?.length
+  ?`<button class="textlink" data-risk-evidence="${esc(signal.code)}">공시 근거</button>`
+  :signal.source_ids.map(sourceBtn).join(' ');
+ const triggered=[...r.signals].sort((a,b)=>b.severity-a.severity);
+ const event=r.event_state;
+ const checked=r.rules.filter(rule=>rule.evaluable).length;
+ const summary=`<div class="risk-summary">
+  <article><h2>확인된 신용사건</h2><div class="risk-value">${event?badge(event.title||'사건 공시','red'):'확인 자료 없음'}</div>
+   <p>${event?.occurred_at?`발생일 ${esc(event.occurred_at)}`:event?'발생일 원문 확인 필요':'공시 갱신에서 최신 사건을 확인할 수 있습니다.'}</p>
+   ${event?.document_id?sourceBtn(event.document_id):''}</article>
+  <article><h2>종합 위험등급</h2><div class="risk-value">${gradeBadge(r.grade)}</div>
+   <p>${r.grade==='평가 유보'?'필수 재무지표 확보 범위가 부족합니다.':`위험점수 ${num(r.score,1)}점`}</p></article>
+  <article><h2>감지된 위험신호</h2><div class="risk-value">${triggered.length}건 ${r.urgent_codes.length?badge('긴급 검토 '+r.urgent_codes.length+'건','red'):''}</div>
+   <p>${r.rules.length}개 규칙 중 ${checked}개 판정 가능</p></article>
+ </div>`;
+ const signals=triggered.length?`<div class="risk-signal-list">${triggered.map(signal=>`<article>
+  <div><h3>${esc(signal.title)}</h3><p>${esc(riskObservation(signal))}</p></div>
+  <div class="risk-signal-source">${r.urgent_codes.includes(signal.code)?badge('긴급 검토','red'):badge('탐지','amber')}${source(signal)}</div>
+ </article>`).join('')}</div>`:empty(checked?'선택 조건에서 탐지된 신호가 없습니다.':'위험을 평가할 자료가 부족합니다.',
+  checked?'아래에서 확인 가능한 지표와 자료 부족 항목을 확인하십시오.':'공시를 갱신하거나 연결·별도 범위를 확인하십시오.');
+ const scope=c.scope==='CFS'?'연결':'별도';
+ const actions=`<button data-action="risk-history">과거 시점 분석</button>
+  ${state.demo?'<button class="primary" data-action="monitor">경보 기록</button>':
+  '<button class="primary" data-action="risk-refresh">최신 공시 분석</button>'}`;
+ const dateLabel=`${companyName()} · ${c.year}년 ${c.quarter===4?'연간':c.quarter+'분기'} · ${scope} · 공개 기준일 ${c.as_of}`;
+ const status=state.creditSync?.company_id===state.company&&state.creditSync.as_of===c.as_of?state.creditSync:null;
+ const syncNote=status?`<p class="risk-sync-note">${esc(status.as_of)} 기준 신용사건 공시 확인
+  ${status.gaps.length?' · '+esc(status.gaps.join(' · ')):''}</p>`:'';
+ const timeline=r.credit_timeline.length?panel('신용사건 공시',
+  table(['공개일','발생일','사건','근거'],r.credit_timeline.map(event=>[
+   esc(event.published_on||'—'),esc(event.occurred_at||'—'),esc(event.title),event.document_id?sourceBtn(event.document_id):'—'
+  ]),true)):'';
+ return heading('재무위험 탐지',dateLabel,actions)+syncNote+summary+panel('발견된 위험신호',signals)+timeline+
+  `<details class="panel filing-note"><summary>전체 판단 근거 · 재무지표 확보율 ${r.coverage}%</summary>`+
+  table(['위험신호','판단 기준','관측값','판정','공시 근거'],r.rules.map(rule=>[
+   esc(rule.title),esc(rule.criterion),esc(riskObservation(rule)),
+   badge(!rule.evaluable?'자료 부족':rule.triggered?'탐지':'미탐지',rule.triggered?'amber':''),source(rule)
+  ]),true)+'</details>'+riskAlertPanel(log,r.note_coverage)+
+  `<details class="panel filing-note"><summary>유동성 스트레스 테스트</summary>`+riskStressPanel()+'</details>'+
+  panel('과거 탐지 성능',`<div class="panel-body"><p class="small">공식 사건 이전 시점에 공개된 자료만 사용합니다. 종합등급과 주석 위험신호의 탐지 성능을 각각 집계합니다.</p>
+   <button data-action="backtest">검증 표본 평가</button></div>`);
+}
+
+function riskStressPanel(){
+ return panel('유동성 스트레스 테스트',`<div class="panel-body"><p class="small muted">TTM 현금흐름과 공시된 누적 만기 구간에 사용자 가정을 적용합니다. 미공시 만기를 월별로 배분하지 않습니다.</p><div class="form-row"><label>매출 감소 (%)<input id="stress-sales" type="number" value="10" min="0" max="100"></label><label>마진 하락 (%p)<input id="stress-margin" type="number" value="2" min="0" max="100"></label><label>매출채권 회수 지연 (일)<input id="stress-dso" type="number" value="15" min="0" max="365"></label><label>차환 가능 비율 (%)<input id="stress-refinance" type="number" value="50" min="0" max="100"></label></div><div class="form-row form-line"><button data-stress="optimistic">낙관 가정</button><button data-stress="base">기본 가정</button><button data-stress="pessimistic">비관 가정</button><button class="primary" data-action="stress">가정 적용</button><button data-action="stress-advanced">전체 가정 조정</button></div><div id="stress-results"></div></div>`);
+}
+
 async function comparePage(){
  const all=await Promise.all(selectedBenchmarkCompanies().map(async company=>({company,data:await api(`/api/financials/${company.id}?${qs({include_facts:false})}`)})));
  state.comparison=all;
@@ -120,7 +171,7 @@ async function noteModal(id){const n=await api('/api/note/'+id+'/candidates');st
 function datasetModal(dataset){const d=dataset;const periods=d.periods||[];showModal('주석 수치·집계 기준 검토',`<p class="small muted">원문과 대조하십시오. 잘못된 기간·단위·총계는 구성비, 변화율 및 경보에 영향을 줍니다.</p><div class="form-row"><label>표 제목<input id="ds-title" value="${esc(d.title)}"></label><label>주석 분류<select id="ds-topic">${[['geography','지역별 매출'],['segment','사업부문·제품'],['customer','고객 집중도'],['cost','비용구조'],['inventory','재고자산'],['receivable','매출채권'],['ppe','유형자산'],['intangible','무형·개발비'],['debt','차입·만기'],['fx','외화·민감도'],['related','특수관계자'],['guarantee','담보·보증'],['going_concern','계속기업'],['subsequent','후속사건']].map(([k,t])=>`<option value="${k}" ${k===d.topic?'selected':''}>${t}</option>`).join('')}</select></label><label>공시 단위<select id="ds-unit"><option value="">단위 확인 필요</option>${['원','천원','백만원','억원','%','배','명'].map(u=>`<option ${d.unit===u?'selected':''}>${u}</option>`).join('')}</select></label></div><div class="form-line"><label>집계 기준 (예: 고객 소재지, 계속영업 매출)<input id="ds-def" value="${esc(d.definition||'')}"></label></div><p class="small muted">기간은 YYYY 또는 YYYYQ1 형식, 시간순으로 입력하십시오. 값이 없으면 빈칸으로 두십시오.</p><div class="table-wrap"><table><thead><tr><th>항목</th>${periods.map((p,i)=>`<th><input class="ds-period" value="${esc(p)}" style="width:95px"></th>`).join('')}<th>총계 행</th></tr></thead><tbody>${d.rows.map((r,ri)=>`<tr><td><input class="ds-label" value="${esc(r.label)}"></td>${r.values.map((v,ci)=>`<td><input class="ds-value" data-ri="${ri}" data-ci="${ci}" type="number" step="any" value="${v===null?'':esc(v)}" style="width:110px"></td>`).join('')}<td><input type="checkbox" class="ds-total" data-ri="${ri}" ${r.is_total?'checked':''}></td></tr>`).join('')}</tbody></table></div><div class="form-line"><label class="check"><input id="ds-change" type="checkbox" ${d.classification_changed?'checked':''}>기간 중 분류·범위 변경 있음</label><label>변경사항<input id="ds-change-note" value="${esc(d.change_note||'')}"></label></div>`, '원문 대조 후 분석',async()=>{let data={...d,title:$('#ds-title').value,topic:$('#ds-topic').value,unit:$('#ds-unit').value,definition:$('#ds-def').value,periods:$$('.ds-period').map(x=>x.value.trim()),classification_changed:$('#ds-change').checked,change_note:$('#ds-change-note').value};data.rows=d.rows.map((r,i)=>({label:$$('.ds-label')[i].value,values:$$(`.ds-value[data-ri="${i}"]`).map(x=>x.value===''?null:+x.value),is_total:$$('.ds-total')[i].checked}));let result=await api('/api/note-datasets',data);state.activeDataset=result.id;closeModal();await render();toast('주석 데이터셋을 저장하고 구성을 분석했습니다.')})}
 function candidateDataset(i){const n=state.candidateNote,c=n.candidates[i];const grid=c.raw_rows;const cols=grid[0].length-1;if(cols<1)throw Error('수치 열을 식별하지 못했습니다.');const value=s=>{const clean=String(s||'').replace(/[ ,]/g,'').replace(/^\((.*)\)$/,'-$1');return clean!==''&&clean!=='-'&&Number.isFinite(+clean)?+clean:null};return {title:n.note.title,topic:c.topics[0]||'segment',unit:c.unit_candidate||'',scope:ctx().scope,definition:'',periods:grid[0].slice(1).map(x=>(String(x).match(/20\d{2}/)||[''])[0]),rows:grid.slice(1).filter(r=>r.length===cols+1).map(r=>({label:r[0],values:r.slice(1).map(value),is_total:/^(합계|총계|계)$/.test(r[0].replace(/\s/g,''))})),document_id:n.note.document_id,note_id:n.note.id,table_locator:c.locator,classification_changed:false}}
 async function insertNoteModal(){const reports=await api('/api/reports?demo='+state.demo);const list=reports.filter(r=>r.company_id===state.company);const n=await api(`/api/notes/${state.company}?${qs()}`);if(!list.length)throw Error('먼저 같은 기업의 보고서 초안을 생성하십시오.');if(!n.datasets.length)throw Error('삽입할 주석 표의 집계 기준을 먼저 검토하십시오.');showModal('주석 분석을 보고서에 추가',`<div class="form-line"><label>보고서<select id="insert-report">${list.map(r=>`<option value="${r.id}" ${r.id===state.report?.report_id?'selected':''}>${esc(r.title)} v${r.version}</option>`).join('')}</select></label></div><div class="form-line"><label>분석 데이터셋<select id="insert-dataset">${n.datasets.map(d=>`<option value="${d.id}" ${d.id===state.activeDataset?'selected':''}>${esc(d.data.title)}</option>`).join('')}</select></label></div><div class="form-line"><label>삽입 항목<select id="insert-section">${sections.map(([k,t])=>`<option value="${k}" ${k==='financial'?'selected':''}>${t}</option>`).join('')}</select></label></div><div class="toolbar"><label class="check"><input id="insert-table" type="checkbox" checked>표</label><label class="check"><input id="insert-chart" type="checkbox" checked>차트</label><label class="check"><input id="insert-analysis" type="checkbox" checked>분석 문단과 원문 위치</label></div>`,'새 버전으로 추가',async()=>{if(state.dirty)await saveReport();const rid=+$('#insert-report').value;const r=await api(`/api/reports/${rid}/insert-note`,{dataset_id:+$('#insert-dataset').value,section_key:$('#insert-section').value,include_table:$('#insert-table').checked,include_chart:$('#insert-chart').checked,include_analysis:$('#insert-analysis').checked});state.report=r;state.dirty=false;state.route='reports';closeModal();await render();toast('선택한 주석 분석을 보고서 새 버전에 추가했습니다.')})}
-async function collectRange(reportRequest=null){if(state.demo)throw Error('가상 검증 자료는 공식 API 수집 대상이 아닙니다. 실제 기업 조사로 전환하십시오.');const start=reportRequest?.start_year??+($('#report-start')?.value||(+$('#year').value-4)),end=reportRequest?.end_year??+($('#report-end')?.value||$('#year').value);const progressId=window.CIProgress.begin('공식 재무·주석 자료를 수집합니다.',{kind:'job',detail:`${companyName()} · ${start}~${end}년 · 공시 원문과 재무정보 확인`,total:end-start+1,completed:0});try{const result=await api('/api/dart/collect/start',{company_id:state.company,start_year:start,end_year:end,scope:ctx().scope,include_notes:true,include_business:ctx().quarter===4,quarter:ctx().quarter});state.collection={id:result.job_id,status:'running',company_id:state.company,name:companyName(),detail:{results:[]},reportRequest,progressId,total:end-start+1};await render();pollCollection()}catch(e){window.CIProgress.complete(progressId,{title:'자료 수집을 시작하지 못했습니다.',detail:e.message,error:true});throw e}}
+async function collectRange(reportRequest=null){if(state.demo)throw Error('가상 검증 자료는 공식 API 수집 대상이 아닙니다. 실제 기업 조사로 전환하십시오.');const start=reportRequest?.start_year??+($('#report-start')?.value||(+$('#year').value-4)),end=reportRequest?.end_year??+($('#report-end')?.value||$('#year').value);const progressId=window.CIProgress.begin('공식 재무·주석 자료를 수집합니다.',{kind:'job',detail:`${companyName()} · ${start}~${end}년 · 공시 원문과 재무정보 확인`,total:end-start+1,completed:0});try{const result=await api('/api/dart/collect/start',{company_id:state.company,start_year:start,end_year:end,scope:ctx().scope,as_of:ctx().as_of,include_notes:true,include_business:ctx().quarter===4,quarter:ctx().quarter});state.collection={id:result.job_id,status:'running',company_id:state.company,name:companyName(),detail:{results:[]},reportRequest,progressId,total:end-start+1};await render();pollCollection()}catch(e){window.CIProgress.complete(progressId,{title:'자료 수집을 시작하지 못했습니다.',detail:e.message,error:true});throw e}}
 
 function dataStatusCard(){const d=state.dataStatus;if(!d)return '';const c=d.selected;let description=!d.key_configured?'실행 서버에 API 키 미적용. Render에서 DART_API_KEY 저장 후 재배포가 필요합니다.':d.verified_at?'OpenDART 실제 연결 확인: '+d.verified_at.slice(0,19).replace('T',' '):'API 키는 실행 서버에 적용됐습니다. 연결 확인을 눌러 실제 응답을 검사하십시오.';let source='';if(c){source=c.mode==='demo'?'가상 합성 데이터':c.mode==='live'?`공식 공시 수집 ${c.live_facts}개 수치 · ${c.periods.map(p=>p.year+' Q'+p.quarter+' '+p.scope).join(', ')}`:c.mode==='reference_only'?'실제 API 수집 이력 없음. 현재 값은 기본 공시 발췌 또는 수동 등록 자료입니다.':'공식 자료 미수집: 표시할 재무 수치가 없습니다.';}return `<section class="data-status"><div><b>${d.key_configured?'OpenDART 키 적용':'OpenDART 키 미적용'}</b><p>${esc(description)}</p>${source?`<p><b>${esc(c.name)}</b> · ${esc(source)}</p>`:''}<small>공식 기업 검색 목록 ${num(d.catalog_count,0)}개 · AI 해석 미연결 · 무료 서버 임시 저장</small></div><div class="toolbar"><button data-action="check-dart">API 연결 확인</button><button class="primary" data-action="company-add">기업 검색·지정</button></div></section>`}
 async function companyLanding(){const list=await api('/api/reports?demo='+state.demo);return heading('조사할 기업을 검색하십시오.','기업명 또는 6자리 종목코드로 OpenDART 공시대상 기업을 찾습니다.')+panel('기업 선택 → 기간·항목 선택 → 공식 자료 수집 → 초안 검토',`<div class="panel-body"><p>조사 기업은 고정돼 있지 않습니다. 검색 결과에서 법인명·종목코드·공시 고유번호를 확인한 뒤 지정하십시오.</p><button class="primary" data-action="company-add">기업명·종목코드 검색</button><p class="small muted form-line">최초 검색 시 공식 기업 목록을 자동으로 내려받습니다. 비상장 공시대상 기업도 검색할 수 있으며, DART에 공시되지 않는 기업은 검색 결과에 없을 수 있습니다.</p></div>`)+panel('저장된 보고서',list.length?table(['기업조사 보고서','버전','작업'],list.map(r=>[esc(r.title),'v'+r.version,`<button class="textlink" data-open-report="${r.id}">보고서 열기</button>`]),true):empty('저장된 보고서 없음','기업을 검색한 뒤 조사 기간과 항목을 선택하십시오.'))}
@@ -128,12 +179,16 @@ function openCompanySearch(query=''){showModal('공식 기업 검색·조사 대
 async function searchCompany(){const q=$('#company-search').value.trim();if(!q)throw Error('기업명 또는 종목코드를 입력하십시오.');const box=$('#company-search-results');box.innerHTML='<div class="loading">OpenDART 공식 기업 목록을 조회하고 있습니다. 최초 검색은 약 1분 걸릴 수 있습니다…</div>';try{const data=await api('/api/companies/search?q='+encodeURIComponent(q));if(data.status==='indexing'){box.innerHTML='<div class="loading">OpenDART에서 전체 기업 목록을 내려받고 있습니다. 완료되면 검색 결과가 표시됩니다.</div>';if(state.catalogProgressId)window.CIProgress.end(state.catalogProgressId);state.catalogProgressId=window.CIProgress.begin('공식 기업 목록을 준비합니다.',{kind:'job',detail:'OpenDART에서 공시대상 법인 목록을 내려받고 있습니다. 완료 후 검색 결과를 표시합니다.'});pollCatalog(data.job_id,q,state.catalogProgressId);return;}box.innerHTML=`<p class="small">${esc(data.source)} · 결과 ${data.results.length}개${data.results.length===50?' (상위 50개, 검색어를 구체화하십시오.)':''}</p>`+(data.results.length?table(['법인명','종목코드','DART 고유번호','선택'],data.results.map(c=>[esc(c.name),esc(c.stock_code||'비상장'),esc(c.corp_code),`<button class="textlink" data-watch="${esc(c.id)}">조사 대상 지정</button>`]),true):empty('공식 목록에 검색 결과가 없습니다.','정식 법인명 또는 종목코드로 다시 검색하십시오. 임의의 기업·수치를 생성하지 않습니다.'));}catch(e){box.innerHTML=empty('공식 기업 검색 실패',e.message);throw e}}
 async function pollCatalog(jobId,query,progressId=state.catalogProgressId){clearTimeout(state.catalogTimer);try{const job=await api('/api/jobs/'+jobId);if(state.catalogProgressId!==progressId)return;if(job.status==='running'){state.catalogTimer=setTimeout(()=>pollCatalog(jobId,query,progressId),2500);return;}if(job.status==='completed'){if($('#company-search-results')&&$('#company-search').value.trim()===query)await searchCompany();window.CIProgress.complete(progressId,{title:'공식 기업 목록 준비 완료',detail:(job.detail.count||0).toLocaleString('ko-KR')+'개 법인을 확인했습니다. 검색 결과에서 조사 대상을 지정하십시오.'});return;}const reason=job.detail.reason||'다시 검색해 재시도하십시오.';window.CIProgress.complete(progressId,{title:'공식 기업 목록 조회 실패',detail:reason,error:true});if($('#company-search-results'))$('#company-search-results').innerHTML=empty('공식 기업 목록을 받지 못했습니다.',reason)}catch(e){window.CIProgress.complete(progressId,{title:'공식 기업 목록 조회 실패',detail:e.message,error:true});if($('#company-search-results'))$('#company-search-results').innerHTML=empty('공식 기업 목록 조회 실패',e.message)}}
 async function finishReport(request){const r=await api('/api/reports',request);state.company=request.company_id;state.report=r;state.dirty=false;state.route='reports';await loadCompanies();await render();toast('수집된 근거로 초안을 생성했습니다. 누락 항목과 판단 근거를 검토하십시오.')}
-function collectionCard(){const j=state.collection;if(!j)return '';const detail=j.detail||{},rows=detail.results||[];const labels={collected:'수집 완료',no_data:'선택 범위 자료 없음',failed:'실패'};return '<div id="collection-progress">'+panel('공식 자료 수집 · '+j.name,`<div class="panel-body"><b>${j.status==='running'?`${detail.current_year||''}년 재무·공시 원문 수집 중`:'수집 처리 종료'}</b>${detail.reason?`<p class="negative">${esc(detail.reason)}</p>`:''}<p class="small muted">연도별 수집 결과와 실패 사유를 표시합니다. 공시가 없는 연도는 수치를 채우지 않습니다.</p>${table(['연도','재무','주석 원문','상세'],rows.map(r=>[r.year,labels[r.status]||r.status,r.notes_error?'수집 실패':r.notes?'추출 완료 / 검토 필요':'없음',r.reason||r.notes_error||r.message||`${r.facts??0}개 수치`]))}</div>`)+'</div>'}
-async function pollCollection(){clearTimeout(state.collectionTimer);const current=state.collection;if(!current||current.status!=='running')return;try{const job=await api('/api/jobs/'+current.id);if(state.collection!==current)return;Object.assign(current,{status:job.status,detail:job.detail});const rows=(job.detail.results||[]).map(r=>({label:r.year+'년',value:r.reason||r.notes_error||r.message||(r.notes?'재무·원문 수집 완료':'재무 '+(r.facts??0)+'개 수치 확인')+(r.risk_monitor?' · '+r.risk_monitor:''),error:r.status==='failed'||!!r.notes_error}));window.CIProgress.update(current.progressId,{detail:job.status==='running'?`${current.name} · ${job.detail.current_year||''}년 공식 자료 확인 중`:current.name+' · 연도별 처리 결과',completed:rows.length,total:current.total,rows});if(job.status==='running'){const box=$('#collection-progress');if(box)box.outerHTML=collectionCard();state.collectionTimer=setTimeout(pollCollection,2500);return;}const request=current.reportRequest;current.reportRequest=null;await render();if(request&&(job.detail.results||[]).some(r=>r.status==='collected')){window.CIProgress.update(current.progressId,{title:'확보한 근거로 보고서를 구성합니다.'});await finishReport(request)}window.CIProgress.complete(current.progressId,{title:job.status==='completed'?'공식 자료 수집 완료':'수집 결과 확인이 필요합니다.',detail:job.detail.reason||(job.status==='completed'?'확보된 원문과 표를 분석 화면에서 확인하십시오.':'일부 기간 또는 원문을 확보하지 못했습니다. 완료된 자료는 보존했습니다.'),error:job.status!=='completed'});}catch(e){current.status='failed';current.detail={reason:e.message,results:current.detail?.results||[]};current.reportRequest=null;window.CIProgress.complete(current.progressId,{title:'수집 상태 확인이 필요합니다.',detail:e.message,error:true});await render();toast(e.message)}}
+function collectionCard(){const j=state.collection;if(!j)return '';const detail=j.detail||{},rows=detail.results||[];const labels={collected:'공시 처리',reused:'보관 자료 확인',no_data:'공시 미확인',scope_mismatch:'연결·별도 불일치',revision_pending:'정정 수치 미확보',after_cutoff:'기준일 이전 버전 미확보',failed:'수집 실패'};return '<div id="collection-progress">'+panel('공식 자료 수집 · '+j.name,`<div class="panel-body"><b>${j.status==='running'?`${detail.current_year||''}년 재무·공시 원문 수집 중`:'수집 처리 종료'}</b>${detail.reason?`<p class="negative">${esc(detail.reason)}</p>`:''}<p class="small muted">연도별 수집 결과와 실패 사유를 표시합니다. 공시가 없는 연도는 수치를 채우지 않습니다.</p>${table(['연도','재무','주석 원문','상세'],rows.map(r=>[r.year,labels[r.status]||r.status,r.notes_error?'수집 실패':r.notes?'추출 완료 / 검토 필요':'없음',r.reason||r.coverage?.gaps?.join(' · ')||r.notes_error||r.message||`${r.facts??0}개 수치`]))}</div>`)+'</div>'}
+async function pollCollection(){clearTimeout(state.collectionTimer);const current=state.collection;if(!current||current.status!=='running')return;try{const job=await api('/api/jobs/'+current.id);if(state.collection!==current)return;Object.assign(current,{status:job.status,detail:job.detail});const rows=(job.detail.results||[]).map(r=>({label:r.year+'년',value:r.reason||r.coverage?.gaps?.join(' · ')||r.notes_error||r.message||(r.notes?'재무·원문 수집 완료':'재무 '+(r.facts??0)+'개 수치 확인')+(r.risk_monitor?' · '+r.risk_monitor:''),error:r.status==='failed'||!!r.notes_error||!!r.coverage?.gaps?.length}));window.CIProgress.update(current.progressId,{detail:job.status==='running'?`${current.name} · ${job.detail.current_year||''}년 공식 자료 확인 중`:current.name+' · 연도별 처리 결과',completed:rows.length,total:current.total,rows});if(job.status==='running'){const box=$('#collection-progress');if(box)box.outerHTML=collectionCard();state.collectionTimer=setTimeout(pollCollection,2500);return;}const request=current.reportRequest;current.reportRequest=null;await render();if(request&&(job.detail.results||[]).some(r=>r.status==='collected')){window.CIProgress.update(current.progressId,{title:'확보한 근거로 보고서를 구성합니다.'});await finishReport(request)}window.CIProgress.complete(current.progressId,{title:job.status==='completed'?'공식 자료 수집 완료':'수집 결과 확인이 필요합니다.',detail:job.detail.reason||(job.status==='completed'?'확보된 원문과 표를 분석 화면에서 확인하십시오.':'일부 기간 또는 원문을 확보하지 못했습니다. 완료된 자료는 보존했습니다.'),error:job.status!=='completed'});}catch(e){current.status='failed';current.detail={reason:e.message,results:current.detail?.results||[]};current.reportRequest=null;window.CIProgress.complete(current.progressId,{title:'수집 상태 확인이 필요합니다.',detail:e.message,error:true});await render();toast(e.message)}}
 const actions={
  'benchmark-run':()=>window.CIProgress.run('기업별 연간 공시를 대조합니다.',()=>runBenchmark()),
  'benchmark-fill':()=>fillBenchmark(),
+ 'benchmark-recheck':()=>fillBenchmark(true),
+ 'benchmark-report':()=>window.CIProgress.run('비교 조건과 공시 근거를 보고서에 반영합니다.',saveBenchmarkReport),
  'workspace-restore':()=>workspaceRestoreDialog(),
+ 'workspace-subset':()=>downloadWorkspaceBackup(true),
+ 'workspace-all':()=>downloadWorkspaceBackup(false),
  'insert-filing-blocks':()=>filingBlockDialog(),
  'analyse-filings':()=>collectRange(),
  'filing-summary':async()=>{state.filingTab='summary';await render()},
@@ -179,6 +234,20 @@ const actions={
  'financial-csv':async()=>window.location.assign(`/api/financials/${state.company}/csv?${qs()}`),
  'edit-dataset':async()=>{const d=await api('/api/note-datasets/'+state.activeDataset);datasetModal(d.data)},
  'search-notes':async()=>{const data=await api(`/api/notes/${state.company}?${qs({q:$('#note-search').value})}`);$('#note-results').innerHTML=table(['주석','분류','확인'],data.notes.map(n=>[esc(n.title),esc(n.standard_key),`<button class="textlink" data-note="${n.id}">표·원문</button>`]),true)},
+ 'risk-refresh':async()=>{
+  const company_id=state.company,c=ctx();
+  const result=await api(`/api/risk/${company_id}/disclosures`,{as_of:c.as_of,scope:c.scope,sync_financials:true});
+  if(state.company!==company_id||state.route!=='risk'||ctx().scope!==c.scope||ctx().as_of!==c.as_of)return;
+  state.creditSync={company_id,...result};
+  if(result.evaluated_period){
+   const {year,quarter}=result.evaluated_period;
+   $('#year').value=year;
+   $('#period').value=quarter===4?'annual':'ytd';
+   $('#quarter').value=quarter;
+   updateQuarterInput();
+  }
+  await render();toast(result.gaps.length?'공시 확인 완료 · 추가 확인 항목 있음':'최신 공시로 위험신호를 확인했습니다.');
+ },
  'monitor':async()=>{const c=ctx();const r=await api(`/api/risk/${state.company}/monitor`,{as_of:c.as_of,year:c.year,quarter:c.quarter,scope:c.scope,demo:c.demo});toast(r.state);await render()},
  'risk-history':async()=>{const r=await api(`/api/risk/${state.company}/history?${qs()}`);showModal('과거 공개 시점 기반 분석',`<p class="small muted">${esc(r.limitation)}</p>`+table(['공개 시점','재무기간','등급','확보율','발견 신호'],r.timeline.map(t=>[esc(t.as_of.slice(0,10)),`${t.year} Q${t.quarter}`,gradeBadge(t.grade),t.coverage+'%',t.signals.map(s=>`${esc(s.title)}<br><small>최초 ${esc(s.first_observed.slice(0,10))}</small>`).join('<br>')]),true),null)},
  'stress':async()=>{const a={sales_decline:+$('#stress-sales').value/100,margin_decline:+$('#stress-margin').value/100,extra_dso:+$('#stress-dso').value,refinance_ratio:+$('#stress-refinance').value/100,...(state.stressAdvanced||{})};const r=await api(`/api/risk/${state.company}/stress?${qs()}`,a);$('#stress-results').innerHTML=r.status==='insufficient'?`<div class="gaps">자료 부족: ${r.missing.map(esc).join(', ')}</div>`:table(['향후 기간','추정 자금 잔액 (억원)','계산 범위'],r.points.map(p=>[p.months+'개월',p.balance===null?'평가 유보':num(p.balance/1e8),p.reason||p.assumption]))+`<p class="small muted">${r.caveats.map(esc).join('<br>')}</p>`},
@@ -196,7 +265,7 @@ const actions={
  'quality-compare':async()=>{const data=await Promise.all(state.companies.map(async c=>({c,records:await api(`/api/records/${c.id}?${qs({category:'quality'})}`)})));const groups={};data.forEach(({c,records})=>records.forEach(r=>{const p=r.payload;if(!['analyte','matrix','method','unit','metric_type'].every(k=>p[k]))return;const key=['analyte','matrix','method','unit','metric_type'].map(k=>p[k]).join(' / ');(groups[key]??=[]).push({name:c.name,value:p.value,source:r.document_id})}));showModal('동일 분석 조건의 품질 자료',Object.entries(groups).map(([key,rows])=>`<h3>${esc(key)}</h3>${table(['기업','공개 수치','근거'],rows.map(r=>[esc(r.name),num(r.value),sourceBtn(r.source)]),true)}`).join('')||empty('동일 조건 자료 미확보','분석 대상·매질·시험방법·단위·지표유형이 같은 자료가 필요합니다.'),null)},
  'compare-details':async()=>{const rows=[];for(const k of ['revenue','operating_margin','cfo','debt_ratio','net_debt']){const vals=state.comparison.filter(x=>x.data.values[k]!==null).map(x=>x.data.values[k]).sort((a,b)=>a-b);const median=vals.length?(vals[Math.floor((vals.length-1)/2)]+vals[Math.floor(vals.length/2)])/2:null;for(const {company:c,data:f} of state.comparison)rows.push([esc(c.name),esc(f.labels[k]),metric(f.values[k],k),metric(median,k),f.values[k]!==null&&median!==null?metric(f.values[k]-median,k):'미확인'])}showModal('선택 기업군 중앙값과 격차','<p class="small muted">등록한 관심 기업군 기준이며 업종 전체 통계가 아닙니다. 미확인 기업은 중앙값에서 제외됩니다.</p>'+table(['기업','지표','수치','선택군 중앙값','절대 격차'],rows,true),null)}
 };
-const analysisActions={'compare-operating':'비교 기업의 생산·연구개발 공시를 확인합니다.','reload':'선택 조건으로 자료를 분석합니다.','stress':'현금흐름 스트레스 시나리오를 계산합니다.','monitor':'재무위험 신호를 점검합니다.','risk-history':'과거 공개 시점의 위험을 비교합니다.','note-peer-compare':'주석 표의 비교 기준을 확인합니다.','company-search':'공식 기업을 검색합니다.','check-dart':'OpenDART 연결을 확인합니다.','dart-companies':'공식 기업 목록을 동기화합니다.','dart-financials':'선택 기간의 재무정보를 수집합니다.','modal-submit':'입력 자료를 확인하고 처리합니다.'};
+const analysisActions={'compare-operating':'비교 기업의 생산·연구개발 공시를 확인합니다.','reload':'선택 조건으로 자료를 분석합니다.','stress':'현금흐름 스트레스 시나리오를 계산합니다.','risk-refresh':'최근 공식 신용사건과 재무제표 주석을 확인합니다.','monitor':'재무위험 신호를 점검합니다.','risk-history':'과거 공개 시점의 위험을 비교합니다.','note-peer-compare':'주석 표의 비교 기준을 확인합니다.','company-search':'공식 기업을 검색합니다.','check-dart':'OpenDART 연결을 확인합니다.','dart-companies':'공식 기업 목록을 동기화합니다.','dart-financials':'선택 기간의 재무정보를 수집합니다.','modal-submit':'입력 자료를 확인하고 처리합니다.'};
 for(const [key,title] of Object.entries(analysisActions)){const work=actions[key];if(work)actions[key]=(...args)=>window.CIProgress.run(title,()=>work(...args))}
 document.addEventListener('click',async e=>{const el=e.target.closest('button,[data-route]');if(!el||el.disabled)return;const wasDisabled=el.disabled;try{el.disabled=true;
  if(el.dataset.route){if(!menus.some(m=>m[0]===el.dataset.route))return;if(state.dirty)await saveReport();state.route=el.dataset.route;await render();return}
@@ -228,13 +297,13 @@ const todayParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'A
 
 document.addEventListener('keydown',async e=>{if(e.key==='Enter'&&['company-query','company-search'].includes(e.target.id)){e.preventDefault();try{if(e.target.id==='company-query')await actions['search-company']();else await searchCompany()}catch(err){toast(err.message)}}});
 
-const baseRiskPage=riskPage;
-riskPage=async function(){const html=await baseRiskPage();const r=state.risk;const log=await api('/api/alerts?'+new URLSearchParams({demo:state.demo,company_id:state.company,scope:ctx().scope}));return html+riskAlertPanel(log,r.note_coverage)+panel('주석에서 추가 포착한 위험·부담',r.note_review?.length?r.note_review.map(f=>`<div class="panel-body"><h3>${esc(f.title)}</h3><p>${esc(f.fact)}</p><p>${esc(f.interpretation)}</p><p class="small muted">${esc(f.follow_up)} · 이 항목은 추가 검토 신호이며 위험등급 점수에 중복 가산하지 않습니다.</p>${f.source_ids.map(sourceBtn).join(' ')}</div>`).join(''):empty('현재 추출 범위에서 추가 신호 없음','미확보·미해석 주석의 위험 부재를 의미하지 않습니다.'))};
-
 function riskObservation(rule){
  const value=rule.observed;
  if(value==null)return '미확인';
  const won=x=>num(x/1e8,2)+'억원';
+ if(rule.code==='N07')return value['공시 문구'];
+ if(rule.code==='C03')return `유동비율 ${num(value['유동비율'],1)}% · ${value['기간']} 영업현금흐름 ${won(value['영업현금흐름'])} · 영업이익 ${won(value['영업이익'])}`;
+ if(typeof value==='string')return value;
  if(['N01','N02'].includes(rule.code))return `${won(value.previous)} → ${won(value.value)} · 비중 ${num(value.prior_ratio,2)}% → ${num(value.ratio,2)}%`;
  if(['N03','N04'].includes(rule.code))return `12개월 ${won(value.due)} / 전체 ${won(value.total)} (${num(value.ratio*100,1)}%)`;
  if(['N05','N06'].includes(rule.code))return `${value['현금 기준']} ${won(value['현금'])} / 지급액 ${won(value['12개월 지급액'])} (${num(value['비율'],2)}배)`;
@@ -253,7 +322,7 @@ function riskAlertPanel(log,coverage){
  const change=entry=>{
   try{return JSON.parse(entry.reason).join(' · ')||'현재 탐지 신호 없음'}catch{return entry.reason}
  };
- const detail=coverage?.total?`<p class="panel-body small muted">연간 주석 판정 ${coverage.evaluated}/${coverage.total}개 · 기본 재무지표 확보율과 별도로 표시합니다.</p>`:'';
+ const detail=coverage?.total?`<p class="panel-body small muted">주석 판정 ${coverage.evaluated}/${coverage.total}개 · 기본 재무지표 확보율과 별도로 표시합니다.</p>`:'';
  return panel('경보 이력',detail+table(['기록 시각','이전 등급','현재 등급','탐지 신호'],log.map(entry=>[
   entry.created_at.slice(0,10),entry.previous_grade||'첫 판정',entry.grade,change(entry)
  ])));
@@ -286,9 +355,33 @@ async function filingBlockDialog(){
 
 function workspaceBackupPanel(){
  return panel('작업공간 백업·복원',`<div class="panel-body">
-  <p class="small">수집 공시, 확인한 주석, 보고서 버전, 양식을 파일로 보관합니다. 재시작 뒤 같은 파일을 올리면 기존 자료를 보존하면서 백업 자료를 추가합니다.</p>
-  <div class="toolbar"><a class="textlink" href="/api/workspace/backup">백업 파일 내려받기</a><button data-action="workspace-restore">백업 파일 복원</button></div>
+  <p class="small">공시, 주석, 보고서, 위험평가와 경보 이력을 파일로 보관합니다.</p>
+  <div class="backup-controls">
+   <label>시작 연도<input id="backup-start" type="number" min="1990" max="2100" value="${Math.max(1990,ctx().year-4)}"></label>
+   <label>종료 연도<input id="backup-end" type="number" min="1990" max="2100" value="${ctx().year}"></label>
+   <button data-action="workspace-subset">선택 기업 백업</button>
+   <button data-action="workspace-all">전체 백업</button>
+   <button data-action="workspace-restore">백업 복원</button>
+  </div>
  </div>`);
+}
+
+async function downloadWorkspaceBackup(selected){
+ const start_year=Number($('#backup-start').value),end_year=Number($('#backup-end').value);
+ if(selected&&(!start_year||!end_year||start_year>end_year||start_year<1990||end_year>2100)){
+  throw Error('백업할 시작 연도와 종료 연도를 확인하십시오.');
+ }
+ const query=selected?'?'+new URLSearchParams({company_id:state.company,start_year,end_year}):'';
+ const response=await fetch('/api/workspace/backup'+query);
+ if(!response.ok){
+  const error=await response.json().catch(()=>null);
+  throw Error(error?.detail||'백업 요청을 확인하십시오.');
+ }
+ const download=document.createElement('a');
+ download.href=URL.createObjectURL(await response.blob());
+ download.download=`ci-studio-${selected?companyName()+'-'+start_year+'-'+end_year:'전체'}.ci-backup.gz`;
+ download.click();
+ setTimeout(()=>URL.revokeObjectURL(download.href),1000);
 }
 
 function workspaceRestoreDialog(){
@@ -299,7 +392,7 @@ function workspaceRestoreDialog(){
   const data=await response.json();
   if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'백업 복원 요청을 확인하십시오.');
   closeModal();await loadCompanies();await render();
-  toast(data.status==='already_restored'?'이미 복원한 백업입니다.':`복원 완료 · 공시 ${data.counts.documents}건 · 보고서 ${data.counts.reports}건 추가`);
+  toast(data.status==='already_restored'?'이미 복원한 백업입니다.':`복원 완료 · 공시 ${data.counts.documents}건 · 보고서 ${data.counts.reports}건 · 경보 ${data.counts.alerts||0}건 추가`);
  });
 }
 
@@ -315,9 +408,20 @@ function riskReplayDialog(){
    api(replay?'/api/backtest/replay':'/api/backtest',replay?{scope:ctx().scope,samples:raw.samples||raw}:raw));
   const rows=r.details.map(item=>[esc(item.company_id),esc(item.as_of),esc(item.grade||'—'),
    item.event_source_id?sourceBtn(item.event_source_id):esc(item.event_date||'—'),
-   esc(item.excluded||((item.alert?'경보 발생':'경보 없음')+' · '+(item.positive_365d?'사건 발생':'미발생 검토')))]);
-  $('#backtest-results').innerHTML=`<p class="small">${esc(r.method||r.note)}</p>
-   <p class="small">탐지율 ${r.recall==null?'평가 표본 부족':num(r.recall*100,1)+'%'} · 오경보율 ${r.false_positive_rate==null?'평가 표본 부족':num(r.false_positive_rate*100,1)+'%'}</p>`+
-   table(['기업','공개 기준일','위험등급','사건 근거','판정'],rows,true);
+   esc(item.excluded||(item.alert?'경보 발생':'경보 없음')),
+   esc(item.note_alert==null?'판정 자료 없음':item.note_alert?(item.note_signal_codes||[]).join(', ')||'탐지':'미탐지')]);
+  const percent=value=>value==null?'표본 부족':num(value*100,1)+'%';
+  const metrics=[['종합등급 경계·심각',r.aggregate_grade],['개별 주석 위험신호',r.note_alerts]].map(([label,item])=>[
+   label,item.eligible,percent(item.recall),percent(item.false_positive_rate),item.lead_days.length?item.lead_days.join(', ')+'일':'—']);
+  $('#backtest-results').innerHTML=`<p class="small">${esc(r.method||r.note)}</p>`+
+   table(['평가 기준','표본','탐지율','오경보율','사건까지 기간'],metrics)+
+   table(['기업','공개 기준일','위험등급','사건 근거','등급 판정','주석 판정'],rows,true);
+
  });
 }
+
+function updateQuarterInput(){
+ $('#quarter').disabled=$('#period').value==='annual';
+}
+$('#period').addEventListener('change',updateQuarterInput);
+updateQuarterInput();

@@ -129,6 +129,11 @@ class Financials:
             if quarter==4:
                 annual=self.get(metric,year,4,'ytd')
                 if annual is not None:return annual
+            periods=((year,quarter),(year-1,quarter),(year-1,4))
+            annual_inputs=[self.index.get((metric,y,q,'ytd')) for y,q in periods]
+            if quarter<4 and all(fact is not None and fact['value'] is not None for fact in annual_inputs):
+                current_ytd,previous_ytd,previous_annual=(self.get(metric,y,q,'ytd') for y,q in periods)
+                return current_ytd+previous_annual-previous_ytd
             return plus(*(self.value(metric,*shift(year,quarter,-i),'quarter') for i in range(4)))
         direct = self.get(metric,year,quarter,'quarter')
         if direct is not None:

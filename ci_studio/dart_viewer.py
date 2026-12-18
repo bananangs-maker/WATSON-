@@ -32,6 +32,12 @@ def viewer_sections(page, receipt):
         yield title, fields
 
 
+    # Exchange notices use one literal HTML view rather than a DART XML TOC.
+    html_views=set(re.findall(r'viewDoc\("'+re.escape(receipt)+r'",\s*"(\d{1,14})",\s*"0",\s*"0",\s*"0",\s*"HTML"',page))
+    if len(html_views)==1:
+        yield '',{'rcpNo':receipt,'dcmNo':html_views.pop(),'eleId':'0','offset':'0','length':'0','dtd':'HTML'}
+
+
 STATEMENTS = {
     '재무상태표': 'BS', '대차대조표': 'BS',
     '포괄손익계산서': 'CIS', '손익계산서': 'IS', '현금흐름표': 'CF',

@@ -19,7 +19,7 @@ function benchmarkForm(){
   <div class="filing-filters">
    <label>분석 범위<select id="benchmark-length"><option value="3">3개년</option><option value="5" selected>5개년</option><option value="10">10개년</option></select></label>
    <button class="primary" data-action="benchmark-run">선택 기업 비교</button>
-   ${state.demo?'':'<button data-action="benchmark-fill">비어 있는 공시 수집</button>'}
+   ${state.demo?'':'<button data-action="benchmark-fill">미확보 공시 수집</button><button data-action="benchmark-recheck">정정공시 확인</button>'}
   </div>
   <p class="small muted">관심기업 2~5개를 선택합니다. 위의 기준연도·공개 기준일·연결/별도 범위로 연간 실적을 비교합니다.</p>
   <div class="section-list">${checklist}</div>
@@ -72,10 +72,10 @@ function benchmarkView(data,key,commonOnly,year){
   const change=point&&prior&&!changedBasis?point.value-prior.value:null;
   const rd=company.operations.find(item=>item.year===year)?.rd_ratio_scope;
   const basisHint=key==='official_rd_ratio'&&rd&&data.scope!==rd?'공시 연구개발비율은 '+(rd==='OFS'?'별도':'연결')+' 기준':null;
-  const lack=basisHint||data.missing[key]||'공식 수치 또는 산식의 필수 입력 미확보';
+  const lack=latest.revision_pending?'정정 수치 미확보':basisHint||data.missing[key]||'공식 수치 또는 산식의 필수 입력 미확보';
   return [esc(company.name),benchmarkPoint(company.company_id,point,indicator.unit,pointLabel(company)),
    esc(change==null?'—':signedValue(change,scale==='원'?'억원':scale,scale==='원'?1e8:1)),
-   esc(point?(changedBasis?'중단영업 표시 변경 · 전기 변화 미산출':latest.discontinued?'확인 · 중단영업 공시 있음':'확인'):lack)];
+   (latest.revision_pending?`<a class="textlink" href="${esc(latest.revision_pending.url)}" target="_blank" rel="noopener noreferrer">${esc(lack)}</a>`:esc(point?(changedBasis?'중단영업 표시 변경 · 전기 변화 미산출':latest.discontinued?'확인 · 중단영업 공시 있음':'확인'):lack))];
  });
  const graph=available?chart(data.years.map(String),lines,indicator.label+' 추이',displayUnit):
   '<p class="small muted">선택한 조건의 공통 관측값이 없습니다. 기업별 확보값 보기에서 보유한 구간을 확인할 수 있습니다.</p>';
@@ -140,17 +140,32 @@ async function runBenchmark(request=benchmarkRequest()){
  output.innerHTML=`<div class="filing-filters form-line">
    <label>지표<select id="benchmark-metric">${Object.entries(result.indicators).map(([key,value])=>`<option value="${esc(key)}">${esc(value.label)}</option>`).join('')}</select></label>
    <label>상세 연도<select id="benchmark-year">${result.years.map(year=>`<option ${year===request.end_year?'selected':''}>${year}</option>`).join('')}</select></label>
+   <button data-action="benchmark-report">이 지표로 보고서 작성</button>
    <label><span><input id="benchmark-common-periods" type="checkbox" checked> 모든 선택 기업이 확인된 연도만 차트에 표시</span></label>
   </div><div id="benchmark-view"></div>`;
  redrawBenchmark();
 }
 
-async function fillBenchmark(){
+async function saveBenchmarkReport(){
+ const data=state.benchmarkData;
+ if(!data)throw Error('기업 비교를 먼저 실행하십시오.');
+ const ids=data.companies.map(company=>company.company_id);
+ const base=ids.includes(state.company)?state.company:ids[0];
+ const report=await api('/api/reports',{company_id:base,peer_ids:ids.filter(id=>id!==base),
+  start_year:data.years[0],end_year:data.years.at(-1),as_of:data.as_of,scope:data.scope,
+  exclude_news:true,sections:['comparison'],benchmark_metric:$('#benchmark-metric').value,
+  benchmark_common_only:$('#benchmark-common-periods').checked});
+ state.company=base;state.report=report;state.dirty=false;state.route='reports';
+ $('#company').value=base;
+ await render();
+}
+
+async function fillBenchmark(recheck=false){
  if(state.benchmarkCollection)throw Error('비교 기업 공시 수집이 진행 중입니다.');
  const request=benchmarkRequest();
  if(request.demo)throw Error('실제 기업의 공시를 선택하십시오.');
  const count=request.company_ids.length;
- const progress=window.CIProgress.begin('비교 기업 공시 수집',{kind:'job',total:count,completed:0});
+ const progress=window.CIProgress.begin(recheck?'비교 기업 정정공시 확인':'비교 기업 공시 수집',{kind:'job',total:count,completed:0});
  const results=[];
  state.benchmarkCollection=true;
  try{
@@ -160,7 +175,7 @@ async function fillBenchmark(){
    try{
     const {job_id}=await api('/api/dart/collect/start',{
      company_id,start_year:request.start_year,end_year:request.end_year,scope:request.scope,
-     quarter:4,include_notes:true,include_business:true,only_missing:true
+     quarter:4,as_of:request.as_of,include_notes:true,include_business:true,only_missing:!recheck,recheck
     });
     let job;
     do{
@@ -169,8 +184,11 @@ async function fillBenchmark(){
      window.CIProgress.update(progress,{detail:name+' · '+(job.detail.current_year||request.end_year)+'년 공시 확인',rows:results,completed:results.length});
     }while(job.status==='running');
     const outcome=job.detail?.results||[];
-    const complete=outcome.filter(r=>['collected','reused'].includes(r.status)&&!r.notes_error&&!r.business?.gaps?.length).length;
-    const message=job.detail?.reason||`${complete}/${request.end_year-request.start_year+1}개년 확인`;
+    const complete=outcome.filter(r=>['collected','reused'].includes(r.status)&&!r.coverage?.gaps?.length&&!r.notes_error&&!r.business?.gaps?.length).length;
+    const changed=outcome.filter(r=>r.revision?.changed).length;
+    const outstanding=outcome.filter(r=>r.coverage?.gaps?.length||r.reason||r.notes_error||r.business?.gaps?.length);
+    const detail=outstanding.map(r=>`${r.year}년 ${(r.coverage?.gaps||[]).join(', ')||r.reason||r.notes_error||r.business.gaps.join(', ')}`).join(' · ');
+    const message=job.detail?.reason||`${complete}/${request.end_year-request.start_year+1}개년 확인${recheck?' · 접수번호 변경 '+changed+'건':''}${detail?' · '+detail:''}`;
     results.push({label:name,value:message,error:complete===0});
    }catch(error){
     results.push({label:name,value:error.message,error:true});

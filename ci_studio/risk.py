@@ -2,9 +2,10 @@
 import hashlib
 import json
 from .finance import div, minus, shift
+from . import credit_events
 from .filing_risk import rules as disclosure_rules
 
-VERSION='rules-0.2'
+VERSION='rules-0.3'
 DEFAULT = {'weights':{'liquidity':25,'cashflow':25,'debt':20,'working_capital':10,'investment':10,'accounting':10},
  'thresholds':{'cash_coverage':0.5,'current_ratio':100,'interest_coverage':1,'net_debt_ebitda':5,
                'receivables_gap':20,'inventory_gap':20,'minimum_coverage':0.6,
@@ -17,6 +18,21 @@ def config_with_defaults(config=None):
     config = config or DEFAULT
     return {'weights': DEFAULT['weights'] | config['weights'],
             'thresholds': DEFAULT['thresholds'] | config['thresholds']}
+
+
+def validate_config(payload):
+    if not isinstance(payload,dict) or not isinstance(payload.get('weights'),dict) or not isinstance(payload.get('thresholds'),dict):
+        raise ValueError('위험 설정의 항목을 확인하십시오.')
+    if set(payload.get('weights',{}))!=set(DEFAULT['weights']):raise ValueError('가중치 영역 불일치')
+    required=set(DEFAULT['thresholds'])-{'overdue_ratio_pp','valuation_ratio_pp','maturity_share'}
+    submitted=set(payload.get('thresholds',{}))
+    if not required<=submitted<=set(DEFAULT['thresholds']):raise ValueError('임계값 항목 불일치')
+    payload=config_with_defaults(payload)
+    if any(type(v) not in (int,float) or not 0<=v<=100 for v in payload['weights'].values()) or sum(payload['weights'].values())!=100:raise ValueError('가중치는 0~100, 합계 100 필요')
+    if any(type(v) not in (int,float) or not 0<v<=1000 for v in payload['thresholds'].values()):raise ValueError('임계값 범위 확인')
+    if any(payload['thresholds'][key]>1 for key in ('minimum_coverage','maturity_share')):raise ValueError('확보율과 만기 집중 임계값은 0~1')
+    if any(payload['thresholds'][key]>100 for key in ('overdue_ratio_pp','valuation_ratio_pp')):raise ValueError('비중 변화 임계값은 0~100%p')
+    return payload
 
 
 def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
@@ -37,6 +53,20 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
     rule('C01','cashflow','4분기 연속 영업현금흐름 적자',known,known and all(x<0 for x in cfos),85,cfos,'개별 분기 CFO < 0, 연속 4회',sorted(set(s for x in quarters for s in x['source_ids'])))
     rule('C02','cashflow','이익과 현금흐름 괴리',v['operating_profit'] is not None and v['cfo'] is not None,
          v['operating_profit'] is not None and v['cfo'] is not None and v['operating_profit']>0 and v['cfo']<0,65,{'영업이익':v['operating_profit'],'CFO':v['cfo']},'TTM 영업이익 > 0 & TTM CFO < 0')
+    cash_loss=v
+    period='최근 12개월'
+    cash_sources=r['source_ids']
+    if quarter<4 and (v['cfo'] is None or v['operating_profit'] is None):
+        ytd=fin.report(year,quarter,'ytd')
+        cash_loss=ytd['values']
+        cash_sources=ytd['source_ids']
+        period=f'{quarter}분기 누적'
+    cfo,operating=cash_loss['cfo'],cash_loss['operating_profit']
+    cash_loss_known=cr is not None and cfo is not None and operating is not None
+    rule('C03','cashflow','영업손실·현금 유출과 유동성 부족 동시 발생',cash_loss_known,
+         cash_loss_known and cr<t['current_ratio'] and cfo<0 and operating<0,90,
+         {'유동비율':cr,'기간':period,'영업현금흐름':cfo,'영업이익':operating},
+         f"유동비율 < {t['current_ratio']}%, 같은 공시 기간 영업현금흐름·영업이익 모두 적자",cash_sources)
     ic=v['interest_coverage']; nd=v['net_debt_ebitda']
     rule('D01','debt','영업이익의 이자비용 미충당',ic is not None,ic is not None and ic<t['interest_coverage'],75,ic,f"이자보상배율 < {t['interest_coverage']}")
     rule('D02','debt','현금창출력 대비 순차입 과다',nd is not None,nd is not None and nd>t['net_debt_ebitda'],60,nd,f"순차입금/TTM EBITDA > {t['net_debt_ebitda']}; EBITDA≤0 별도 검토")
@@ -57,9 +87,10 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
             p=note['payload']
             if p['group'] in GROUPS:
                 rule(p['code'],p['group'],p['title'],True,True,p['severity'],p['observed'],p['criterion'],[note['document_id']])
+                rules[-1]['origin']='note'
     financial_rules = rules[:]
     annual_notes = disclosure_rules(analysis,t) if analysis and 'risk_observations' in analysis else []
-    rules.extend(annual_notes)
+    rules.extend(row|{'origin':'note'} for row in annual_notes)
     area={}
     for group in GROUPS:
         available=[x for x in rules if x['group']==group and x['evaluable']]
@@ -77,15 +108,32 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
         if (any(x['triggered'] and x['group']=='liquidity' for x in rules)
             and any(x['triggered'] and x['group']=='cashflow' for x in rules)):
             grade=max([grade,'경계'],key=GRADE_ORDER.get)
-    events=[x for x in records if x['category']=='event' and x['payload'].get('event_type') in ('default','rehabilitation') and x['state']=='확인' and x['source_type'] in ('기업 공시','공공기관 공식 데이터')]
+    credit=credit_events.confirmed(records)
+    events=[entry for entry in credit if entry['payload']['event_type'] in credit_events.OUTCOME_TYPES]
+    timeline=[entry['payload']|{'document_id':entry.get('document_id'),'published_on':entry['payload'].get('published_on') or entry.get('published_at','')[:10]} for entry in reversed(credit)]
+    # A confirmed filing about a distressed obligation has its own evidence and
+    # remains visible even when incomplete accounts defer the aggregate grade.
+    credit_alerts={}
+    for entry in credit:
+        p=entry['payload']
+        if p['event_type'] not in ('covenant_breach','acceleration'):
+            continue
+        code='E01' if p['event_type']=='covenant_breach' else 'E02'
+        credit_alerts[code]=(code,p,entry['document_id'])
+    for code,p,document_id in credit_alerts.values():
+        rule(code,'debt',p['title'],True,True,95,p.get('evidence') or p.get('occurred_at'),
+             '회사의 공식 사건 공시', [document_id])
+        rules[-1]['origin']='credit'
+    signals=[x for x in rules if x['triggered']]
+    urgent=[s['code'] for s in signals if s['code'] in ('N07','C03','A01','E01','E02')]
     result={'version':VERSION,'grade':grade,'score':score,'coverage':round(coverage*100,1),
-      'areas':area,'rules':rules,'signals':[x for x in rules if x['triggered']],
-      'event_state':events[-1]['payload'] if events else None,
+      'areas':area,'rules':rules,'signals':signals,'urgent_codes':urgent,
+      'credit_timeline':timeline,'event_state':events[-1]['payload']|{'document_id':events[-1].get('document_id')} if events else None,
       'config':config,'note_coverage':{'evaluated':sum(r['evaluable'] for r in annual_notes),'total':len(annual_notes)},'context':{'year':year,'quarter':quarter,'scope':fin.facts[0]['scope'] if fin.facts else None},
       'limitations':['실증 검증 전 초기 규칙 모델', '위험점수는 부도확률이 아닙니다.',
         '미확인·추정·사용자 입력·뉴스 자료는 확정 재무위험 산식에서 제외됩니다.',
         '표본 기반 오경보율·탐지율·업종 임계값 검증은 아직 수행하지 않았습니다.']}
-    result['fingerprint']=hashlib.sha256(json.dumps({'values':v,'evidence':r['source_ids'],'rules':rules,'events':events,'config':config,'year':year,'quarter':quarter},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    result['fingerprint']=hashlib.sha256(json.dumps({'values':v,'evidence':r['source_ids'],'rules':rules,'events':credit,'config':config,'year':year,'quarter':quarter},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     return result
 
 
@@ -122,7 +170,8 @@ def stress(v,maturities,assumptions):
 
 def backtest(samples):
     """One independent evaluation per entity/cutoff. Reject post-event cutoffs."""
-    seen=set(); tp=fp=tn=fn=0; leads=[]; details=[]
+    seen=set(); details=[]
+    grade_rows=[]; note_rows=[]
     from datetime import date
     for s in samples:
         identity=(s['company_id'],s['as_of'])
@@ -140,14 +189,27 @@ def backtest(samples):
         positive=event is not None and 0<(event-cutoff).days<=365 and event<=observed
         if not positive and not complete:
             details.append({**s,'excluded':'365일 추적 미완료'}); continue
-        alert=GRADE_ORDER.get(s['grade'],-1)>=GRADE_ORDER['경계']
-        if s['grade']=='평가 유보':
-            details.append({**s,'excluded':'평가 유보'}); continue
-        if positive and alert: tp+=1; leads.append((event-cutoff).days)
-        elif positive: fn+=1
-        elif alert: fp+=1
-        else: tn+=1
-        details.append({**s,'positive_365d':positive,'alert':alert})
-    return {'tp':tp,'fp':fp,'tn':tn,'fn':fn,'recall':div(tp,tp+fn),'false_positive_rate':div(fp,fp+tn),
-        'lead_days':leads,'details':details,'horizon_days':365,
-        'note':'사용자가 제공한 결과 표본 집계. 실증 검증 완료 또는 통계적 보정의 근거가 아닙니다.'}
+        deferred=s['grade']=='평가 유보'
+        grade_alert=GRADE_ORDER.get(s['grade'],-1)>=GRADE_ORDER['경계']
+        note_alert=bool(s.get('note_signal_codes'))
+        have_notes=note_alert or bool(s.get('note_evaluated'))
+        lead=(event-cutoff).days if positive else None
+        if not deferred:
+            grade_rows.append((positive,grade_alert,lead))
+        if have_notes:
+            note_rows.append((positive,note_alert,lead))
+        detail={**s,'positive_365d':positive,'alert':grade_alert,'note_alert':note_alert if have_notes else None}
+        if deferred:detail['excluded']='평가 유보'
+        details.append(detail)
+
+    def counts(rows):
+        tp=sum(positive and alert for positive,alert,_ in rows)
+        fp=sum(not positive and alert for positive,alert,_ in rows)
+        tn=sum(not positive and not alert for positive,alert,_ in rows)
+        fn=sum(positive and not alert for positive,alert,_ in rows)
+        return {'tp':tp,'fp':fp,'tn':tn,'fn':fn,'recall':div(tp,tp+fn),'false_positive_rate':div(fp,fp+tn),
+                'lead_days':[lead for positive,alert,lead in rows if positive and alert],
+                'eligible':len(rows)}
+    grades=counts(grade_rows)
+    return grades|{'aggregate_grade':grades,'note_alerts':counts(note_rows),'details':details,'horizon_days':365,
+        'note':'입력한 표본에서 기준일 이후 365일을 평가합니다. 주석 평가는 개별 주석 규칙을 검증할 근거가 있는 시점만 집계합니다.'}

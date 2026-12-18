@@ -10,13 +10,73 @@ import uuid
 from . import db, note_analysis
 from .models import DocumentIn, FactIn, RecordIn
 
-FORMAT = 'CI Studio workspace v1'
+LEGACY_FORMAT = 'CI Studio workspace v1'
+FORMAT = 'CI Studio workspace v2'
 COMPRESSED_LIMIT = 8_000_000
 CONTENT_LIMIT = 48_000_000
-TABLES = ('companies','documents','facts','records','notes','note_datasets','templates','reports','report_versions')
+LEGACY_TABLES = ('companies','documents','facts','records','notes','note_datasets','templates','reports','report_versions')
 
 
-def snapshot():
+TABLES = (*LEGACY_TABLES,'risk_runs','alerts')
+
+
+def evidence_ids(value):
+    if isinstance(value,list):
+        for item in value:
+            yield from evidence_ids(item)
+    elif isinstance(value,dict):
+        if isinstance(value.get('document_id'),int):
+            yield value['document_id']
+        yield from value.get('source_ids',[])
+        for item in value.values():
+            yield from evidence_ids(item)
+
+
+def subset(conn, company_id, start, end):
+    if not conn.execute('SELECT 1 FROM companies WHERE id=?',(company_id,)).fetchone():
+        raise ValueError('백업할 기업을 찾을 수 없습니다.')
+    if not 1990<=start<=end<=2100:
+        raise ValueError('백업할 시작·종료 연도를 확인하십시오.')
+    report_filter="""SELECT DISTINCT r.id FROM reports r JOIN report_versions v ON v.report_id=r.id
+        WHERE r.company_id=? AND json_extract(v.context,'$.start_year')<=? AND json_extract(v.context,'$.end_year')>=?"""
+    report_ids=json.dumps([row[0] for row in conn.execute(report_filter,(company_id,end,start))])
+    risk_filter="company_id=? AND json_extract(context,'$.year') BETWEEN ? AND ?"
+    risk_args=(company_id,start,end)
+    refs=set()
+    peers={company_id}
+    for context,sections,source_ids in conn.execute(
+        'SELECT context,sections,source_ids FROM report_versions WHERE report_id IN (SELECT value FROM json_each(?))',(report_ids,)):
+        refs.update(json.loads(source_ids))
+        refs.update(evidence_ids(json.loads(sections)))
+        peers.update(json.loads(context).get('peer_ids',[]))
+    for result, in conn.execute('SELECT result FROM risk_runs WHERE '+risk_filter,risk_args):
+        refs.update(evidence_ids(json.loads(result)))
+    period=(company_id,f'{start}-01-01',f'{end}-12-31')
+    docs=conn.execute("""WITH RECURSIVE scoped(id) AS (
+        SELECT id FROM documents WHERE company_id=? AND reference_date BETWEEN ? AND ?
+        UNION SELECT value FROM json_each(?)
+        UNION SELECT d2.id FROM documents d2 JOIN documents d1
+          ON d1.company_id=d2.company_id AND d1.scope=d2.scope AND substr(d1.external_id,1,14)=substr(d2.external_id,1,14)
+         WHERE length(d1.external_id)>=14 AND substr(d1.external_id,1,14) NOT GLOB '*[^0-9]*'
+           AND d1.company_id=? AND d1.reference_date BETWEEN ? AND ?
+        UNION SELECT d.revision_of FROM scoped s JOIN documents d ON d.id=s.id WHERE d.revision_of IS NOT NULL)
+        SELECT d.id,d.company_id FROM scoped s JOIN documents d ON d.id=s.id""",(*period,json.dumps(list(refs)),*period)).fetchall()
+    document_ids=json.dumps([row[0] for row in docs])
+    peers.update(row[1] for row in docs if row[1] is not None)
+    in_list=' IN (SELECT value FROM json_each(?))'
+    return {'companies':('id'+in_list,(json.dumps(sorted(peers)),)),
+            'documents':('id'+in_list,(document_ids,)),
+            **dict.fromkeys(('facts','records','notes','note_datasets'),('document_id'+in_list,(document_ids,))),
+            'templates':('id IN (SELECT template_id FROM reports WHERE id'+in_list+')',(report_ids,)),
+            'reports':('id'+in_list,(report_ids,)),
+            'report_versions':('report_id'+in_list,(report_ids,)),
+            'risk_runs':(risk_filter,risk_args),
+            'alerts':('company_id=? AND (substr(created_at,1,4) BETWEEN ? AND ? OR fingerprint IN '
+                      '(SELECT fingerprint FROM risk_runs WHERE '+risk_filter+'))',
+                      (company_id,str(start),str(end),*risk_args))}
+
+
+def snapshot(company_id=None,start_year=None,end_year=None):
     output = io.BytesIO()
     length = 0
     with db.connection() as conn, gzip.GzipFile(fileobj=output,mode='wb',mtime=0) as archive:
@@ -27,21 +87,24 @@ def snapshot():
             raw = text.encode('utf-8')
             length += len(raw)
             if length > CONTENT_LIMIT:
-                raise ValueError('백업 원본 48MB 한도를 초과했습니다.')
+                raise ValueError('백업 원본 48MB 한도를 초과했습니다. 기업과 기간을 좁혀 내려받으십시오.')
             archive.write(raw)
 
-        write('{"format":' + json.dumps(FORMAT) + ',"tables":{')
+        filter_company=("watched=1 OR profile!='{}' OR id IN (SELECT company_id FROM documents UNION "
+                        "SELECT company_id FROM reports UNION SELECT company_id FROM risk_runs UNION "
+                        "SELECT company_id FROM alerts UNION SELECT value FROM report_versions JOIN json_each(context,'$.peer_ids'))")
+        filters=subset(conn,company_id,start_year,end_year) if company_id else {'companies':(filter_company,())}
+        config=conn.execute("SELECT value FROM settings WHERE key='risk_config'").fetchone()
+        write('{"format":' + json.dumps(FORMAT) + ',"risk_config":'+(config[0] if config else 'null')+',"tables":{')
         for index,table in enumerate(TABLES):
             write((',' if index else '')+json.dumps(table)+':[')
-            query='SELECT * FROM '+table
-            if table=='companies':
-                query+=" WHERE watched=1 OR profile!='{}' OR id IN (SELECT company_id FROM documents UNION SELECT company_id FROM reports UNION SELECT value FROM report_versions JOIN json_each(context,'$.peer_ids'))"
-            for i,row in enumerate(conn.execute(query+' ORDER BY id')):
+            where,args=filters.get(table,('1=1',()))
+            for i,row in enumerate(conn.execute(f'SELECT * FROM {table} WHERE {where} ORDER BY id',args)):
                 write((',' if i else '')+json.dumps(dict(row),ensure_ascii=False,allow_nan=False))
             write(']')
         write('}}')
     if output.tell()>COMPRESSED_LIMIT:
-        raise ValueError('압축 백업 8MB 한도를 초과했습니다.')
+        raise ValueError('압축 백업 8MB 한도를 초과했습니다. 기업과 기간을 좁혀 내려받으십시오.')
     return output.getvalue()
 
 
@@ -56,16 +119,16 @@ def decode(payload):
         unpacked=json.loads(raw)
     except (OSError,EOFError,RecursionError,UnicodeError,json.JSONDecodeError):
         raise ValueError('CI Studio 백업 파일을 읽을 수 없습니다.') from None
-    if not isinstance(unpacked,dict) or unpacked.get('format')!=FORMAT:
+    if not isinstance(unpacked,dict) or unpacked.get('format') not in (FORMAT,LEGACY_FORMAT):
         raise ValueError('지원하는 CI Studio 백업 형식이 아닙니다.')
     tables=unpacked.get('tables')
-    if not isinstance(tables,dict) or set(tables)!=set(TABLES):
+    if not isinstance(tables,dict) or set(tables)!=set(TABLES if unpacked['format']==FORMAT else LEGACY_TABLES):
         raise ValueError('백업 항목이 완전하지 않습니다.')
-    return tables, hashlib.sha256(raw).hexdigest()
+    return {key:tables.get(key,[]) for key in TABLES},hashlib.sha256(raw).hexdigest(),unpacked.get('risk_config')
 
 
 def restore(payload, validate_blocks):
-    tables,fingerprint=decode(payload)
+    tables,fingerprint,config=decode(payload)
     with db.connection() as conn:
         conn.execute('BEGIN IMMEDIATE')
         stamp='workspace-backup:'+fingerprint
@@ -179,8 +242,16 @@ def restore(payload, validate_blocks):
                         row['context']=json.dumps(context,ensure_ascii=False)
                         row['sections']=json.dumps(sections,ensure_ascii=False)
                         row['source_ids']=json.dumps([ids['documents'][ref] for ref in json.loads(row['source_ids']) if ref in ids['documents']])
+                    elif table=='risk_runs':
+                        row['result']=json.dumps(patch_sources(json.loads(row['result'])),ensure_ascii=False)
+                        fields=('company_id','as_of','context','fingerprint')
+                    elif table=='alerts':
+                        fields=('company_id','context','fingerprint')
                     save(table,original,row,fields)
         except (ValueError,KeyError,TypeError,sqlite3.IntegrityError,RecursionError) as exc:
             raise ValueError('백업의 자료 구조나 원문 참조를 확인할 수 없습니다. 기존 자료는 보존했습니다.') from exc
+        if config is not None and not conn.execute("SELECT 1 FROM settings WHERE key='risk_config'").fetchone():
+            from .risk import validate_config
+            conn.execute("INSERT INTO settings(key,value) VALUES('risk_config',?)",(json.dumps(validate_config(config)),))
         conn.execute('INSERT INTO settings(key,value) VALUES(?,?)',(stamp,json.dumps(db.now())))
     return {'status':'restored','counts':counts}

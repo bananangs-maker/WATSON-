@@ -89,6 +89,13 @@ def records(company_id,as_of,exclude_news=True,demo=False,scope=None):
     return list(latest.values())
 
 
+def additional_credit_records(company_id,as_of,demo,scope):
+    if scope!='CFS':
+        return []
+    return [record for record in records(company_id,as_of,True,demo,'OFS')
+            if record['provider'] in ('DART 신용사건 원문','DART 공시 목록') and record['category']=='event']
+
+
 def financials(company_id,as_of,scope='CFS',exclude_news=True,demo=False,strict=False):
     return Financials(facts(company_id,as_of,scope,exclude_news,demo,strict))
 

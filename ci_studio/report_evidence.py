@@ -124,6 +124,67 @@ def filing_blocks(analysis):
     return selections
 
 
+def benchmark_blocks(data, metrics, common_only):
+    blocks={}
+    companies=data['companies']
+    names=[company['name'] for company in companies]
+    years=data['years']
+    scope='연결' if data['scope']=='CFS' else '별도'
+    for key in metrics:
+        indicator=data['indicators'][key]
+        label=indicator['label']
+        unit='억원' if indicator['unit']=='원' else indicator['unit']
+        scale=1e8 if indicator['unit']=='원' else 1
+        checks=data['coverage'][key]
+        points=[[row['metrics'].get(key) for row in company['series']] for company in companies]
+        cells=[]
+        chart_cells=[]
+        categories=[]
+        values=[[] for _ in companies]
+        rows=[]
+        breaks=False
+        for index,year in enumerate(years):
+            include=not common_only or checks[index]['common']
+            # Native charts break at an empty category. All lines stop at a
+            # basis transition so no interpolated values enter the workbook.
+            if index and any(c['series'][index]['discontinued']!=c['series'][index-1]['discontinued']
+                             for c in companies):
+                categories.append('')
+                for line in values:line.append(None)
+                breaks=True
+            categories.append(str(year))
+            row=[str(year)]
+            for line,company,observations in zip(values,companies,points):
+                point=observations[index]
+                value=round(point['value']/scale,2) if point is not None else None
+                line.append(value if include else None)
+                row.append(value if value is not None else '미확인')
+                if point:
+                    for ref in point['evidence_ids']:
+                        item=company['evidence'][ref]
+                        observations_cells=[{'document_id':cell['document_id'],'year':cell['year'],
+                             'label':company['name']+' '+item['label'],'receipt':cell.get('receipt',''),
+                             'locator':cell['locator']} for cell in item.get('cells',[item])]
+                        cells.extend(observations_cells)
+                        if include:chart_cells.extend(observations_cells)
+            rows.append(row+[f"{checks[index]['available']}/{len(companies)}"])
+        description=f"{scope} 기준 · 공개 기준일 {data['as_of']} · {indicator['definition']}"
+        def metadata(title, refs):
+            unique=[dict(items) for items in dict.fromkeys(tuple(cell.items()) for cell in refs)]
+            return {'title':title,'classification':'calculated','description':description,
+                    'source_ids':sorted({cell['document_id'] for cell in unique}),'evidence_cells':unique}
+        blocks[f'benchmark_{key}_table']={'type':'table','headers':['연도',*(name+' ('+unit+')' for name in names),'확보 기업'],
+                                         'rows':rows,**metadata(label+' 기업 비교',cells)}
+        if chart_cells:
+            chart={'type':'chart','chart_kind':'line','categories':categories,
+                   'series':[{'name':name,'values':line} for name,line in zip(names,values)],
+                   **metadata(label+' 기업별 추이 ('+unit+')',chart_cells)}
+            chart['description']+=' · '+('모든 기업의 관측값이 있는 연도 표시' if common_only else '기업별 확보값 표시')
+            if breaks:chart['description']+=' · 중단영업 표시 변경 구간에서 선을 끊음'
+            blocks[f'benchmark_{key}_chart']=chart
+    return blocks
+
+
 def location_lines(block):
     """Stable, deduplicated source addresses for screen and document output."""
     return list(dict.fromkeys(

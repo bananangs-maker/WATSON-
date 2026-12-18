@@ -71,6 +71,8 @@ def draft_sections(ctx,template_sections=None):
     docs=documents(cid,asof,exclude,demo)
     docs=[d for d in docs if d['scope']==scope]
     recs=records(cid,asof,exclude,demo,scope)
+    from .store import additional_credit_records
+    credit=additional_credit_records(cid,asof,demo,scope)
     fin=financials(cid,asof,scope,exclude,demo)
     strict=financials(cid,asof,scope,True,demo,True)
     start=ctx['start_year'];end=ctx['end_year']
@@ -85,7 +87,8 @@ def draft_sections(ctx,template_sections=None):
     recs+=risk_signals(reviewed,strict,end,4)
     from .filing_analysis import build
     analysis=build(cid,asof,end,4,'annual',scope,demo,start)
-    risk=evaluate(strict,end,4,recs,setting('risk_config',DEFAULT),analysis=analysis)
+    risk_records=sorted([*recs,*credit],key=lambda row:(row.get('published_at',''),row.get('id',0)))
+    risk=evaluate(strict,end,4,risk_records,setting('risk_config',DEFAULT),analysis=analysis)
     source_ids=sorted(set(d['id'] for d in docs))
     out=[]
     bycat=lambda cat:[r for r in recs if r['category']==cat]
@@ -139,23 +142,30 @@ def draft_sections(ctx,template_sections=None):
       table(['발생일','내용','진행상태','자료 유형','출처'],[[r['payload'].get('occurred_at','미확인'),r['payload'].get('title',r['record_key']),r['payload'].get('stage','미확인'),r['source_type'],str(r['document_id'])] for r in events],sources=[r['document_id'] for r in events])],
       [] if events else ['생산증설·신제품·조달·투자 사건의 공식 원문과 진행상태 확보'])
     signals=risk['signals']
+    event=risk['event_state']
+    event_label=(event.get('title') or '신용사건 공시') if event else '확인된 신용사건 없음'
+    if event and event.get('occurred_at'):event_label+=' · 발생일 '+event['occurred_at']
     section('risks','잠재 위험요인',[
       paragraph(f'규칙 기반 위험등급: {risk["grade"]}. 평가 가능 범위 {risk["coverage"]:.1f}%. 실증 검증 전이며 부도확률을 의미하지 않습니다.','calculated'),
       table(['위험신호','판정기준','근거'],[[s['title'],s['criterion'],', '.join(map(str,s['source_ids']))] for s in signals],'calculated',sorted(set(i for s in signals for i in s['source_ids']))),
-      paragraph('중대한 사건 발생 상태: '+(str(risk['event_state']) if risk['event_state'] else '해당 상태를 확인한 공식 자료 없음'),'fact')],
+      paragraph(event_label,'fact',[event['document_id']] if event and event.get('document_id') else [])],
       ['만기·사용제한현금·감사의견·CB 조건을 확인하여 평가 가능 범위 확대'] if risk['coverage']<100 else [])
-    comp=[];peer_sources=[]
-    for peer in ctx.get('peer_ids',[]):
-        p=company(peer)
-        if bool(p['demo'])!=demo:continue
-        pr=financials(peer,asof,scope,exclude,demo).report(end,4,'annual')
-        peer_sources+=pr['source_ids']
-        comp.append([p['name'],fmt(pr['values']['revenue']),fmt(pr['values']['operating_margin'],'operating_margin'),fmt(pr['values']['cfo']),f'{pr["coverage"]}%'])
-    base=years[-1]
-    section('comparison','경쟁력 비교',[
-      table(['기업','매출 (억원)','영업이익률','CFO (억원)','지표 확보율'],[[c['name'],fmt(base['values']['revenue']),fmt(base['values']['operating_margin'],'operating_margin'),fmt(base['values']['cfo']),f'{base["coverage"]}%']]+comp,'calculated',sorted(set(financial_sources+peer_sources))),
-      paragraph('동일 기간·연결 범위를 적용했습니다. 제품구성·중단영업·회계정책이 다르면 재무비율만으로 우열을 판단할 수 없습니다.','interpretation')],
-      [] if comp else ['비교 대상 기업을 지정하고 동일 기간의 공식 자료 확보'])
+    selected=template_sections or DEFAULT_SECTIONS
+    chosen=ctx.get('sections') or [s['key'] for s in selected]
+    if 'comparison' in chosen:
+        from . import benchmark, report_evidence
+        peer_analyses=[build(peer,asof,end,scope=scope,demo=demo,start_year=start)
+                       for peer in dict.fromkeys(ctx.get('peer_ids',[]))
+                       if peer!=cid and bool(company(peer)['demo'])==demo]
+        comparison_text=paragraph(f'{start}~{end}년 {"연결" if scope=="CFS" else "별도"}재무제표 · 공개 기준일 {asof}','fact')
+        blocks=[comparison_text]
+        if peer_analyses:
+            data=benchmark.compare([analysis,*peer_analyses])
+            keys=[ctx['benchmark_metric']] if ctx.get('benchmark_metric') else ['revenue','operating_margin','cfo','capex','fcf']
+            additions=report_evidence.benchmark_blocks(data,keys,ctx.get('benchmark_common_only',True))
+            blocks.extend(additions.values())
+        section('comparison','경쟁력 비교',blocks,
+                [] if peer_analyses else ['비교 대상 기업을 지정하고 동일 기간의 공식 자료 확보'])
     relations=bycat('relation')
     impl=[]
     for r in relations:
@@ -165,8 +175,6 @@ def draft_sections(ctx,template_sections=None):
          paragraph('예상 영향 및 검토사항: '+str(p.get('action','관계와 제품별 노출 규모 확인 후 판단')),'implication',[r['document_id']])]
     if not impl:impl=[paragraph('재원산업과의 제품별 연관성 및 거래관계를 확인할 근거가 부족합니다. 구체적 매출 영향이나 경쟁 우위를 단정하지 않습니다.','implication')]
     section('implications','재원산업 경영 시사점',impl,[] if relations else ['공식 제품·공정 프로필 및 기업 간 관계 근거 확인'])
-    selected=template_sections or DEFAULT_SECTIONS
-    chosen=ctx.get('sections') or [s['key'] for s in selected]
     result=[]
     lookup={x['key']:x for x in out}
     for s in selected:
@@ -174,6 +182,7 @@ def draft_sections(ctx,template_sections=None):
             item=lookup[s['key']];item['title']=s['title'];result.append(item)
     gaps=sum(len(s['missing']) for s in result)
     summary=[paragraph(f'{c["name"]}의 {start}~{end}년 자료를 기준으로 작성한 검토용 초안입니다. '+('가상 데이터가 포함되어 있습니다.' if demo else '공식 공시·공식 발표와 보충자료의 출처를 구분했습니다.'),'fact',financial_sources)]
+    base=years[-1]
     v=base['values']
     if v['revenue'] is not None:
         summary.append(paragraph(f'{end}년 매출액은 {fmt(v["revenue"])}억원, 영업이익은 {fmt(v["operating_profit"])}억원, 영업이익률은 {fmt(v["operating_margin"],"operating_margin")}입니다.','calculated',base['source_ids']))
@@ -241,16 +250,28 @@ def refresh(report_id,as_of=None,keys=None,overwrite_edited=False):
         if t:ts=json.loads(t[0])
     fresh,sources=draft_sections(ctx,ts)
     lookup={s['key']:s for s in fresh};out=[]
+    official_blocks=None
     for section in old['sections']:
         key=section['key']
         if keys and key not in keys:out.append(section);continue
-        proposal=lookup.get(key,section)
+        proposal=copy.deepcopy(lookup.get(key,section))
+        selected_blocks=[block for block in section['blocks'] if block.get('filing_key')]
+        if selected_blocks:
+            from .report_evidence import filing_blocks
+            from .filing_analysis import build
+            if official_blocks is None:
+                official_blocks=filing_blocks(build(ctx['company_id'],ctx['as_of'],ctx['end_year'],
+                    scope=ctx['scope'],demo=bool(company(ctx['company_id'])['demo']),start_year=ctx['start_year']))
+            proposal['blocks'].extend((official_blocks[block['filing_key']]|{'filing_key':block['filing_key']})
+                if block['filing_key'] in official_blocks else block for block in selected_blocks)
         if section.get('edited') and not overwrite_edited:
             preserved=copy.deepcopy(section)
             preserved['refresh_proposal']=proposal
             out.append(preserved)
         else:out.append(proposal)
-    return append_version(report_id,ctx,out,sorted(set(sources+old['source_ids'])),'자료 갱신 / 편집 내용 보존',old['version'])
+    refreshed_ids={ref for source in out for state in (source,source.get('refresh_proposal',{}))
+                   for block in state.get('blocks',[]) for ref in block.get('source_ids',[])}
+    return append_version(report_id,ctx,out,sorted(set(sources+old['source_ids'])|refreshed_ids),'자료 갱신 / 편집 내용 보존',old['version'])
 
 
 def compare(report_id,v1,v2):

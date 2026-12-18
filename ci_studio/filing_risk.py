@@ -186,6 +186,24 @@ def observations(notes, year, current, prior, fact_evidence, evidence):
     return result
 
 
+def going_concern(notes, year, quarter, evidence):
+    for note in notes:
+        if '계속기업' not in re.sub(r'\s+', '', note['title']):
+            continue
+        body=' '.join(note['body'].split())
+        match=re.search(r'계속기업으로서의?\s*(?:존속\s*능력|존속\s*가능성)[^.。]{0,90}?'
+                        r'(?:유의적(?:인)?|중요한|중대한)\s*불확실성이\s*(?:존재합니다|존재한다|있습니다|있다)',body)
+        if not match:
+            continue
+        text=match[0]
+        key=f"G{note['document_id']}-{note.get('id') or note['locator']}"
+        evidence[key]={'id':key,'kind':'note','label':note['title'],'raw':text,
+            'year':year,'quarter':quarter,'document_id':note['document_id'],'receipt':note['receipt'],
+            'locator':note['locator'],'url':note.get('url',''),'note_title':note['title'],
+            'note_id':note.get('id'),'value':None,'unit':'','original_unit':''}
+        return {'text':text,'evidence_ids':[key]}
+
+
 def rules(analysis, thresholds):
     observed = analysis.get('risk_observations', {})
     evidence = analysis['evidence']
@@ -199,6 +217,9 @@ def rules(analysis, thresholds):
             'source_ids':sorted({evidence[ref]['document_id'] for ref in refs}),
             'evidence':[evidence[ref] for ref in dict.fromkeys(refs)]})
 
+    continuity=observed.get('going_concern')
+    emit('N07','accounting','계속기업 존속의 중요한 불확실성 공시',continuity,bool(continuity),95,
+         continuity and {'공시 문구':continuity['text']},'선택한 범위의 계속기업 주석에서 중요한 불확실성의 존재를 명시')
     for code, key, title, threshold in [
         ('N01','overdue','연체 매출채권 부담 확대','overdue_ratio_pp'),
         ('N02','inventory_allowance','재고 평가충당금 부담 확대','valuation_ratio_pp'),

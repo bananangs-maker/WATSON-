@@ -124,6 +124,34 @@ class CompletedWorkflow(unittest.TestCase):
         self.assertEqual(self.client.post(f'/api/reports/{rid}/filing-blocks',json=payload|{'expected_version':2}).json()['version'],2)
         return rid,later
 
+    def test_scoped_backup_preserves_risk_run_alert_and_settings(self):
+        from ci_studio import workspace_backup
+        from ci_studio.db import connection
+        from ci_studio.risk import DEFAULT
+        with connection() as cx:
+            cx.execute("UPDATE companies SET watched=0 WHERE id='dongjin'")
+            payload={'year':2025,'scope':'CFS'}
+            rating={'grade':'평가 유보','signals':[]}
+            cx.execute("INSERT INTO risk_runs(company_id,evaluated_at,as_of,context,fingerprint,result) VALUES('jaewon',?,?,?,?,?)",
+                       (DAY,DAY,json.dumps(payload),'matched',json.dumps(rating)))
+            cx.execute("INSERT INTO alerts(company_id,context,fingerprint,created_at,grade,reason) VALUES('jaewon','CFS:rules-0.3','matched',?,'평가 유보','[]')",(DAY,))
+            cx.execute("INSERT INTO settings(key,value) VALUES('risk_config',?)",(json.dumps(DEFAULT),))
+        good=self.client.get('/api/workspace/backup',params={'company_id':'jaewon','start_year':2025,'end_year':2025})
+        good.raise_for_status()
+        tables,_,settings=workspace_backup.decode(good.content)
+        self.assertEqual([row['id'] for row in tables['companies']],['jaewon'])
+        self.assertEqual(len(tables['risk_runs']),1)
+        self.assertEqual(len(tables['alerts']),1)
+        self.assertEqual(settings,DEFAULT)
+        with connection() as cx:
+            cx.execute("DELETE FROM alerts")
+            cx.execute("DELETE FROM risk_runs")
+            cx.execute("DELETE FROM settings WHERE key='risk_config'")
+        restored=self.client.post('/api/workspace/restore',content=good.content,headers={'Content-Type':'application/octet-stream'})
+        restored.raise_for_status()
+        self.assertEqual(restored.json()['counts']['alerts'],1)
+        self.assertEqual(restored.json()['counts']['risk_runs'],1)
+
     def test_risk_revisions_and_same_grade_alert(self):
         old,current,notes=self.import_filings()
         results=self.client.get('/api/filing-analysis/jaewon',params={'as_of':DAY,'year':2025}).json()

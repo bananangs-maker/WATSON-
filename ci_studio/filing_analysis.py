@@ -17,7 +17,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.7'
+VERSION='filings-2.7-risk-quarter'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -203,6 +203,16 @@ def load_evidence(facts,docs,years,quarter,scope):
         key=(f['fiscal_year'],f['quarter'])
         anchors[receipt]=key
         if key not in latest or (d['published_at'],d['id'])>(latest[key]['published_at'],latest[key]['id']):latest[key]=d
+    for d in docs:
+        if d['provider']!='DART 공시 버전':
+            continue
+        receipt=d['external_id']
+        ref=d['reference_date']
+        key=(int(ref[:4]),(int(ref[5:7])+2)//3)
+        anchors[receipt]=key
+        saved=latest.get(key)
+        if not saved or (d['published_at'],receipt)>(saved['published_at'],saved['external_id']):
+            latest[key]=d
     by_receipt=defaultdict(list)
     for d in docs:
         by_receipt[d['external_id'].split(':')[0]].append(d)
@@ -470,7 +480,8 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         if metric=='capex_advance' and all(point['value'] is None for point in points):continue
         investment.append({'metric':metric,'label':LABELS[metric],'unit':'%' if metric in PERCENT else '원',
                            'formula':current['formulas'].get(metric),'points':points})
-    detail={}
+    continuity=filing_risk.going_concern(notes,year,quarter,evidence)
+    detail={'risk_observations':{'going_concern':continuity}}
     if quarter==4 and period in ('annual','ttm','ytd'):
         annual_values={row['year']:row['values'] for row in series}
         breakdowns={y:disclosure_detail.business_candidates(ns,y) for y,ns in notes_by_year.items()}
@@ -483,8 +494,16 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         detail['business_metrics']=business_metrics.business_metrics(business_by_year,statements_by_year,annual_values,
                                                                     fact_evidence,evidence)
         detail['benchmark_series']=benchmark.financial_series(annual_values,detail, fact_evidence)
+        for row in detail['benchmark_series']:
+            ref=f"{row['year']}-12-31"
+            candidates=[doc for doc in docs if doc['reference_date']==ref and
+                        doc['provider'] in ('OpenDART','DART 감사보고서','DART 공시 버전')]
+            filing=max(candidates,key=lambda doc:(doc['published_at'],doc['external_id'],
+                                                  doc['provider']!='DART 공시 버전'),default=None)
+            if filing and filing['provider']=='DART 공시 버전':
+                row.update(metrics={},revision_pending={'receipt':filing['external_id'],'url':filing['url']})
         detail['revision_checks']=revision_checks(facts,docs,start_year,year)
-        detail['risk_observations']=filing_risk.observations(notes,year,v,old,fact_evidence,evidence)
+        detail['risk_observations'].update(filing_risk.observations(notes,year,v,old,fact_evidence,evidence))
     topic_coverage=[]
     for key,(label,words) in TOPICS.items():
         matched=[n for n in notes if key in classify(n['title']+' '+n['body'])]
