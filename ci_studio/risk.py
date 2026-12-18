@@ -126,9 +126,18 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
         rules[-1]['origin']='credit'
     signals=[x for x in rules if x['triggered']]
     urgent=[s['code'] for s in signals if s['code'] in ('N07','C03','A01','E01','E02')]
+    event_state=events[-1]['payload']|{'document_id':events[-1].get('document_id')} if events else None
+    if event_state:
+        headline={'label':{'default':'채무불이행 공시 확인','rehabilitation':'회생절차 신청 공시 확인'}[event_state['event_type']],
+                  'kind':'event','document_id':event_state.get('document_id')}
+    elif urgent:
+        headline={'label':'긴급 검토 필요','kind':'urgent','document_id':None}
+    else:
+        headline={'label':'재무 위험등급 산출 보류' if grade=='평가 유보' else grade,
+                  'kind':'grade','document_id':None}
     result={'version':VERSION,'grade':grade,'score':score,'coverage':round(coverage*100,1),
       'areas':area,'rules':rules,'signals':signals,'urgent_codes':urgent,
-      'credit_timeline':timeline,'event_state':events[-1]['payload']|{'document_id':events[-1].get('document_id')} if events else None,
+      'credit_timeline':timeline,'event_state':event_state,'headline':headline,
       'config':config,'note_coverage':{'evaluated':sum(r['evaluable'] for r in annual_notes),'total':len(annual_notes)},'context':{'year':year,'quarter':quarter,'scope':fin.facts[0]['scope'] if fin.facts else None},
       'limitations':['실증 검증 전 초기 규칙 모델', '위험점수는 부도확률이 아닙니다.',
         '미확인·추정·사용자 입력·뉴스 자료는 확정 재무위험 산식에서 제외됩니다.',

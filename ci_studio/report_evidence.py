@@ -3,21 +3,44 @@
 from .finance import DAYS, LABELS
 
 
+def evidence_cells(analysis, refs):
+    evidence=analysis['evidence']
+    cells=[]
+    seen=set()
+    for ref in dict.fromkeys(refs):
+        item=evidence.get(ref)
+        if not item:
+            continue
+        for cell in item.get('cells',[item]):
+            key=(cell['document_id'],cell.get('locator',''),cell['year'],item['label'])
+            if key in seen:
+                continue
+            seen.add(key)
+            cells.append({'document_id':key[0],'locator':key[1],'year':key[2],'label':key[3],
+                          'receipt':cell.get('receipt',''),'value':cell.get('value'),
+                          'unit':cell.get('original_unit') or cell.get('unit') or item.get('unit',''),
+                          'raw':cell.get('raw'),'note_title':cell.get('note_title') or item.get('title','')})
+    return cells
+
+
+def sourced(analysis, block, refs):
+    cells=evidence_cells(analysis,refs)
+    if cells:
+        block['evidence_cells']=cells
+        block['source_ids']=sorted(set(block.get('source_ids',[]))|{c['document_id'] for c in cells})
+    return block
+
+
 def filing_blocks(analysis):
-    evidence = analysis['evidence']
     selections = {}
+    pending={row['year'] for row in analysis.get('benchmark_series',[]) if row.get('revision_pending')}
 
     def choice(key, title, block, refs, note=''):
-        used = [evidence[ref] for ref in dict.fromkeys(refs) if ref in evidence]
-        if not used:
+        sourced(analysis,block,refs)
+        if not block.get('evidence_cells') or len(block.get('rows',[]))>500:
             return
-        cells = []
-        for item in used:
-            for cell in item.get('cells', [item]):
-                cells.append({'document_id':cell['document_id'],'receipt':cell.get('receipt',''),
-                              'label':item['label'],'year':cell['year'],'locator':cell['locator']})
-        block.update(classification='calculated',title=title,source_ids=sorted({c['document_id'] for c in cells}),
-                     evidence_cells=cells, description=note)
+        block.update(classification=block.get('classification','calculated'),title=title,description=note,
+                     evidence_as_of=analysis['as_of'])
         selections[key] = block
 
     def quoted(point, scale=1e8):
@@ -28,6 +51,8 @@ def filing_blocks(analysis):
         body, refs = [], []
         for snapshot in group['years']:
             year = snapshot['year']
+            if year in pending:
+                continue
             for row in snapshot['rows']:
                 sales, op = row['revenue'], row['profit']
                 body.append([str(year),row['name'],quoted(sales),quoted(op),
@@ -41,7 +66,7 @@ def filing_blocks(analysis):
             'headers':['연도','구분','매출(억원)','영업손익(억원)','이익률(%)','집계 기준','검증'], 'rows':body},refs)
         trend = []
         for item in reversed(group['years']):
-            if not item['rows']:
+            if item['year'] in pending or not item['rows']:
                 if trend:
                     break
                 continue
@@ -66,7 +91,7 @@ def filing_blocks(analysis):
         headers = ['항목',*(str(period['year']) for period in periods)]
         body, refs = [], []
         for key in keys:
-            points = [item['metrics'].get(key) for item in periods]
+            points = [item['metrics'].get(key) if item['year'] not in pending else None for item in periods]
             if not any(points):
                 continue
             unit, scale = ('일',1) if key in DAYS else ('억원',1e8)
@@ -76,35 +101,40 @@ def filing_blocks(analysis):
                'CAPEX는 유형·무형자산 취득 현금지출입니다. 건설중인자산 취득·대체는 장부 변동입니다.')
         lines, refs = [], []
         for key in ('cfo','capex','fcf'):
-            points = [item['metrics'].get(key) for item in periods]
+            points = [item['metrics'].get(key) if item['year'] not in pending else None for item in periods]
             if any(points):
                 lines.append({'name':labels[key],'values':[round(p['value']/1e8,2) if p else None for p in points]})
                 refs += [ref for point in points if point for ref in point['evidence_ids']]
         if len(lines)>1:
             choice('cash_chart','영업현금흐름·CAPEX·FCF (억원)',{'type':'chart','chart_kind':'line',
                 'categories':headers[1:],'series':lines},refs)
-    ops = analysis.get('operations', [])
-    if ops:
-        rows, refs = [], []
-        for item in ops:
-            for key, point in item['rd'].items():
-                if key=='rd_ratio' and not item['rd_ratio_verified']:
-                    continue
-                unit, scale = ('%',1) if key=='rd_ratio' else ('억원',1e8)
-                rows.append([str(item['year']),'연구개발',analysis['rd_labels'][key],str(quoted(point,scale)),unit,'사업보고서'])
-                refs += point['evidence_ids']
-            for point in item['production']:
-                rows.append([str(item['year']),point['branch']+' / '+point['product'],point['metric'],
-                             quoted(point,1),point['unit'],point['basis']])
-                refs += point['evidence_ids']
-        # Close to one comparison page per year; the report editor's table cap is 500 rows.
-        if len(rows)<=500:
-            choice('operations_table','생산 및 연구개발',{'type':'table',
-                'headers':['연도','사업·품목','항목','수치','단위','측정 기준'],'rows':rows},refs,
-                '생산량 기준 가동률과 시간 기준 가동률은 공시 산식을 함께 표시합니다.')
+    rd_rows, rd_refs, production_rows, production_refs=[],[],[],[]
+    for item in analysis.get('operations', []):
+        if item['year'] in pending:
+            continue
+        for key, point in item['rd'].items():
+            if key=='rd_ratio' and not item['rd_ratio_verified']:
+                continue
+            unit,scale=('%',1) if key=='rd_ratio' else ('억원',1e8)
+            rd_rows.append([str(item['year']),analysis['rd_labels'][key],quoted(point,scale),unit])
+            rd_refs.extend(point['evidence_ids'])
+        for point in item['production']:
+            production_rows.append([str(item['year']),point['branch']+' / '+point['product'],
+                                    point['metric'],quoted(point,1),point['unit'],point['basis']])
+            production_refs.extend(point['evidence_ids'])
+    production_headers=['연도','사업·품목','항목','수치','단위','측정 기준']
+    choice('production_table','생산능력·생산실적·가동률',{'type':'table','headers':production_headers,
+           'rows':production_rows},production_refs)
+    choice('rd_table','연구개발비 및 개발비 자산화',{'type':'table',
+           'headers':['연도','항목','수치','단위'],'rows':rd_rows},rd_refs)
+    combined=[[row[0],'연구개발',*row[1:],'사업보고서'] for row in rd_rows]+production_rows
+    choice('operations_table','생산 및 연구개발',{'type':'table','headers':production_headers,
+           'rows':combined},rd_refs+production_refs)
     commercial=analysis.get('business_metrics', [])
     sales,projects,sales_refs,project_refs=[],[],[],[]
     for entry in commercial:
+        if entry['year'] in pending:
+            continue
         mix=entry['sales_mix']
         if mix:
             sales.append([str(entry['year']),quoted(mix['exports']),quoted(mix['domestic']),
@@ -121,6 +151,26 @@ def filing_blocks(analysis):
     if len(projects)<=500:
         choice('projects_table','수주·주요 시설투자',{'type':'table','headers':['공시연도','공시 항목','금액 유형','금액','단위','기간'],
             'rows':projects},project_refs,'공시상 수주총액, 기납품액, 수주잔고 및 시설투자액은 서로 다른 범위의 수치입니다.')
+    priorities=('debt','guarantee','receivable','inventory','cost','intangible','ppe','fx','related','customer','segment','geography')
+    for topic in (() if analysis['year'] in pending else priorities):
+        candidates=[t for t in analysis.get('note_tables',[]) if t['topic']==topic]
+        candidates.sort(key=lambda t:(not t['sum_verified'],-sum(r['change'] is not None for r in t['rows'])))
+        for t in candidates[:2]:
+            rows=[];refs=[]
+            for row in t['rows'][:24]:
+                if not row.get('evidence_id'):
+                    continue
+                value=lambda amount:round(amount/1e8,2) if amount is not None else '미확인'
+                rows.append([row['label'],*(value(x) for x in row['values']),value(row['change']),
+                             round(row['shares'][1],2) if row['shares'][1] is not None else '—'])
+                refs.append(row['evidence_id'])
+            if rows:
+                name=t['title']+(f" · {t['column']}" if t['column'] else '')
+                choice('note_'+t['id'],name,{'type':'table','classification':'extracted',
+                       'headers':['항목',*(str(y)+'년 (억원)' for y in t['periods']),'증감 (억원)','당기 비중 (%)'],
+                       'rows':rows,'topic':topic},refs,
+                       ('공시 표 합계 확인' if t['sum_verified'] else '합계 및 계층 구조 추가 확인')+
+                       (' · 상위 24개 행 표시' if len(t['rows'])>24 else ''))
     return selections
 
 

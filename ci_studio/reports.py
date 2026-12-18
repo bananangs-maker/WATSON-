@@ -1,12 +1,13 @@
 """Evidence-linked report drafts with immutable versions and selective refresh."""
 import base64,copy,difflib,io,json,re
-from datetime import date
 from docx import Document
 from .db import connection,rows,now,setting
-from .store import company,documents,records,financials
+from .store import additional_credit_records,company,documents,records,financials
 from .risk import evaluate,DEFAULT
+from . import report_evidence
 from .finance import LABELS,PERCENT,RATIOS,DAYS
 from .parsing import safe_zip_entries
+from .models import timestamp
 
 SECTIONS=[('overview','기업 개요'),('business','사업 현황'),('financial','재무 현황'),
  ('rd','연구개발 역량'),('technology','기술 경쟁력'),('quality','품질·분석 역량'),
@@ -70,15 +71,13 @@ def draft_sections(ctx,template_sections=None):
     asof=ctx['as_of'];scope=ctx['scope'];exclude=ctx['exclude_news']
     docs=documents(cid,asof,exclude,demo)
     docs=[d for d in docs if d['scope']==scope]
-    recs=records(cid,asof,exclude,demo,scope)
-    from .store import additional_credit_records
+    visible_records=records(cid,asof,exclude,demo,scope)
     credit=additional_credit_records(cid,asof,demo,scope)
-    fin=financials(cid,asof,scope,exclude,demo)
     strict=financials(cid,asof,scope,True,demo,True)
     start=ctx['start_year'];end=ctx['end_year']
     docs=[d for d in docs if start<=int(d['reference_date'][:4])<=end]
-    recs=[r for r in recs if start<=int(r['reference_date'][:4])<=end]
-    years=[fin.report(y,4,'annual') for y in range(start,end+1)]
+    recs=[r for r in visible_records if start<=int(r['reference_date'][:4])<=end]
+    years=[strict.report(y,4,'annual') for y in range(start,end+1)]
     doc_ids=[d['id'] for d in docs if d['source_type'] in ('기업 공시','공공기관 공식 데이터')]
     with connection() as db:
         note_data=rows(db,f"SELECT data FROM note_datasets WHERE document_id IN ({','.join('?' for _ in doc_ids) or 'NULL'})",doc_ids)
@@ -87,14 +86,20 @@ def draft_sections(ctx,template_sections=None):
     recs+=risk_signals(reviewed,strict,end,4)
     from .filing_analysis import build
     analysis=build(cid,asof,end,4,'annual',scope,demo,start)
-    risk_records=sorted([*recs,*credit],key=lambda row:(row.get('published_at',''),row.get('id',0)))
+    other_events=[r for r in visible_records if r['category']=='event' and r not in recs]
+    risk_records=sorted([*recs,*other_events,*credit],key=lambda row:(row.get('published_at',''),row.get('id',0)))
+    pending={row['year']:row['revision_pending'] for row in analysis['benchmark_series'] if row.get('revision_pending')}
+    for year in years:
+        if year['year'] in pending:
+            year['values']=dict.fromkeys(year['values'])
+            year['source_ids']=[]
     risk=evaluate(strict,end,4,risk_records,setting('risk_config',DEFAULT),analysis=analysis)
     source_ids=sorted(set(d['id'] for d in docs))
     out=[]
     bycat=lambda cat:[r for r in recs if r['category']==cat]
     def section(key,title,blocks,missing=None):
         item={'key':key,'title':title,'blocks':blocks,'missing':missing or [],'edited':False,
-              'generated_at':now(),'engine':'근거 기반 규칙 초안 (AI API 미연결)'}
+              'generated_at':now(),'generated_as_of':asof,'engine':'공시 근거 기반 초안'}
         out.append(item)
     section('overview','기업 개요',[
       table(['항목','내용'],[['기업명',c['name']],['법인 식별',c['identity_status']],
@@ -111,17 +116,21 @@ def draft_sections(ctx,template_sections=None):
     body=[[LABELS[m]]+[fmt(y['values'][m],m) for y in years] for m in metrics]
     financial_sources=sorted(set(s for y in years for s in y['source_ids']))
     chart={'type':'chart','title':'매출액 및 영업이익 추이 (억원)','categories':[str(y) for y in range(start,end+1)],
-      'series':[{'name':LABELS[m],'values':[y['values'][m]/1e8 if y['values'][m] is not None else None for y in years]} for m in ['revenue','operating_profit']],
+      'chart_kind':'line','series':[{'name':LABELS[m],'values':[y['values'][m]/1e8 if y['values'][m] is not None else None for y in years]} for m in ['revenue','operating_profit']],
       'classification':'calculated','source_ids':financial_sources}
-    blocks=[paragraph('금액 단위는 억원이며 비율은 %입니다. 미확인은 0과 다릅니다. 중단영업·범위 변경은 원문 확인이 필요합니다.','fact'),
-      table(['지표']+[str(y) for y in range(start,end+1)],body,'calculated',financial_sources),chart]
-    with connection() as db:
-        notes=rows(db,f"SELECT * FROM notes WHERE document_id IN ({','.join('?' for _ in source_ids) or 'NULL'}) AND scope=? ORDER BY id",source_ids+[scope])
-    for n in [n for n in notes if n['standard_key'] in ('차입금','만기','재고','연구개발')][:3]:
-        blocks.append(paragraph(f'주석 {n["title"]} / {n["review_status"]}','extracted',[n['document_id']]))
-        for t in json.loads(n['tables_json'])[:1]:
-            if t['rows']:blocks.append(table(t['rows'][0],t['rows'][1:15],'extracted',[n['document_id']]))
-    missing=[f'{year}: '+', '.join(LABELS[m] for m in metrics if result['values'][m] is None) for year,result in zip(range(start,end+1),years) if any(result['values'][m] is None for m in metrics)]
+    blocks=[table(['지표']+[str(y) for y in range(start,end+1)],body,'calculated',financial_sources)]
+    blocks[0]['title']='연도별 주요 재무지표 (억원, %)'
+    if financial_sources:
+        blocks.append(chart)
+    if not ctx.get('auto_evidence'):
+        with connection() as db:
+            notes=rows(db,f"SELECT * FROM notes WHERE document_id IN ({','.join('?' for _ in source_ids) or 'NULL'}) AND scope=? ORDER BY id",source_ids+[scope])
+        for n in [n for n in notes if n['standard_key'] in ('차입금','만기','재고','연구개발')][:3]:
+            blocks.append(paragraph(f'주석 {n["title"]} / {n["review_status"]}','extracted',[n['document_id']]))
+            for t in json.loads(n['tables_json'])[:1]:
+                if t['rows']:blocks.append(table(t['rows'][0],t['rows'][1:15],'extracted',[n['document_id']]))
+    missing=[f'{year}년 · '+', '.join(LABELS[m] for m in metrics if result['values'][m] is None)
+             for year,result in zip(range(start,end+1),years) if any(result['values'][m] is None for m in metrics)]
     section('financial','재무 현황',blocks,missing)
     workforce=bycat('workforce');tech=bycat('technology');patents=bycat('patent');quality=bycat('quality')
     rdb=[table(['직군','인원','집계범위','기준일','출처'],[[r['payload'].get('role','미확인'),str(r['payload'].get('count','미확인')),r['payload'].get('population','미확인'),r['payload'].get('as_of','미확인'),str(r['document_id'])] for r in workforce],sources=[r['document_id'] for r in workforce]),
@@ -141,19 +150,34 @@ def draft_sections(ctx,template_sections=None):
     section('trends','주요 사업동향',[
       table(['발생일','내용','진행상태','자료 유형','출처'],[[r['payload'].get('occurred_at','미확인'),r['payload'].get('title',r['record_key']),r['payload'].get('stage','미확인'),r['source_type'],str(r['document_id'])] for r in events],sources=[r['document_id'] for r in events])],
       [] if events else ['생산증설·신제품·조달·투자 사건의 공식 원문과 진행상태 확보'])
-    signals=risk['signals']
+    signals=sorted(risk['signals'],key=lambda signal:-signal['severity'])
     event=risk['event_state']
-    event_label=(event.get('title') or '신용사건 공시') if event else '확인된 신용사건 없음'
-    if event and event.get('occurred_at'):event_label+=' · 발생일 '+event['occurred_at']
-    section('risks','잠재 위험요인',[
-      paragraph(f'규칙 기반 위험등급: {risk["grade"]}. 평가 가능 범위 {risk["coverage"]:.1f}%. 실증 검증 전이며 부도확률을 의미하지 않습니다.','calculated'),
-      table(['위험신호','판정기준','근거'],[[s['title'],s['criterion'],', '.join(map(str,s['source_ids']))] for s in signals],'calculated',sorted(set(i for s in signals for i in s['source_ids']))),
-      paragraph(event_label,'fact',[event['document_id']] if event and event.get('document_id') else [])],
-      ['만기·사용제한현금·감사의견·CB 조건을 확인하여 평가 가능 범위 확대'] if risk['coverage']<100 else [])
+    event_refs=[event['document_id']] if event and event.get('document_id') else []
+    status=risk['headline']['label']
+    status_text=status+(f" · 발생일 {event['occurred_at']}" if event and event.get('occurred_at') else '')
+    signal_rows=[]
+    for signal in signals[:12]:
+        value=signal['observed']
+        if signal['code']=='N07' and isinstance(value,dict):
+            value=value.get('공시 문구')
+        elif signal['code']=='C03' and isinstance(value,dict):
+            value=f"유동비율 {value['유동비율']:.1f}% · {value['기간']} 영업현금흐름 {fmt(value['영업현금흐름'])}억원"
+        elif not isinstance(value,str):
+            value=''
+        signal_rows.append([signal['title'],str(value or '공시 근거 참조'),signal['criterion']])
+    risk_blocks=[paragraph(status_text,'fact',event_refs)] if event else []
+    risk_blocks.append(paragraph(f'재무지표 기반 평가 {risk["grade"]} · 확보율 {risk["coverage"]:.1f}%','calculated'))
+    if signal_rows:
+        details=table(['위험신호','관측 근거','판정 조건'],signal_rows,'calculated',
+                      sorted({ref for signal in signals[:12] for ref in signal['source_ids']}))
+        details['title']='공시 기반 주요 위험신호'
+        risk_blocks.append(details)
+    section('risks','잠재 위험요인',risk_blocks,
+      ['차입금 만기, 사용제한 현금, 감사의견 및 조기상환 조건 확인'] if risk['coverage']<100 else [])
     selected=template_sections or DEFAULT_SECTIONS
     chosen=ctx.get('sections') or [s['key'] for s in selected]
     if 'comparison' in chosen:
-        from . import benchmark, report_evidence
+        from . import benchmark
         peer_analyses=[build(peer,asof,end,scope=scope,demo=demo,start_year=start)
                        for peer in dict.fromkeys(ctx.get('peer_ids',[]))
                        if peer!=cid and bool(company(peer)['demo'])==demo]
@@ -173,30 +197,105 @@ def draft_sections(ctx,template_sections=None):
         impl += [paragraph('확인된 사실: '+str(p.get('fact','미확인')),'fact',[r['document_id']]),
          paragraph(f'재원산업 연관성: {p.get("relation_type","미확인")} / {p.get("product","제품 미확인")} / '+('근거 확인' if confirmed else '잠재적 연관성'),'implication',[r['document_id']]),
          paragraph('예상 영향 및 검토사항: '+str(p.get('action','관계와 제품별 노출 규모 확인 후 판단')),'implication',[r['document_id']])]
-    if not impl:impl=[paragraph('재원산업과의 제품별 연관성 및 거래관계를 확인할 근거가 부족합니다. 구체적 매출 영향이나 경쟁 우위를 단정하지 않습니다.','implication')]
-    section('implications','재원산업 경영 시사점',impl,[] if relations else ['공식 제품·공정 프로필 및 기업 간 관계 근거 확인'])
+    if event:
+        impl.append(paragraph('거래 노출 점검 · 관련 거래가 있다면 재원산업 내부 장부에서 매출채권, 선급금, 보증 및 미이행 계약을 확인하십시오.',
+                              'implication',event_refs))
+    current_projects=next((entry['projects'] for entry in analysis['business_metrics'] if entry['year']==end),[])
+    for project in (p for p in current_projects if p['metric']=='investment' and end not in pending):
+        note=paragraph(f'공시 투자 건 · {project["title"]}. 재원산업 제품 적용 가능성을 검토할 때 생산 품목, 납품 규격 및 가동 일정을 대조하십시오.',
+                       'implication')
+        impl.append(report_evidence.sourced(analysis,note,project['evidence_ids']))
+        if len(impl)>=4:break
+    if not impl:
+        impl=[paragraph('재원산업과의 제품별 연관성 및 거래관계를 확인할 근거가 부족합니다. 구매·판매 품목과 해당 공정을 대조해야 합니다.','implication')]
+    section('implications','재원산업 경영 시사점',impl,[] if relations else ['재원산업의 제품·공정·거래관계 공식 근거 확인'])
     result=[]
-    lookup={x['key']:x for x in out}
-    for s in selected:
-        if s['key'] in chosen:
-            item=lookup[s['key']];item['title']=s['title'];result.append(item)
-    gaps=sum(len(s['missing']) for s in result)
-    summary=[paragraph(f'{c["name"]}의 {start}~{end}년 자료를 기준으로 작성한 검토용 초안입니다. '+('가상 데이터가 포함되어 있습니다.' if demo else '공식 공시·공식 발표와 보충자료의 출처를 구분했습니다.'),'fact',financial_sources)]
-    base=years[-1]
-    v=base['values']
-    if v['revenue'] is not None:
-        summary.append(paragraph(f'{end}년 매출액은 {fmt(v["revenue"])}억원, 영업이익은 {fmt(v["operating_profit"])}억원, 영업이익률은 {fmt(v["operating_margin"],"operating_margin")}입니다.','calculated',base['source_ids']))
-    summary.append(paragraph(f'재무위험 평가는 {risk["grade"]}이며 평가 가능 범위는 {risk["coverage"]}%입니다. '+('주요 신호: '+', '.join(s['title'] for s in signals) if signals else '탐지 신호가 없는 경우에도 미확인 위험의 부재를 의미하지 않습니다.'),'calculated'))
-    summary.append(paragraph(f'추가 확인 항목 {gaps}건. 항목별 근거를 보완한 뒤 경영 판단에 활용해야 합니다.','interpretation'))
+    lookup={section['key']:section for section in out}
+    if ctx.get('auto_evidence'):
+        choices=report_evidence.filing_blocks(analysis)
+        mapping={'business':('segment_table','geography_table','product_table','exports_table','production_table',
+                             'segment_chart','geography_chart'),
+                 'financial':('cash_table','cash_chart'),'rd':('rd_table',),'trends':('projects_table',)}
+        topics={'business':{'customer','geography','segment'},'financial':{'cost','ppe'},
+                'rd':{'intangible'},'risks':{'debt','guarantee','receivable','inventory','fx','related'}}
+        for key, keys in mapping.items():
+            automatic=[choices[k]|{'filing_key':k,'auto_inserted':True} for k in keys if k in choices]
+            if automatic:
+                item=lookup[key]
+                item['blocks']=[b for b in item['blocks'] if b['type']!='table' or b['rows']]
+                if key=='business':
+                    item['missing']=[]
+                    if not any(k in choices for k in ('segment_table','product_table','exports_table')):
+                        item['missing'].append('부문·제품별 매출 구성의 집계 기준 확인')
+                    if 'production_table' not in choices:
+                        item['missing'].append('생산능력 및 가동률 공시 확인')
+                if key=='rd':
+                    item['missing']=['연구개발 인력의 직군 정의와 집계 기준 확인'] if not workforce else []
+                if key=='trends':
+                    item['missing']=['계약·투자 진행상태와 변경공시 확인']
+                item['blocks'].extend(automatic)
+        for key, allowed in topics.items():
+            candidates=[(name,b) for name,b in choices.items() if b.get('topic') in allowed]
+            lookup[key]['blocks'].extend(b|{'filing_key':name,'auto_inserted':True} for name,b in candidates[:3])
+    for choice in selected:
+        if choice['key'] in chosen:
+            item=lookup[choice['key']]
+            item['title']=choice['title']
+            result.append(item)
+    latest=years[-1]['values']
+    previous=years[-2]['values'] if len(years)>1 else {}
+    summary=[paragraph(f'{c["name"]} · {start}~{end}년 · {"연결" if scope=="CFS" else "별도"} · 공개 기준일 {asof}'
+                       +(' · 가상 검증 자료' if demo else ''),'fact')]
+    if event:
+        summary.append(paragraph(status_text,'fact',event_refs))
+    elif risk['urgent_codes']:
+        summary.append(paragraph(status,'calculated',sorted({s for signal in signals for s in signal['source_ids']})))
+    numbers=[]
+    for metric in ('revenue','operating_margin','cfo','capex','fcf'):
+        val=latest[metric]
+        prev=previous.get(metric)
+        if val is None:
+            continue
+        change='—' if prev is None else (f'{val-prev:+,.1f}%p' if metric in PERCENT else f'{(val-prev)/1e8:+,.1f}')
+        numbers.append([LABELS[metric],fmt(prev,metric),fmt(val,metric),change])
+    if numbers:
+        prior_header=str(end-1)+'년' if previous else '비교 연도 미선택'
+        scorecard=table(['지표',prior_header,str(end)+'년','증감 (억원, %p)'],numbers,'calculated',
+                        sorted({source for year in years[-2:] for source in year['source_ids']}))
+        scorecard['title']='경영진 핵심 지표 (억원, %)'
+        if end not in pending:
+            refs=[ref for point in analysis['scorecard'] if point['metric'] in ('revenue','operating_margin','cfo','capex','fcf')
+                  for ref in point['evidence_ids'] if analysis['evidence'][ref]['year'] not in pending]
+            report_evidence.sourced(analysis,scorecard,refs)
+        summary.append(scorecard)
+    if pending:
+        msg='정정공시 수치 확인 필요 · '+', '.join(f'{year}년 (접수 {entry["receipt"]})' for year,entry in pending.items())
+        summary.append(paragraph(msg,'fact'))
+        lookup['financial']['missing'].insert(0,msg)
     linked=[]
-    for f in analysis['findings'][:8]:
-        linked.extend([paragraph(f['title']+': '+f['fact'],'calculated',f['source_ids']),
-                       paragraph(f['interpretation'],'interpretation',f['source_ids']),
-                       paragraph('추가 확인: '+f['follow_up'],'interpretation',f['source_ids'])])
-    summary=summary[:1]+linked[:12]+summary[1:]
-    for item in result:
-        if item['key']=='financial':item['blocks']=linked+item['blocks'];item['missing']+=analysis['gaps']
-    result.insert(0,{'key':'executive_summary','title':'Executive Summary','blocks':summary,'missing':[], 'edited':False,'generated_at':now(),'engine':'규칙 기반 요약'})
+    if end not in pending:
+        findings=analysis['findings']
+        for f in findings[:3]:
+            fact=paragraph(f['title']+' · '+f['fact'],'calculated',f['source_ids'])
+            summary.append(report_evidence.sourced(analysis,fact,f['evidence_ids']))
+        for f in findings[:6]:
+            linked.extend([report_evidence.sourced(analysis,paragraph(f['title']+' · '+f['fact'],'calculated',f['source_ids']),
+                                                  f['evidence_ids']),
+                           paragraph(f['interpretation'],'interpretation',f['source_ids']),
+                           paragraph(f['follow_up'],'implication',f['source_ids'])])
+    if 'financial' in chosen:
+        lookup['financial']['blocks'].extend(linked)
+        lookup['financial']['missing']+=analysis['gaps']
+    risk_gaps=next((section['missing'] for section in result if section['key']=='risks'),[])
+    priorities=list(dict.fromkeys([*risk_gaps,*(f['follow_up'] for f in analysis['findings'][:2] if end not in pending)]))
+    if priorities:
+        summary.append(table(['경영진 확인 안건'],[[p] for p in priorities[:3]],'implication'))
+    if not numbers and not event and not risk['urgent_codes'] and not linked:
+        summary.append(paragraph('요약할 공식 수치가 확보되지 않았습니다. 공시 수집 후 선택 항목을 재분석하십시오.','fact'))
+    gaps=sum(len(s['missing']) for s in result)
+    summary.append(paragraph(f'보고서 추가 확인 항목 {gaps}건','fact'))
+    result.insert(0,{'key':'executive_summary','title':'Executive Summary','blocks':summary,
+                     'missing':[],'edited':False,'generated_at':now(),'generated_as_of':asof,'engine':'공시 근거 기반 요약'})
     used=sorted(set(i for section in result for block in section['blocks'] for i in block.get('source_ids',[])))
     return result,used
 
@@ -242,20 +341,32 @@ def create_report(ctx,template_id=None):
     return append_version(rid,ctx,sections,sources,'최초 초안 생성')
 
 
-def refresh(report_id,as_of=None,keys=None,overwrite_edited=False):
-    old=get_version(report_id);ctx=old['context'];ctx['as_of']=as_of or ctx['as_of']
+def refresh(report_id,as_of=None,keys=None,overwrite_edited=False,expected_version=None):
+    old=get_version(report_id)
+    if expected_version is not None and old['version']!=expected_version:
+        raise ValueError('다른 버전이 저장되었습니다. 최신 버전을 연 뒤 재분석하십시오.')
+    if keys and not set(keys)<={section['key'] for section in old['sections']}:
+        raise ValueError('재분석할 보고서 항목을 확인하십시오.')
+    ctx=old['context']
+    previous_cutoff=ctx['as_of']
+    ctx['as_of']=as_of or ctx['as_of']
+    timestamp(ctx['as_of'])
     ts=None
     if old['template_id']:
         with connection() as db:t=db.execute('SELECT sections FROM templates WHERE id=?',(old['template_id'],)).fetchone()
         if t:ts=json.loads(t[0])
+    ctx.setdefault('auto_evidence',True)
     fresh,sources=draft_sections(ctx,ts)
     lookup={s['key']:s for s in fresh};out=[]
     official_blocks=None
     for section in old['sections']:
+        section=section|{'generated_as_of':section.get('generated_as_of',previous_cutoff)}
         key=section['key']
         if keys and key not in keys:out.append(section);continue
         proposal=copy.deepcopy(lookup.get(key,section))
-        selected_blocks=[block for block in section['blocks'] if block.get('filing_key')]
+        supplied={b.get('filing_key') for b in proposal['blocks']}
+        selected_blocks=[block for block in section['blocks'] if block.get('filing_key') and
+                         not block.get('auto_inserted') and block['filing_key'] not in supplied]
         if selected_blocks:
             from .report_evidence import filing_blocks
             from .filing_analysis import build
@@ -264,7 +375,7 @@ def refresh(report_id,as_of=None,keys=None,overwrite_edited=False):
                     scope=ctx['scope'],demo=bool(company(ctx['company_id'])['demo']),start_year=ctx['start_year']))
             proposal['blocks'].extend((official_blocks[block['filing_key']]|{'filing_key':block['filing_key']})
                 if block['filing_key'] in official_blocks else block for block in selected_blocks)
-        if section.get('edited') and not overwrite_edited:
+        if (section.get('edited') or section.get('reviewed_at')) and not overwrite_edited:
             preserved=copy.deepcopy(section)
             preserved['refresh_proposal']=proposal
             out.append(preserved)
@@ -274,14 +385,131 @@ def refresh(report_id,as_of=None,keys=None,overwrite_edited=False):
     return append_version(report_id,ctx,out,sorted(set(sources+old['source_ids'])|refreshed_ids),'자료 갱신 / 편집 내용 보존',old['version'])
 
 
+def update_section(report_id, key, expected_version, action):
+    report=get_version(report_id)
+    if report['version']!=expected_version:
+        raise ValueError('다른 버전이 저장되었습니다. 최신 버전을 연 뒤 작업하십시오.')
+    section=next((item for item in report['sections'] if item['key']==key),None)
+    if not section:
+        raise ValueError('보고서 항목을 확인하십시오.')
+    replacement=section.get('refresh_proposal')
+    if action=='review':
+        if replacement:
+            raise ValueError('재분석 후보를 반영하거나 기존 내용을 유지한 뒤 검토를 완료하십시오.')
+        if section.get('reviewed_at'):
+            return report
+        section['reviewed_at']=now()
+        reason='항목 검토 완료'
+    elif action=='reopen':
+        section.pop('reviewed_at',None)
+        reason='항목 검토 다시 열기'
+    elif replacement:
+        if action=='replace':
+            report['sections'][report['sections'].index(section)]=replacement
+            reason='재분석 내용으로 교체'
+        elif action=='append':
+            old_keys={block.get('filing_key') for block in section['blocks'] if block.get('filing_key')}
+            additions=[b for b in replacement['blocks'] if b.get('filing_key') and b['filing_key'] not in old_keys]
+            if not additions:
+                raise ValueError('추가할 공시 표·차트가 없습니다. 기존 내용을 유지하거나 재분석 내용으로 교체하십시오.')
+            if len(section['blocks'])+len(additions)>200:
+                raise ValueError('보고서 항목의 콘텐츠 한도를 초과합니다.')
+            section['blocks'].extend(additions)
+            section['edited']=True
+            section.pop('reviewed_at',None)
+            reason='새 공시 표·차트 추가'
+        else:
+            reason='검토자가 기존 내용 유지'
+        section.pop('refresh_proposal',None)
+    else:
+        raise ValueError('반영할 재분석 후보가 없습니다.')
+    return append_version(report_id,report['context'],report['sections'],report['source_ids'],
+                          reason+' · '+section['title'],expected_version)
+
+
+def section_changes(before, after):
+    old_blocks=before.get('blocks',[])
+    new_blocks=after.get('blocks',[])
+    def indexed(blocks):
+        index={}
+        counts={}
+        for block in blocks:
+            name=block.get('filing_key') or block.get('title') or block['type']
+            counts[name]=counts.get(name,0)+1
+            index[(name,counts[name])]=block
+        return index
+    old=indexed(old_blocks)
+    new=indexed(new_blocks)
+    changes=[]
+    for key in dict.fromkeys([*old,*new]):
+        x=old.get(key)
+        y=new.get(key)
+        block=y or x
+        label=block.get('title') or {'paragraph':'문단','chart':'차트','table':'표'}[block['type']]
+        if not x or not y:
+            changes.append({'label':label,'before':'있음' if x else '—','after':'있음' if y else '—',
+                            'kind':'추가' if y else '삭제'})
+            continue
+        if x==y:
+            continue
+        if x['type']==y['type']=='paragraph' and x['text']!=y['text']:
+            changes.append({'label':label,'before':x['text'][:360],'after':y['text'][:360],'kind':'문단 수정'})
+        elif x['type']==y['type']=='table':
+            def cells(table):
+                results={}
+                counts={}
+                for row in table['rows']:
+                    if not row:
+                        continue
+                    label=str(row[0])
+                    if len(row)>1 and '연도' in table['headers'][0]:
+                        label+=' · '+str(row[1])
+                    counts[label]=counts.get(label,0)+1
+                    for col,(heading,value) in enumerate(zip(table['headers'][1:],row[1:]),1):
+                        results[(label,str(heading),counts[label],col)]=value
+                return results
+            old_cells=cells(x)
+            new_cells=cells(y)
+            for cell in dict.fromkeys([*old_cells,*new_cells]):
+                if old_cells.get(cell)!=new_cells.get(cell):
+                    changes.append({'label':f'{label} · {cell[0]} · {cell[1]}','before':old_cells.get(cell),
+                                    'after':new_cells.get(cell),'kind':'표 변경'})
+            if x['headers']!=y['headers'] or (x['rows']!=y['rows'] and old_cells==new_cells):
+                changes.append({'label':label,'before':len(x['rows']),'after':len(y['rows']),'kind':'표 구성 변경'})
+        elif x['type']==y['type']=='chart' and (x['series']!=y['series'] or x['categories']!=y['categories']):
+            changes.append({'label':label,'before':len(x['categories']),'after':len(y['categories']),'kind':'차트 자료 변경'})
+        if set(x.get('source_ids',[]))!=set(y.get('source_ids',[])):
+            changes.append({'label':label,'before':', '.join(map(str,x.get('source_ids',[]))),
+                            'after':', '.join(map(str,y.get('source_ids',[]))),'kind':'출처 변경'})
+    for field,label in (('missing','추가 확인 항목'),('reviewed_at','검토 상태'),('refresh_proposal','재분석 후보')):
+        if before.get(field)!=after.get(field):
+            changes.append({'label':label,'before':'있음' if before.get(field) else '—',
+                            'after':'있음' if after.get(field) else '—','kind':label+' 변경'})
+    return {'total_changes':len(changes),'changes':changes[:24]}
+
+
 def compare(report_id,v1,v2):
-    a=get_version(report_id,v1);b=get_version(report_id,v2)
-    old={x['key']:x for x in a['sections']};out=[]
-    for s in b['sections']:
-        before=json.dumps(old.get(s['key'],{}),ensure_ascii=False,sort_keys=True,indent=2)
-        after=json.dumps(s,ensure_ascii=False,sort_keys=True,indent=2)
-        # Generation timestamps alone are not substantive report changes.
-        normalize=lambda x:{k:v for k,v in x.items() if k not in ('generated_at','engine')}
-        changed=normalize(old.get(s['key'],{}))!=normalize(s)
-        out.append({'key':s['key'],'title':s['title'],'changed':changed,'diff':'\n'.join(difflib.unified_diff(before.splitlines(),after.splitlines(),fromfile=f'v{v1}',tofile=f'v{v2}',lineterm='')) if changed else ''})
+    a=get_version(report_id,v1)
+    b=get_version(report_id,v2)
+    old={section['key']:section for section in a['sections']}
+    new={section['key']:section for section in b['sections']}
+    out=[]
+    for key in dict.fromkeys([*new,*old]):
+        before,after=old.get(key,{}),new.get(key,{})
+        title=(after or before)['title']
+        differences=section_changes(before,after)
+        if not before or not after:
+            differences['changes'].insert(0,{'label':title,'before':'있음' if before else '—',
+                                             'after':'있음' if after else '—','kind':'항목 변경'})
+            differences['total_changes']+=1
+        normalize=lambda section:{k:v for k,v in section.items() if k not in ('generated_at','engine')}
+        changed=normalize(before)!=normalize(after)
+        raw=''
+        if changed:
+            diff=difflib.unified_diff(json.dumps(before,ensure_ascii=False,sort_keys=True,indent=2).splitlines(),
+                                     json.dumps(after,ensure_ascii=False,sort_keys=True,indent=2).splitlines(),
+                                     fromfile=f'v{v1}',tofile=f'v{v2}',lineterm='')
+            from itertools import islice
+            raw='\n'.join(islice(diff,150))
+        out.append({'key':key,'title':title,'changed':changed,'diff':raw,**differences})
     return {'from_version':v1,'to_version':v2,'sections':out}

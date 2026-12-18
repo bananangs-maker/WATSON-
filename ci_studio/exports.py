@@ -1,5 +1,5 @@
 """Editable OOXML reports. Charts have embedded workbook data in Word and PPT."""
-import base64,copy,io,json,re
+import base64,io
 from html import escape
 from pathlib import Path
 from docx import Document
@@ -10,6 +10,7 @@ from docx.opc.part import Part
 from docx.opc.packuri import PackURI
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx import Presentation
+from pptx.dml.color import RGBColor as PColor
 from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.util import Inches as PInches,Pt as PPt
@@ -33,7 +34,7 @@ def safe_cell(v):
 
 
 def report_sources(report):
-    ids=report['source_ids']
+    ids=sorted({ref for section in report['sections'] for block in section['blocks'] for ref in block.get('source_ids',[])})
     if not ids:return []
     with connection() as db:
         return rows(db,f"SELECT id,provider,title,url,external_id,reference_date,published_at,source_type,scope FROM documents WHERE id IN ({','.join('?' for _ in ids)}) ORDER BY id",ids)
@@ -108,6 +109,49 @@ def style_document(doc):
     field=OxmlElement('w:fldSimple');field.set(qn('w:instr'),'PAGE');footer._p.append(field)
 
 
+def context_line(report):
+    c=report['context']
+    scope='연결' if c['scope']=='CFS' else '별도'
+    return f'{c["start_year"]}~{c["end_year"]}년 · {scope} · 공개 기준일 {c["as_of"]} · v{report["version"]}'
+
+
+def review_label(report):
+    sections=report['sections']
+    reviewed=sum(bool(s.get('reviewed_at')) and not s.get('refresh_proposal') for s in sections)
+    return f'검토 {reviewed}/{len(sections)}개 항목'
+
+
+def word_paragraphs(doc):
+    return list(doc.paragraphs)+[p for table in doc.tables for row in table.rows for cell in row.cells for p in cell.paragraphs]
+
+
+def word_slot(doc,key):
+    token='{{'+key+'}}'
+    return next(((p,token) for p in word_paragraphs(doc) if token in p.text),None)
+
+
+def move_word_blocks(doc,placeholder,start):
+    if placeholder is None:
+        return
+    paragraph,token=placeholder
+    generated=list(doc.element.body)[start-1:-1]
+    parent=paragraph._p.getparent()
+    remainder=paragraph.text.replace(token,'')
+    pos=parent.index(paragraph._p)+bool(remainder.strip())
+    for node in generated:
+        parent.insert(pos,node)
+        pos+=1
+    if remainder.strip() or parent.tag==qn('w:tc'):
+        for run in paragraph.runs:
+            run.text=run.text.replace(token,'')
+        if token in paragraph.text:
+            paragraph.text=remainder
+        if parent.tag==qn('w:tc') and parent[-1].tag!=qn('w:p'):
+            parent.append(OxmlElement('w:p'))
+    else:
+        parent.remove(paragraph._p)
+
+
 def docx_export(report):
     sources=report_sources(report)
     template=None
@@ -119,7 +163,7 @@ def docx_export(report):
     doc.core_properties.title=report['title'];doc.core_properties.author='CI Studio';doc.core_properties.subject='기업조사 보고서 검토용 초안'
     c=report['context'];company_name=report['title'].replace(' 기업조사 보고서','')
     scalar={'{{company}}':company_name,'{{report_date}}':c['as_of']}
-    paragraphs=list(doc.paragraphs)+[p for t in doc.tables for row in t.rows for cell in row.cells for p in cell.paragraphs]
+    paragraphs=word_paragraphs(doc)
     for p in paragraphs:
         for old,new in scalar.items():
             if old in p.text:
@@ -128,16 +172,19 @@ def docx_export(report):
                 if old in p.text:p.text=p.text.replace(old,new)
     if not template:
         doc.add_heading(report['title'],0)
-        doc.add_paragraph(f'{c["start_year"]}~{c["end_year"]}년 / '+('연결' if c['scope']=='CFS' else '별도')+f' / 공개 기준 {c["as_of"]}')
-        doc.add_paragraph(f'검토용 초안  v{report["version"]}  |  AI 자동 조사 연결 대기; 근거 기반 규칙 초안')
+        doc.add_paragraph(context_line(report))
+        doc.add_paragraph(review_label(report))
     chart_index=0
+    source_urls={source['id']:source['url'] for source in sources}
     for section in report['sections']:
         # Fill block placeholders in place while preserving the surrounding template.
-        placeholder=next((p for p in doc.paragraphs if '{{'+section['key']+'}}' in p.text),None)
+        placeholder=word_slot(doc,section['key'])
         start=len(doc.element.body)
         doc.add_heading(section['title'],1)
+        if section.get('generated_as_of') and section['generated_as_of']!=c['as_of']:
+            doc.add_paragraph('이 항목의 공개 기준일 '+section['generated_as_of'],'Caption')
         for b in section['blocks']:
-            if b.get('evidence_cells') and b['type']=='table':
+            if b.get('title') and b['type']=='table':
                 doc.add_paragraph(b['title'],'Caption')
             if b.get('description'):
                 doc.add_paragraph(b['description'])
@@ -159,19 +206,17 @@ def docx_export(report):
                 doc.add_paragraph(b.get('title','차트'),'Caption')
                 chart_index+=1;add_word_chart(doc,b,chart_index)
             if b.get('source_ids'):
-                p=doc.add_paragraph('근거: '+', '.join(f'[{i}]' for i in sorted(set(b['source_ids']))))
-                for run in p.runs:run.font.size=Pt(8)
+                p=doc.add_paragraph(style='Caption')
+                p.add_run('공시 근거 ')
+                for i in sorted(set(b['source_ids'])):
+                    hyperlink(p,f'[{i}]',source_urls.get(i))
+                    p.add_run(' ')
         if section.get('missing'):
             doc.add_paragraph('추가 확인: '+'; '.join(section['missing']))
         if section.get('refresh_proposal'):
             doc.add_paragraph('최신 자료의 갱신 후보가 있습니다. 사용자 편집을 보존했으며 앱에서 비교·반영할 수 있습니다.')
-        if placeholder is not None:
-            generated=list(doc.element.body)[start-1:-1] # body has trailing sectPr
-            parent=placeholder._p.getparent();pos=parent.index(placeholder._p)
-            for node in generated:
-                parent.insert(pos,node);pos+=1
-            parent.remove(placeholder._p)
-    source_placeholder=next((p for p in doc.paragraphs if '{{sources}}' in p.text),None)
+        move_word_blocks(doc,placeholder,start)
+    source_placeholder=word_slot(doc,'sources')
     source_start=len(doc.element.body)
     doc.add_heading('출처 및 계산 기준',1)
     doc.add_paragraph('수치의 산식·기준일·집계범위는 CI Studio의 저장된 근거와 연결됩니다. 원문 미확인, 추정, 해석은 확인된 사실과 구분해야 합니다.')
@@ -184,18 +229,13 @@ def docx_export(report):
         doc.add_heading('공시 표·셀 위치',2)
         for address in locations:
             doc.add_paragraph(address)
-    if source_placeholder is not None:
-        generated=list(doc.element.body)[source_start-1:-1]
-        parent=source_placeholder._p.getparent();pos=parent.index(source_placeholder._p)
-        for node in generated:
-            parent.insert(pos,node);pos+=1
-        parent.remove(source_placeholder._p)
+    move_word_blocks(doc,source_placeholder,source_start)
     out=io.BytesIO();doc.save(out);return out.getvalue()
 
 
 def xlsx_export(report):
     wb=Workbook();ws=wb.active;ws.title='보고서'
-    ws.append(['보고서',report['title'],'버전',report['version']]);ws.append(['기준',json.dumps(report['context'],ensure_ascii=False)])
+    ws.append(['보고서',report['title'],'버전',report['version']]);ws.append([context_line(report),review_label(report)])
     for section in report['sections']:
         ws.append([]);ws.append([section['title']])
         for b in section['blocks']:
@@ -209,14 +249,31 @@ def xlsx_export(report):
     raw=wb.create_sheet('원본관측값');raw.append(['metric','fiscal_year','quarter','basis','scope','value','state','document_id','locator','method'])
     from .store import company
     c=report['context'];is_demo=bool(company(c['company_id'])['demo'])
-    for f in facts(c['company_id'],c['as_of'],c['scope'],c['exclude_news'],is_demo):
-        raw.append([safe_cell(f[k]) for k in ['metric','fiscal_year','quarter','basis','scope','value','state','document_id','locator','method']])
+    source_ids={s['id'] for s in report_sources(report)}
+    raw['K1']='기업'
+    for cid in dict.fromkeys([c['company_id'],*c.get('peer_ids',[])]):
+        peer=company(cid)
+        if bool(peer['demo'])!=is_demo:
+            continue
+        for f in facts(cid,c['as_of'],c['scope'],True,is_demo,True):
+            if f['document_id'] not in source_ids or not c['start_year']-1<=f['fiscal_year']<=c['end_year']:
+                continue
+            raw.append([safe_cell(f[k]) for k in ['metric','fiscal_year','quarter','basis','scope','value','state','document_id','locator','method']]
+                       +[safe_cell(peer['name'])])
+    review=wb.create_sheet('검토 항목')
+    review.append(['항목','검토 상태','공개 기준일','추가 확인'])
+    for section in report['sections']:
+        status='재분석 후보' if section.get('refresh_proposal') else '검토 완료' if section.get('reviewed_at') else '검토 전'
+        for gap in section.get('missing') or ['']:
+            review.append([safe_cell(section['title']),status,section.get('generated_as_of',c['as_of']),safe_cell(gap)])
     formula=wb.create_sheet('산식');formula.append(['지표','정의']);
     for k,v in FORMULAS.items():formula.append([k,v])
     source=wb.create_sheet('출처');source.append(['번호','기관','자료명','원문 URL','접수번호','기준일','공개일','자료유형','연결/별도'])
     for s in report_sources(report):
         source.append([safe_cell(s[k]) for k in ['id','provider','title','url','external_id','reference_date','published_at','source_type','scope']])
-        if s['url']:source.cell(source.max_row,4).hyperlink=s['url']
+        if s['url']:
+            source.cell(source.max_row,4).hyperlink=s['url']
+            source.cell(source.max_row,4).style='Hyperlink'
     sheet_no=0
     for section in report['sections']:
         for b in section['blocks']:
@@ -227,10 +284,15 @@ def xlsx_export(report):
             chart=LineChart() if b.get('chart_kind')=='line' else BarChart();chart.title=b.get('title','');chart.add_data(Reference(sh,min_col=2,max_col=len(b['series'])+1,min_row=1,max_row=len(b['categories'])+1),titles_from_data=True)
             chart.set_categories(Reference(sh,min_col=1,min_row=2,max_row=len(b['categories'])+1));chart.width=24;sh.add_chart(chart,'G2')
             sh.append([]);sh.append(['출처',','.join(map(str,b.get('source_ids',[])))])
-    locations=report_locations(report)
-    if locations:
-        proof=wb.create_sheet('공시 표·셀 위치');proof.append(['공시 근거'])
-        for address in locations:proof.append([safe_cell(address)])
+    evidence=[(section['title'],b.get('title',''),cell) for section in report['sections']
+              for b in section['blocks'] for cell in b.get('evidence_cells',[])]
+    if evidence:
+        proof=wb.create_sheet('공시 표·셀 위치')
+        proof.append(['보고서 항목','표·차트','공시 항목','회계연도','공시 표시값','단위','접수번호','원문 위치','출처 번호'])
+        for section,title,cell in evidence:
+            proof.append([safe_cell(value) for value in (section,title,cell['label'],cell['year'],
+                         cell.get('raw') if cell.get('raw') is not None else cell.get('value'),cell.get('unit'),
+                         cell['receipt'],cell['locator'],cell['document_id'])])
     for sh in wb:
         sh.freeze_panes='A2';sh.auto_filter.ref=sh.dimensions
         for cell in sh[1]:cell.fill=PatternFill('solid',fgColor='193B63');cell.font=Font(color='FFFFFF',bold=True)
@@ -241,53 +303,138 @@ def xlsx_export(report):
     out=io.BytesIO();wb.save(out);return out.getvalue()
 
 
-def pptx_export(report):
-    p=Presentation();p.slide_width=PInches(13.333);p.slide_height=PInches(7.5)
-    def slide(title):
-        s=p.slides.add_slide(p.slide_layouts[6]);shape=s.shapes.add_textbox(PInches(.6),PInches(.35),PInches(12.1),PInches(.7))
-        para=shape.text_frame.paragraphs[0];para.text=title;para.font.name='맑은 고딕';para.font.size=PPt(25);para.font.bold=True
-        return s
-    s=slide(report['title']);box=s.shapes.add_textbox(PInches(.8),PInches(2),PInches(11.7),PInches(3));box.text_frame.text=f'{report["context"]["start_year"]}~{report["context"]["end_year"]}년\n공개 기준 {report["context"]["as_of"]}\n검토용 초안 v{report["version"]}'
+def brief_sections(report):
+    result=[]
+    keyset={'executive_summary','financial','risks','comparison','implications'}
     for section in report['sections']:
-        for b in section['blocks']:
-            s=slide(section['title'])
-            if b['type']=='paragraph':
-                box=s.shapes.add_textbox(PInches(.7),PInches(1.4),PInches(11.9),PInches(4.8));tf=box.text_frame;tf.word_wrap=True
-                tf.text=CLASS.get(b.get('classification'),'분석')+'\n'+b['text']
-                for para in tf.paragraphs:para.font.name='맑은 고딕';para.font.size=PPt(20)
-            elif b['type']=='table':
-                headers=b.get('headers',[]);data=b.get('rows',[])
-                chunks=[data[i:i+9] for i in range(0,len(data),9)] or [[]]
-                for ci,chunk in enumerate(chunks):
-                    if ci:s=slide(section['title']+' (계속)')
-                    t=s.shapes.add_table(len(chunk)+1,len(headers),PInches(.6),PInches(1.3),PInches(12.1),PInches(min(4.9,.45*(len(chunk)+1)))).table
-                    for j,h in enumerate(headers):t.cell(0,j).text=str(h)
-                    for i,row in enumerate(chunk,1):
-                        for j in range(len(headers)):t.cell(i,j).text=str(row[j] if j<len(row) else '')
-                    for row in t.rows:
-                        for cell in row.cells:
-                            for para in cell.text_frame.paragraphs:para.font.name='맑은 고딕';para.font.size=PPt(12)
-            elif b['type']=='chart' and b.get('series'):
-                data=CategoryChartData();data.categories=b['categories']
-                for series in b['series']:data.add_series(series['name'],series['values'])
-                chart=s.shapes.add_chart(chart_type(b),PInches(.7),PInches(1.3),PInches(11.9),PInches(5),data).chart;chart.has_legend=True
-            foot=s.shapes.add_textbox(PInches(.7),PInches(6.7),PInches(11.9),PInches(.4));foot.text_frame.text='근거 '+','.join(f'[{i}]' for i in b.get('source_ids',[]))+' / '+report['context']['as_of']
-            for para in foot.text_frame.paragraphs:para.font.size=PPt(10)
-        if section.get('missing'):
-            s=slide(section['title']+' / 추가 확인');box=s.shapes.add_textbox(PInches(.7),PInches(1.4),PInches(11.9),PInches(5));box.text_frame.word_wrap=True;box.text_frame.text='\n'.join(section['missing'])
-    for source in report_sources(report):
-        s=slide('출처 '+str(source['id']));box=s.shapes.add_textbox(PInches(.7),PInches(1.4),PInches(11.9),PInches(5));tf=box.text_frame;tf.word_wrap=True
-        tf.text=f'{source["provider"]}\n{source["title"]}\n{source["published_at"]}\n{source["scope"]}'
-        para=tf.add_paragraph();run=para.add_run();run.text=source['url'];run.hyperlink.address=source['url']
-    addresses=report_locations(report)
-    for i in range(0,len(addresses),10):
-        s=slide('공시 표·셀 위치')
-        frame=s.shapes.add_textbox(PInches(.7),PInches(1.3),PInches(11.9),PInches(5.8)).text_frame
+        key=section['key']
+        if key not in keyset:
+            continue
+        blocks=section['blocks']
+        if key=='financial':
+            blocks=[b for b in blocks if b['type']=='chart'][:1]
+        elif key=='comparison':
+            blocks=[b for b in blocks if b['type']=='chart'][:1] or [b for b in blocks if b['type']=='table'][:1]
+        elif key=='risks':
+            blocks=blocks[:3]
+        elif key=='implications':
+            blocks=blocks[:2]
+        if blocks:
+            result.append(section|{'blocks':blocks,'missing':section.get('missing',[])[:3]})
+    return result
+
+
+def pptx_export(report,brief=False):
+    p=Presentation()
+    p.slide_width=PInches(13.333)
+    p.slide_height=PInches(7.5)
+    blue=PColor.from_string('1557E8')
+    ink=PColor.from_string('182536')
+    def text(slide,values,y,height,size=18):
+        frame=slide.shapes.add_textbox(PInches(.7),PInches(y),PInches(11.9),PInches(height)).text_frame
         frame.word_wrap=True
-        for index,address in enumerate(addresses[i:i+10]):
-            line=frame.paragraphs[0] if index==0 else frame.add_paragraph()
-            line.text=address;line.font.name='맑은 고딕';line.font.size=PPt(10);line.space_after=PPt(5)
-    out=io.BytesIO();p.save(out);return out.getvalue()
+        for index,value in enumerate(values):
+            para=frame.paragraphs[0] if index==0 else frame.add_paragraph()
+            para.text=str(value)
+            para.font.name='맑은 고딕'
+            para.font.size=PPt(size)
+            para.font.color.rgb=ink
+            para.space_after=PPt(10 if size>=16 else 2)
+        return frame
+    def slide(title,subtitle=''):
+        page=p.slides.add_slide(p.slide_layouts[6])
+        title_frame=text(page,[title],.36,.62,24)
+        title_frame.paragraphs[0].font.bold=True
+        title_frame.paragraphs[0].font.color.rgb=blue
+        if subtitle:text(page,[subtitle],1.01,.34,11)
+        return page
+    def proof(page,section,blocks):
+        ids=sorted({ref for block in blocks for ref in block.get('source_ids',[])})
+        date=section.get('generated_as_of') or report['context']['as_of']
+        line='공개 기준일 '+date
+        if ids:line+=' · 공시 근거 '+', '.join(f'[{i}]' for i in ids)
+        text(page,[line],6.91,.32,9)
+
+    cover=slide(report['title'])
+    text(cover,['경영진 요약' if brief else '기업조사 보고서',context_line(report),review_label(report)],2.05,2.4,21)
+    sections=brief_sections(report) if brief else report['sections']
+    for section in sections:
+        title=section['title']
+        blocks=section['blocks']
+        position=0
+        while position<len(blocks):
+            b=blocks[position]
+            if b['type']=='paragraph':
+                group=[]
+                while position<len(blocks) and len(group)<3 and blocks[position]['type']=='paragraph':
+                    next_block=blocks[position]
+                    if group and sum(len(item['text']) for item in group)+len(next_block['text'])>350:
+                        break
+                    group.append(next_block)
+                    position+=1
+                for page_start in range(0,len(group),3):
+                    subset=group[page_start:page_start+3]
+                    if len(subset)==1 and len(subset[0]['text'])>400:
+                        b=subset[0]
+                        for start in range(0,len(b['text']),400):
+                            page=slide(title,CLASS.get(b.get('classification'),'분석'))
+                            text(page,[b['text'][start:start+400]],1.55,4.95,17)
+                            proof(page,section,subset)
+                    else:
+                        page=slide(title)
+                        text(page,[CLASS.get(x.get('classification'),'분석')+' · '+x['text'] for x in subset],1.45,5.1,17)
+                        proof(page,section,subset)
+                continue
+            if b['type']=='table':
+                headers=b.get('headers',[])
+                data=b.get('rows',[])
+                if headers and data:
+                    row_count=6 if max((len(str(value)) for row in data for value in row),default=0)>60 else 9
+                    for offset in range(0,len(data),row_count):
+                        chunk=data[offset:offset+row_count]
+                        subtitle=b.get('title','표')+(' · 계속' if offset else '')
+                        page=slide(title,subtitle)
+                        grid=page.shapes.add_table(len(chunk)+1,len(headers),PInches(.7),PInches(1.55),
+                            PInches(11.9),PInches(min(4.95,.44*(len(chunk)+1)))).table
+                        for ri,row in enumerate([headers,*chunk]):
+                            for ci,cell in enumerate(row[:len(headers)]):
+                                target=grid.cell(ri,ci)
+                                target.text=str(cell)
+                                target.text_frame.word_wrap=True
+                                for para in target.text_frame.paragraphs:
+                                    para.font.name='맑은 고딕'
+                                    para.font.size=PPt(10 if len(headers)>8 else 12)
+                        proof(page,section,[b])
+            elif b['type']=='chart' and b.get('series'):
+                page=slide(title,b.get('title','차트'))
+                data=CategoryChartData()
+                data.categories=b['categories']
+                for series in b['series']:
+                    data.add_series(series['name'],series['values'])
+                figure=page.shapes.add_chart(chart_type(b),PInches(.7),PInches(1.45),PInches(11.9),PInches(5.15),data).chart
+                figure.has_legend=len(b['series'])>1
+                proof(page,section,[b])
+            position+=1
+        if section.get('missing') and not brief:
+            for start in range(0,len(section['missing']),8):
+                page=slide(title,'추가 확인')
+                text(page,section['missing'][start:start+8],1.55,5.1,15)
+    used={ref for section in sections for block in section['blocks'] for ref in block.get('source_ids',[])}
+    sources=[source for source in report_sources(report) if source['id'] in used]
+    for start in range(0,len(sources),6):
+        page=slide('공시 출처')
+        for offset,source in enumerate(sources[start:start+6]):
+            frame=text(page,[f'[{source["id"]}] {source["title"]} · {source["published_at"][:10]}'],
+                       1.38+.79*offset,.64,13)
+            if source['url']:frame.paragraphs[0].runs[0].hyperlink.address=source['url']
+    if not brief:
+        addresses=report_locations(report)
+        for start in range(0,len(addresses),10):
+            page=slide('공시 표·셀 위치')
+            text(page,addresses[start:start+10],1.38,5.3,10)
+    out=io.BytesIO()
+    p.save(out)
+    return out.getvalue()
 
 
 def pdf_line(block,fontname):
@@ -345,11 +492,13 @@ def pdf_export(report):
     styles=getSampleStyleSheet();body=ParagraphStyle('BodyKR',fontName=fontname,fontSize=9.5,leading=15,wordWrap='CJK',spaceAfter=7)
     heading=ParagraphStyle('HeadKR',parent=body,fontSize=15,leading=21,spaceBefore=16,spaceAfter=9,keepWithNext=True)
     def para(text,style=body):return Paragraph(escape(str(text)).replace('\n','<br/>'),style)
-    flow=[para(report['title'],heading),para('공개 기준 '+report['context']['as_of']+f' / 검토용 초안 v{report["version"]}')]
+    flow=[para(report['title'],heading),para(context_line(report)),para(review_label(report))]
     for section in report['sections']:
         flow.append(para(section['title'],heading))
+        if section.get('generated_as_of') and section['generated_as_of']!=report['context']['as_of']:
+            flow.append(para('이 항목의 공개 기준일 '+section['generated_as_of']))
         for b in section['blocks']:
-            if b.get('evidence_cells') and b['type']=='table':flow.append(para(b['title']))
+            if b.get('title') and b['type']=='table':flow.append(para(b['title']))
             if b.get('description'):flow.append(para(b['description']))
             if b['type']=='paragraph':flow.append(para(CLASS.get(b.get('classification'),'분석')+': '+b['text']))
             elif b['type']=='table' and b.get('headers'):
@@ -383,5 +532,6 @@ def pdf_export(report):
     return out.getvalue()
 
 
-def export_report(report,kind):
-    return {'docx':docx_export,'xlsx':xlsx_export,'pptx':pptx_export,'pdf':pdf_export}[kind](report)
+def export_report(report,kind,brief=False):
+    if kind=='pptx':return pptx_export(report,brief=brief)
+    return {'docx':docx_export,'xlsx':xlsx_export,'pdf':pdf_export}[kind](report)

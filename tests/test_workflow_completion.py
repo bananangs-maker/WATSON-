@@ -177,6 +177,71 @@ class CompletedWorkflow(unittest.TestCase):
         self.assertIn('중복 알림 없음',self.client.post(path,json=params).json()['state'])
         self.assertEqual(len(self.client.get('/api/alerts?company_id=jaewon&scope=CFS').json()),1)
 
+    def test_auto_report_review_refresh_and_brief(self):
+        from pptx import Presentation
+        from openpyxl import load_workbook
+        self.import_filings()
+        draft=self.client.post('/api/reports',json=CONTEXT|{'auto_evidence':True,
+            'sections':['financial','business','risks']})
+        draft.raise_for_status()
+        report=draft.json()
+        rid=report['report_id']
+        by_key={section['key']:section for section in report['sections']}
+        business=by_key['business']
+        self.assertTrue(any(b.get('filing_key')=='segment_table' and b['evidence_cells'] for b in business['blocks']))
+        self.assertTrue(any(b.get('filing_key')=='cash_chart' for b in by_key['financial']['blocks']))
+        self.assertLessEqual(sum(b['type']=='paragraph' for b in by_key['executive_summary']['blocks']),7)
+        section_url=f'/api/reports/{rid}/sections/business'
+        reviewed=self.client.post(section_url,json={'expected_version':1,'action':'review'})
+        reviewed.raise_for_status()
+        self.assertEqual(reviewed.json()['version'],2)
+        revised=self.client.post(f'/api/reports/{rid}/refresh',json={'keys':['business'],'expected_version':2,'as_of':DAY})
+        revised.raise_for_status()
+        preserved=next(s for s in revised.json()['sections'] if s['key']=='business')
+        self.assertIn('reviewed_at',preserved)
+        self.assertIn('refresh_proposal',preserved)
+        proposal=self.client.get(section_url+'/proposal',params={'expected_version':3})
+        proposal.raise_for_status()
+        self.assertIn('changes',proposal.json())
+        self.assertEqual(self.client.post(section_url,json={'expected_version':3,'action':'review'}).status_code,422)
+        self.assertEqual(self.client.post(section_url,json={'expected_version':2,'action':'keep'}).status_code,422)
+        kept=self.client.post(section_url,json={'expected_version':3,'action':'keep'})
+        kept.raise_for_status()
+        difference=self.client.get(f'/api/reports/{rid}/diff',params={'v1':1,'v2':4}).json()
+        self.assertTrue(any(c['kind']=='검토 상태 변경' for section in difference['sections'] for c in section['changes']))
+        full=self.client.get(f'/api/reports/{rid}/export/pptx')
+        brief=self.client.get(f'/api/reports/{rid}/export/pptx',params={'brief':True})
+        for response in (full,brief):response.raise_for_status()
+        self.assertLess(len(Presentation(io.BytesIO(brief.content)).slides),len(Presentation(io.BytesIO(full.content)).slides))
+        xlsx=self.client.get(f'/api/reports/{rid}/export/xlsx',params={'version':1})
+        xlsx.raise_for_status()
+        workbook=load_workbook(io.BytesIO(xlsx.content))
+        self.assertIn('검토 항목',workbook.sheetnames)
+        self.assertIn('공시 표·셀 위치',workbook.sheetnames)
+
+    def test_official_default_is_headline_with_insufficient_financial_coverage(self):
+        breach='20261211000001'
+        result=self.client.post('/api/import',json={'document':source('',receipt=breach,year=2026,provider='DART 신용사건 원문')|
+            {'scope':'OFS','reference_date':'2026-12-10'},
+            'records':[{'category':'event','record_key':'default-test','state':'확인','payload':{
+                'event_type':'default','title':'사채 원리금 미지급 발생','occurred_at':'2026-12-10','published_on':'2026-12-11'}}]})
+        result.raise_for_status()
+        before=self.client.get('/api/risk/jaewon',params={'as_of':'2026-12-10'}).json()
+        after=self.client.get('/api/risk/jaewon',params={'as_of':DAY}).json()
+        self.assertIsNone(before['event_state'])
+        self.assertEqual(after['grade'],'평가 유보')
+        self.assertEqual(after['headline']['label'],'채무불이행 공시 확인')
+        history=self.client.get('/api/risk/jaewon/history',params={'as_of':DAY}).json()['timeline']
+        self.assertEqual(history[-1]['headline']['label'],'채무불이행 공시 확인')
+        self.assertIsNone(history[-1]['year'])
+        for scope in ('CFS','OFS'):
+            with self.subTest(scope=scope):
+                response=self.client.post('/api/reports',json=CONTEXT|{'scope':scope,'sections':['risks'],'auto_evidence':True})
+                response.raise_for_status()
+                summary=response.json()['sections'][0]
+                self.assertIn('채무불이행 공시 확인',summary['blocks'][1]['text'])
+                self.assertEqual(summary['blocks'][1]['source_ids'],[result.json()['document_id']])
+
     def test_native_line_exports_and_backup_preserves_reports(self):
         _,_,doc=self.import_filings()
         rid,report=self.add_report_data()

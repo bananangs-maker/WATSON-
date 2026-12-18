@@ -357,8 +357,11 @@ def monitor(cid:str,payload:RiskRun):
         changed=(bool(new_codes or r['event_state'] or r['grade']!='평가 유보') if old is None else
                  old['grade']!=r['grade'] or old.get('event_state')!=r['event_state'] or prior_codes!=new_codes)
         if changed:
+            change_titles=[s['title'] for s in r['signals']]
+            if r['event_state']:
+                change_titles.insert(0,r.get('headline',{}).get('label') or r['event_state'].get('title') or '신용사건 공시 확인')
             cur=conn.execute('INSERT OR IGNORE INTO alerts(company_id,context,fingerprint,created_at,previous_grade,grade,reason) VALUES(?,?,?,?,?,?,?)',
-                (cid,ctx,r['fingerprint'],db.now(),old['grade'] if old else None,r['grade'],json.dumps([s['title'] for s in r['signals']],ensure_ascii=False)))
+                (cid,ctx,r['fingerprint'],db.now(),old['grade'] if old else None,r['grade'],json.dumps(change_titles,ensure_ascii=False)))
             changed=cur.rowcount==1
     return {'risk':r,'state':'변경 알림 기록' if changed else '기존 위험 지속 / 중복 알림 없음'}
 
@@ -379,15 +382,20 @@ def alerts(demo:bool=False,company_id:str|None=None,scope:Literal['CFS','OFS']|N
 @app.get('/api/risk/{cid}/history')
 def risk_history(cid:str,as_of:str='2026-12-14',scope:Literal['CFS','OFS']='CFS',demo:bool=False):
     context_company(cid,demo)
+    from .credit_events import confirmed
     docs=store.documents(cid,as_of,True,demo);timeline=[];first={}
-    # Distinct publicly available filing dates, never event/postdated data at earlier cutoffs.
+    credit=confirmed(store.records(cid,as_of,True,demo,scope)+store.additional_credit_records(cid,as_of,demo,scope))
+    credit_days={event['published_at'] for event in credit}
     for cutoff in sorted(set(d['published_at'] for d in docs))[-24:]:
         fin=store.financials(cid,cutoff,scope,True,demo,True)
-        if not fin.facts:continue
-        y,q=max((f['fiscal_year'],f['quarter']) for f in fin.facts)
+        if not fin.facts and cutoff not in credit_days:
+            continue
+        anchor=datetime.fromisoformat(cutoff)
+        y,q=max(((f['fiscal_year'],f['quarter']) for f in fin.facts),default=(anchor.year,(anchor.month+2)//3))
         r=risk_result(cid,cutoff,y,q,scope,demo)
         for signal in r['signals']:first.setdefault(signal['code'],cutoff)
-        timeline.append({'as_of':cutoff,'year':y,'quarter':q,'grade':r['grade'],'coverage':r['coverage'],
+        timeline.append({'as_of':cutoff,'year':y if fin.facts else None,'quarter':q if fin.facts else None,
+           'grade':r['grade'],'headline':r['headline'],'coverage':r['coverage'],
            'signals':[{**s,'first_observed':first[s['code']]} for s in r['signals']]})
     return {'timeline':timeline,'limitation':'보존된 공시 버전의 최근 24개 공개 시점. 정정 전 원본 미수집 구간은 복원 불가.'}
 
@@ -606,6 +614,7 @@ class CollectRequest(StrictModel):
     scope:Literal['CFS','OFS']='CFS'
     include_notes:bool=True
     include_business:bool=False
+    include_credit:bool=False
     only_missing:bool=False
     recheck:bool=False
     as_of:date|None=None
@@ -654,6 +663,13 @@ async def collect_range(payload:CollectRequest,job_id=None):
             reason=str(error) if isinstance(error,DartError) else '재무 데이터 형식 검증 실패. 기존 수집 자료는 보존했습니다.'
             results.append({'year':year,'status':'failed','reason':reason})
             if isinstance(error,DartUnavailable):break
+    credit=None
+    if payload.include_credit and not any(r['status']=='failed' for r in results):
+        try:
+            credit=await client.credit_disclosures(payload.company_id,'OFS',date.fromisoformat(as_of))
+            credit.pop('latest_period',None)
+        except (DartError,ValueError):
+            credit={'gaps':['신용사건 공시 추가 확인 필요']}
     collected=[r for r in results if r.get('status')=='collected']
     if collected and collected[-1]['year']==payload.end_year and as_of==today.isoformat():
         from asyncio import to_thread
@@ -667,7 +683,7 @@ async def collect_range(payload:CollectRequest,job_id=None):
     complete=len(results)==payload.end_year-payload.start_year+1 and all(
         r['status'] in ('reused','collected') and not r['coverage']['gaps'] and not r.get('notes_error')
         and not r.get('business',{}).get('gaps') for r in results)
-    return {'results':results,'as_of':as_of,'status':'completed' if complete else 'partial_or_pending'}
+    return {'results':results,'as_of':as_of,'credit':credit,'status':'completed' if complete and not (credit or {}).get('gaps') else 'partial_or_pending'}
 
 
 @app.post('/api/dart/collect')
@@ -745,12 +761,15 @@ class ReportRequest(StrictModel):
     peer_ids:list[str]=Field(default_factory=list,max_length=10)
     benchmark_metric:str|None=None
     benchmark_common_only:bool=True
+    auto_evidence:bool=False
     template_id:int|None=1
 
 
 @app.post('/api/reports')
 def create_report(payload:ReportRequest):
     timestamp(payload.as_of)
+    if payload.sections is not None and (not payload.sections or set(payload.sections)-{key for key,_ in reports.SECTIONS}):
+        raise ValueError('보고서 구성 항목을 확인하십시오.')
     if payload.benchmark_metric is not None and payload.benchmark_metric not in benchmark.INDICATORS:
         raise ValueError('비교 지표를 확인하십시오.')
     context=payload.model_dump(exclude={'template_id'})
@@ -805,8 +824,15 @@ def edit_report(rid:int,payload:EditReport):
     old=reports.get_version(rid);validate_blocks(payload.sections)
     current={s['key']:s for s in old['sections']}
     for section in payload.sections:
-        if section!=current.get(section['key']):section['edited']=True
-    sources=sorted(set(old['source_ids']+[i for s in payload.sections for b in s['blocks'] for i in b.get('source_ids',[])]))
+        prior=current.get(section['key'],{})
+        section.pop('reviewed_at',None)
+        if section['blocks']!=prior.get('blocks'):
+            section['edited']=True
+        elif prior.get('reviewed_at'):
+            section['reviewed_at']=prior['reviewed_at']
+    sources=sorted({ref for section in payload.sections
+                    for version in (section,section.get('refresh_proposal',{}))
+                    for block in version.get('blocks',[]) for ref in block.get('source_ids',[])})
     return reports.append_version(rid,old['context'],payload.sections,sources,payload.reason,payload.expected_version)
 
 
@@ -814,10 +840,34 @@ class RefreshRequest(StrictModel):
     as_of:str|None=None
     keys:list[str]|None=None
     overwrite_edited:bool=False
+    expected_version:int|None=None
 
 
 @app.post('/api/reports/{rid}/refresh')
-def refresh_report(rid:int,payload:RefreshRequest):return reports.refresh(rid,payload.as_of,payload.keys,payload.overwrite_edited)
+def refresh_report(rid:int,payload:RefreshRequest):
+    return reports.refresh(rid,payload.as_of,payload.keys,payload.overwrite_edited,payload.expected_version)
+
+
+@app.get('/api/reports/{rid}/sections/{key}/proposal')
+def report_section_proposal(rid:int,key:str,expected_version:int):
+    report=reports.get_version(rid)
+    if report['version']!=expected_version:
+        raise ValueError('보고서가 갱신되었습니다. 최신 버전을 열어 주십시오.')
+    section=next((item for item in report['sections'] if item['key']==key),None)
+    if not section or not section.get('refresh_proposal'):
+        raise ValueError('이 항목에 반영할 재분석 후보가 없습니다.')
+    current={name:value for name,value in section.items() if name!='refresh_proposal'}
+    return reports.section_changes(current,section['refresh_proposal'])
+
+
+class SectionAction(StrictModel):
+    expected_version:int=Field(ge=1)
+    action:Literal['review','reopen','keep','replace','append']
+
+
+@app.post('/api/reports/{rid}/sections/{key}')
+def report_section_action(rid:int,key:str,payload:SectionAction):
+    return reports.update_section(rid,key,payload.expected_version,payload.action)
 
 
 class NoteInsert(StrictModel):
@@ -846,6 +896,7 @@ def insert_note(rid:int,payload:NoteInsert):
     if payload.include_chart:
         chart=a['charts'][0];target['blocks'].append({'type':'chart','title':chart['title']+' ('+d['unit']+')','categories':chart['categories'],'series':chart['series'],'source_ids':sid,'classification':'calculated'})
     target['edited']=True
+    target.pop('reviewed_at',None)
     return reports.append_version(rid,report['context'],report['sections'],sorted(set(report['source_ids']+sid)),'주석 분석 삽입',report['version'])
 
 
@@ -884,6 +935,7 @@ def insert_filing_blocks(rid:int,payload:FilingInsert):
     if not added:return report
     target['blocks'].extend(added)
     target['edited']=True
+    target.pop('reviewed_at',None)
     validate_blocks(report['sections'])
     sources=sorted(set(report['source_ids']+[source for b in added for source in b['source_ids']]))
     return reports.append_version(rid,report['context'],report['sections'],sources,'공시 분석표·차트 삽입',payload.expected_version)
@@ -912,10 +964,12 @@ async def restore_workspace(request:Request):
 
 
 @app.get('/api/reports/{rid}/export/{kind}')
-def export(rid:int,kind:Literal['docx','pptx','xlsx','pdf'],version:int|None=None):
+def export(rid:int,kind:Literal['docx','pptx','xlsx','pdf'],version:int|None=None,brief:bool=False):
+    if brief and kind!='pptx':raise ValueError('경영진 요약은 PowerPoint 형식으로 내보내십시오.')
     report=reports.get_version(rid,version)
-    data=export_report(report,kind)
-    return Response(data,media_type=MIMES[kind],headers={'Content-Disposition':f'attachment; filename="CI_Report_{rid}_v{report["version"]}.{kind}"'})
+    data=export_report(report,kind,brief)
+    name='CI_Executive_Brief' if brief else 'CI_Report'
+    return Response(data,media_type=MIMES[kind],headers={'Content-Disposition':f'attachment; filename="{name}_{rid}_v{report["version"]}.{kind}"'})
 
 
 @app.get('/api/financials/{cid}/csv')

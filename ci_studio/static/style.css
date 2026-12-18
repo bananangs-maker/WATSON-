@@ -143,3 +143,44 @@ body { font-size: var(--ui-text); line-height: 1.55; letter-spacing: -.012em; }
   .topbar .breadcrumb b { font-size: var(--ui-caption); word-break: keep-all; }
   .risk-signal-list p { word-break: keep-all; }
 }
+
+.risk-priority {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding: 14px 18px; margin: 0 0 16px; background: var(--surface);
+  border: 1px solid var(--line); border-left: 4px solid var(--red);
+}
+.risk-priority strong { font-size: 1.05rem; color: var(--red); }
+.risk-priority span { color: var(--soft-text); }
+
+.report-form { display:grid; grid-template-columns:repeat(2,minmax(90px,.6fr)) minmax(150px,1.5fr); gap:12px; }
+.report-form input,.report-form select { width:100%; }
+.report-checklist { display:grid; grid-template-columns:repeat(auto-fit,minmax(148px,1fr)); gap:4px 14px; }
+.report-checklist .section-option { justify-content:flex-start; min-height:42px; }
+.report-inline-check { display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:8px; margin:14px 0; }
+.report-peers { margin:15px 0; }
+.report-sidebar-actions { display:grid; gap:7px; margin-top:10px; }
+.report-sidebar .report-side-list li { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; }
+.report-gap-list { margin:0; padding:12px 16px 12px 28px; max-height:360px; overflow:auto; }
+.report-gap-list li { padding:6px 0; overflow-wrap:anywhere; }
+.report-gap-list span { display:block; color:var(--soft-text); font-size:var(--ui-caption); }
+.report-section-heading { display:flex; justify-content:space-between; align-items:start; flex-wrap:wrap; gap:8px 14px; margin-bottom:12px; }
+.report-section-heading h2 { margin:0; }
+.export-select { display:flex; flex-direction:row; align-items:center; gap:8px; }
+@media (max-width:660px) {
+ .report-form { grid-template-columns:repeat(2,minmax(0,1fr)); }
+ .report-form label:last-child { grid-column:1/-1; }
+ .report-checklist { grid-template-columns:1fr; }
+ .report-section-heading .heading-actions { flex-wrap:wrap; }
+}
+
+.report-layout > *, .editor-section, .editor-block { min-width:0; }
+.editor-block .table-wrap, .report-sidebar .table-wrap { max-width:100%; }
+.editor-toolbar .heading-actions { max-width:100%; flex-wrap:wrap; }
+@media (max-width:1100px) {
+ .report-layout { grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width:660px) {
+ .editor-toolbar { position:static; padding:10px 12px; }
+}
+.editor-paper { width:100%; }
+.editor-block [contenteditable] { overflow-wrap:anywhere; }
