@@ -95,6 +95,8 @@ body { font-size: var(--ui-text); line-height: 1.55; letter-spacing: -.012em; }
 .filter-company > * { width: min(280px, 100%); }
 .filter-company .company-search-label { display: grid; gap: 6px; }
 .company-search { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.company-search button { flex: 0 0 auto; white-space: nowrap; }
+.filterbar .filter-company > label, .filterbar .filter-period > label { max-width: none; }
 .filterbar input:not([type=checkbox]), .filterbar select, .backup-controls input {
   width: 100%; min-width: 0; max-width: none; min-height: 40px;
   font-size: .875rem;
@@ -137,4 +139,7 @@ body { font-size: var(--ui-text); line-height: 1.55; letter-spacing: -.012em; }
   .risk-signal-list article { align-items: start; flex-direction: column; }
   .risk-signal-source { justify-content: flex-start; }
   .top-actions button { font-size: .75rem; padding-inline: 6px; }
+  .topbar .breadcrumb { font-size: 0; min-width: 0; }
+  .topbar .breadcrumb b { font-size: var(--ui-caption); word-break: keep-all; }
+  .risk-signal-list p { word-break: keep-all; }
 }

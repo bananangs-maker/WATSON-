@@ -304,10 +304,15 @@ function riskObservation(rule){
  if(rule.code==='N07')return value['공시 문구'];
  if(rule.code==='C03')return `유동비율 ${num(value['유동비율'],1)}% · ${value['기간']} 영업현금흐름 ${won(value['영업현금흐름'])} · 영업이익 ${won(value['영업이익'])}`;
  if(typeof value==='string')return value;
+ if(typeof value==='number'){
+  const units={L01:'배',L02:'%',D01:'배',D02:'배',W01:'%p',W02:'%p'};
+  return num(value,2)+(units[rule.code]||'');
+ }
+ if(rule.code==='C01')return value.map(item=>item==null?'미확인':won(item)).join(' → ');
  if(['N01','N02'].includes(rule.code))return `${won(value.previous)} → ${won(value.value)} · 비중 ${num(value.prior_ratio,2)}% → ${num(value.ratio,2)}%`;
  if(['N03','N04'].includes(rule.code))return `12개월 ${won(value.due)} / 전체 ${won(value.total)} (${num(value.ratio*100,1)}%)`;
  if(['N05','N06'].includes(rule.code))return `${value['현금 기준']} ${won(value['현금'])} / 지급액 ${won(value['12개월 지급액'])} (${num(value['비율'],2)}배)`;
- return typeof value==='number'?num(value,2):JSON.stringify(value);
+ return Object.entries(value).map(([key,item])=>key+' '+(typeof item==='number'?won(item):String(item))).join(' · ');
 }
 
 function showRiskEvidence(code){
