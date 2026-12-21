@@ -63,3 +63,52 @@ test('theme preference survives reload and overrides later OS changes',()=>{
 test('theme follows OS preference until the user chooses a theme',()=>{
  const a=themeHarness(new Map(),true);assert.equal(a.root.dataset.theme,'dark');a.changeSystem(false);assert.equal(a.root.dataset.theme,'light');
 });
+
+test('filing analysis and collection use the same selected year range',async()=>{
+ const html=readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
+ const selector=html.match(/<select id="filing-years">([\s\S]*?)<\/select>/)[1];
+ const options=[...selector.matchAll(/value="(\d+)"( selected)?/g)];
+ const years=Object.assign(new Element(),{
+  options:options.map(option=>({value:option[1]})),
+  value:options.find(option=>option[2])[1],
+ });
+ assert.equal(years.value,'5');
+ const fields={
+  'filing-years':years, 'year':{min:'2015'}, 'asof':{}, 'period':{value:'annual',addEventListener(){}},
+  'quarter':{value:'4'}, 'scope':{value:'CFS'}, 'news':{checked:false}, 'login-form':new Element(),
+ };
+ const saved=new Map([['ci-company','sample'],['ci-filing-years','3']]);
+ const requests=[];
+ const context=vm.createContext({
+  document:{querySelector:q=>fields[q.slice(1)],addEventListener(){}},
+  window:{addEventListener(){},CIProgress:{begin(){return 1}}},
+  sessionStorage:{getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)},
+  URLSearchParams,
+  fetch:async(path,options)=>{
+   if(path==='/api/auth/status')return new Promise(()=>{});
+   requests.push({path,body:options.body});
+   const query=new URLSearchParams(path.split('?')[1]);
+   return {ok:true,json:async()=>path.startsWith('/api/filing-analysis/')?{
+    company:'Sample',period:'annual',year:Number(query.get('year')),start_year:Number(query.get('start_year')),
+    scope:'CFS',as_of:'2026-12-21',
+   }:{job_id:1}};
+  },
+ });
+ for(const script of ['filing-ui.js','app.js']){
+  vm.runInContext(readFileSync(new URL('../ci_studio/static/'+script,import.meta.url),'utf8'),context);
+ }
+ vm.runInContext("state.filingTab='statements'; filingStatements=()=>''; render=async()=>{}; pollCollection=()=>{}",context);
+ fields.year.value='2025';
+ assert.equal(years.value,'3');
+ assert.match(await vm.runInContext('filingPage()',context),/2023~2025년 · 3개년/);
+ await vm.runInContext('collectRange()',context);
+ assert.deepEqual(JSON.parse(requests[1].body).start_year,2023);
+ assert.deepEqual(JSON.parse(requests[1].body).end_year,2025);
+
+ years.value='10';
+ years.events.change();
+ assert.equal(saved.get('ci-filing-years'),'10');
+ assert.match(await vm.runInContext('filingPage()',context),/2016~2025년 · 10개년/);
+ fields.year.value='2016';
+ assert.match(await vm.runInContext('filingPage()',context),/2015~2016년 · 2개년/);
+});

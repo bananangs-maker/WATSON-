@@ -13,7 +13,13 @@
   <div class="filter-period">
     <label class="filter-date">공개 기준일<input type="date" id="asof"></label>
     <label>재무 범위<select id="scope"><option value="CFS">연결</option><option value="OFS">별도</option></select></label>
-    <label>회계연도<input id="year" type="number" min="2015" max="2100"></label>
+    <label>기준 회계연도<input id="year" type="number" min="2015" max="2100"></label>
+    <label id="filing-years-control">분석 연수<select id="filing-years">
+      <option value="1">1개년</option><option value="2">2개년</option><option value="3">3개년</option>
+      <option value="4">4개년</option><option value="5" selected>5개년</option><option value="6">6개년</option>
+      <option value="7">7개년</option><option value="8">8개년</option><option value="9">9개년</option>
+      <option value="10">10개년</option>
+    </select></label>
     <label>기간<select id="period"><option value="annual">연간</option><option value="quarter">개별 분기</option><option value="ttm">TTM</option><option value="ytd">누적</option></select></label>
     <label>분기<select id="quarter"><option value="4">4Q</option><option value="3">3Q</option><option value="2">2Q</option><option value="1">1Q</option></select></label>
     <label class="check"><input id="news" type="checkbox">보충 기사 포함</label>
