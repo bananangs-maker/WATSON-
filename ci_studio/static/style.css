@@ -184,3 +184,11 @@ body { font-size: var(--ui-text); line-height: 1.55; letter-spacing: -.012em; }
 }
 .editor-paper { width:100%; }
 .editor-block [contenteditable] { overflow-wrap:anywhere; }
+
+.credit-debt-details {
+  flex-basis:100%; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));
+  gap:9px 14px; margin:4px 0 0; padding-top:10px; border-top:1px solid var(--line);
+}
+.credit-debt-details .credit-cause { grid-column:1/-1; }
+.credit-debt-details dt { color:var(--soft-text); font-size:var(--ui-caption); }
+.credit-debt-details dd { margin:2px 0 0; overflow-wrap:anywhere; }

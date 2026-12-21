@@ -247,19 +247,22 @@ class DartClient:
             if not kind or not re.fullmatch(r'\d{14}',receipt) or '철' in filing.get('rm',''):
                 continue
             with connection() as conn:
-                complete=conn.execute("SELECT 1 FROM documents WHERE company_id=? AND scope=? AND provider=? AND external_id=?",
-                    (company_id,scope,'DART 신용사건 원문',receipt)).fetchone()
-            if complete:
+                saved=conn.execute(
+                    "SELECT d.content,r.payload FROM documents d JOIN records r ON r.document_id=d.id "
+                    "WHERE d.company_id=? AND d.scope=? AND d.provider='DART 신용사건 원문' AND d.external_id=? "
+                    "AND r.category='event' ORDER BY d.id DESC LIMIT 1",(company_id,scope,receipt)).fetchone()
+            if saved and json.loads(saved['payload']).get('parser_version')==credit_events.PARSER_VERSION:
                 continue
-            content=''
+            content=saved['content'] if saved else ''
             try:
-                nodes=await self.viewer_nodes(receipt)
-                keywords={'rehabilitation':('회생절차개시신청',),'default':('사채원리금미지급발생','부도발생','대출원리금연체사실발생'),
-                          'acceleration':('상장채권기한의이익상실',),'bond_notice':('상장채권관련기타주요사항',)}
-                choices=[params for heading,params in nodes if heading in keywords[kind[0]]]
-                if len(nodes)==1:choices=[nodes[0][1]]
-                if len(choices)==1:
-                    content=await self.public_viewer('/report/viewer.do',choices[0],4_000_000)
+                if not content:
+                    nodes=await self.viewer_nodes(receipt)
+                    keywords={'rehabilitation':('회생절차개시신청',),'default':('사채원리금미지급발생','부도발생','대출원리금연체사실발생'),
+                              'acceleration':('상장채권기한의이익상실',),'bond_notice':('상장채권관련기타주요사항',)}
+                    choices=[params for heading,params in nodes if heading in keywords[kind[0]]]
+                    if len(nodes)==1:choices=[nodes[0][1]]
+                    if len(choices)==1:
+                        content=await self.public_viewer('/report/viewer.do',choices[0],4_000_000)
             except (DartError,ValueError):
                 pass
             if not content:

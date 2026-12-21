@@ -155,17 +155,39 @@ def draft_sections(ctx,template_sections=None):
     event_refs=[event['document_id']] if event and event.get('document_id') else []
     status=risk['headline']['label']
     status_text=status+(f" · 발생일 {event['occurred_at']}" if event and event.get('occurred_at') else '')
+    default_rows=event.get('debt_rows',[]) if event else []
+    event_brief=''
+    if default_rows:
+        material=[value for label,value in default_rows if label=='미지급 원리금 합계']
+        if material:
+            instruments=' · '.join(label.removesuffix(' 발행 권면총액') for label,_ in default_rows if label.endswith(' 발행 권면총액'))
+            details=' · '.join(filter(None,[instruments,f'미지급 원리금 {material[0]}']))
+            event_brief=details
     signal_rows=[]
     for signal in signals[:12]:
         value=signal['observed']
         if signal['code']=='N07' and isinstance(value,dict):
             value=value.get('공시 문구')
+        elif signal['code']=='L02' and isinstance(value,dict):
+            value=f"{value['level']} · 유동비율 {value['ratio']:.2f}% · 장부상 부족액 {fmt(value['shortfall'])}억원"
         elif signal['code']=='C03' and isinstance(value,dict):
             value=f"유동비율 {value['유동비율']:.1f}% · {value['기간']} 영업현금흐름 {fmt(value['영업현금흐름'])}억원"
         elif not isinstance(value,str):
             value=''
         signal_rows.append([signal['title'],str(value or '공시 근거 참조'),signal['criterion']])
     risk_blocks=[paragraph(status_text,'fact',event_refs)] if event else []
+    if default_rows:
+        breakdown=table(['채무 항목','공시 내용'],default_rows,'fact',event_refs)
+        breakdown['title']='신용사건 지급 내역과 공시 사유'
+        risk_blocks.append(breakdown)
+    precursors=[item for item in risk['credit_timeline'] if item.get('event_type') in ('acceleration','covenant_breach')
+                and item.get('debt_rows')]
+    if precursors:
+        history=table(['공개일','사건','공시 내용'],[[row['published_on'],row['title'],
+            ' · '.join(f'{label} {value}' for label,value in row['debt_rows'])] for row in precursors[:5]],
+            'fact',sorted({row['document_id'] for row in precursors[:5] if row.get('document_id')}))
+        history['title']='채무 관련 선행 공시'
+        risk_blocks.append(history)
     risk_blocks.append(paragraph(f'재무지표 기반 평가 {risk["grade"]} · 확보율 {risk["coverage"]:.1f}%','calculated'))
     if signal_rows:
         details=table(['위험신호','관측 근거','판정 조건'],signal_rows,'calculated',
@@ -247,7 +269,7 @@ def draft_sections(ctx,template_sections=None):
     summary=[paragraph(f'{c["name"]} · {start}~{end}년 · {"연결" if scope=="CFS" else "별도"} · 공개 기준일 {asof}'
                        +(' · 가상 검증 자료' if demo else ''),'fact')]
     if event:
-        summary.append(paragraph(status_text,'fact',event_refs))
+        summary.append(paragraph(' · '.join(filter(None,[status_text,event_brief])),'fact',event_refs))
     elif risk['urgent_codes']:
         summary.append(paragraph(status,'calculated',sorted({s for signal in signals for s in signal['source_ids']})))
     numbers=[]

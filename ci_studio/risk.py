@@ -5,7 +5,7 @@ from .finance import div, minus, shift
 from . import credit_events
 from .filing_risk import rules as disclosure_rules
 
-VERSION='rules-0.3'
+VERSION='rules-0.4'
 DEFAULT = {'weights':{'liquidity':25,'cashflow':25,'debt':20,'working_capital':10,'investment':10,'accounting':10},
  'thresholds':{'cash_coverage':0.5,'current_ratio':100,'interest_coverage':1,'net_debt_ebitda':5,
                'receivables_gap':20,'inventory_gap':20,'minimum_coverage':0.6,
@@ -35,6 +35,25 @@ def validate_config(payload):
     return payload
 
 
+def current_ratio_risk(fin, values, year, quarter, threshold):
+    ratio=values['current_ratio']
+    warning,caution,severe=(round(threshold*fraction,8) for fraction in (.9,.7,.5))
+    criterion=(f'유동비율 {severe:g}% 미만 심각, {severe:g}~{caution:g}% 미만 경계, '
+               f'{caution:g}~{warning:g}% 미만 주의, {warning:g}~{threshold:g}% 미만 관심')
+    if ratio is None or values['current_assets']<0:
+        return None,0,criterion
+    prior_assets=fin.value('current_assets',year-1,quarter,'ttm')
+    prior_liabilities=fin.value('current_liabilities',year-1,quarter,'ttm')
+    prior_ratio=div(prior_assets,prior_liabilities,100) if prior_assets is not None and prior_assets>=0 else None
+    for cutoff,level,severity in ((severe,'심각',90),(caution,'경계',70),(warning,'주의',50),
+                                  (threshold,'관심',35),(float('inf'),'기준 충족',0)):
+        if ratio<cutoff:
+            break
+    return {'ratio':ratio,'level':level,'assets':values['current_assets'],'liabilities':values['current_liabilities'],
+            'shortfall':max(0,values['current_liabilities']-values['current_assets']),
+            'change_pp':minus(ratio,prior_ratio),'prior_ratio':prior_ratio},severity,criterion
+
+
 def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
     config=config_with_defaults(config)
     t=config['thresholds']
@@ -46,7 +65,13 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
          'observed':observed,'criterion':criterion,'source_ids':sources or r['source_ids']})
     cc=v['cash_coverage']; cr=v['current_ratio']
     rule('L01','liquidity','12개월 만기 대비 현금 부족',cc is not None,cc is not None and cc<t['cash_coverage'],80,cc,f"현금/12개월 만기 < {t['cash_coverage']}")
-    rule('L02','liquidity','유동자산의 유동부채 미달',cr is not None,cr is not None and cr<t['current_ratio'],50,cr,f"유동비율 < {t['current_ratio']}%")
+    liquidity,severity,criterion=current_ratio_risk(fin,v,year,quarter,t['current_ratio'])
+    rule('L02','liquidity','유동비율 기준 미달',liquidity is not None,severity>0,severity,liquidity,criterion)
+    if liquidity is not None:
+        rules[-1]['level']=liquidity['level']
+        years=(year,year-1) if liquidity['prior_ratio'] is not None else (year,)
+        rules[-1]['source_ids']=sorted({f['document_id'] for y in years for metric in ('current_assets','current_liabilities')
+            if (f:=fin.index.get((metric,y,quarter,'instant')))})
     quarters=[fin.report(*shift(year,quarter,-i),'quarter') for i in range(4)]
     cfos=[x['values']['cfo'] for x in quarters]
     known=all(x is not None for x in cfos)
@@ -110,7 +135,9 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
             grade=max([grade,'경계'],key=GRADE_ORDER.get)
     credit=credit_events.confirmed(records)
     events=[entry for entry in credit if entry['payload']['event_type'] in credit_events.OUTCOME_TYPES]
-    timeline=[entry['payload']|{'document_id':entry.get('document_id'),'published_on':entry['payload'].get('published_on') or entry.get('published_at','')[:10]} for entry in reversed(credit)]
+    timeline=[entry['payload']|{'document_id':entry.get('document_id'),
+               'published_on':entry['payload'].get('published_on') or entry.get('published_at','')[:10],
+               'debt_rows':credit_events.debt_rows(entry['payload'])} for entry in reversed(credit)]
     # A confirmed filing about a distressed obligation has its own evidence and
     # remains visible even when incomplete accounts defer the aggregate grade.
     credit_alerts={}
@@ -125,8 +152,10 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
              '회사의 공식 사건 공시', [document_id])
         rules[-1]['origin']='credit'
     signals=[x for x in rules if x['triggered']]
-    urgent=[s['code'] for s in signals if s['code'] in ('N07','C03','A01','E01','E02')]
-    event_state=events[-1]['payload']|{'document_id':events[-1].get('document_id')} if events else None
+    urgent=[s['code'] for s in signals if s['code'] in ('N07','C03','A01','E01','E02')
+            or (s['code']=='L02' and s['level']=='심각')]
+    event_state=(events[-1]['payload']|{'document_id':events[-1].get('document_id'),
+                 'debt_rows':credit_events.debt_rows(events[-1]['payload'])}) if events else None
     if event_state:
         headline={'label':{'default':'채무불이행 공시 확인','rehabilitation':'회생절차 신청 공시 확인'}[event_state['event_type']],
                   'kind':'event','document_id':event_state.get('document_id')}
@@ -138,7 +167,7 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
     result={'version':VERSION,'grade':grade,'score':score,'coverage':round(coverage*100,1),
       'areas':area,'rules':rules,'signals':signals,'urgent_codes':urgent,
       'credit_timeline':timeline,'event_state':event_state,'headline':headline,
-      'config':config,'note_coverage':{'evaluated':sum(r['evaluable'] for r in annual_notes),'total':len(annual_notes)},'context':{'year':year,'quarter':quarter,'scope':fin.facts[0]['scope'] if fin.facts else None},
+      'liquidity':liquidity,'config':config,'note_coverage':{'evaluated':sum(r['evaluable'] for r in annual_notes),'total':len(annual_notes)},'context':{'year':year,'quarter':quarter,'scope':fin.facts[0]['scope'] if fin.facts else None},
       'limitations':['실증 검증 전 초기 규칙 모델', '위험점수는 부도확률이 아닙니다.',
         '미확인·추정·사용자 입력·뉴스 자료는 확정 재무위험 산식에서 제외됩니다.',
         '표본 기반 오경보율·탐지율·업종 임계값 검증은 아직 수행하지 않았습니다.']}

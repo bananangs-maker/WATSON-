@@ -184,6 +184,7 @@ async function riskPage(){
   <strong>${esc(headline.label)}</strong>
   ${event?.occurred_at?`<span>발생일 ${esc(event.occurred_at)}</span>`:''}
   ${headline.document_id?sourceBtn(headline.document_id):''}
+  ${event?.debt_rows?.length?`<dl class="credit-debt-details">${event.debt_rows.map(([label,value])=>`<div${label==='공시 사유'?' class="credit-cause"':''}><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`:''}
  </section>`:'';
  const summary=`<div class="risk-summary">
   <article><h2>확인된 신용사건</h2><div class="risk-value">${event?badge(event.title||'사건 공시','red'):'확인 자료 없음'}</div>
@@ -196,7 +197,7 @@ async function riskPage(){
  </div>`;
  const signals=triggered.length?`<div class="risk-signal-list">${triggered.map(signal=>`<article>
   <div><h3>${esc(signal.title)}</h3><p>${esc(riskObservation(signal))}</p></div>
-  <div class="risk-signal-source">${r.urgent_codes.includes(signal.code)?badge('긴급 검토','red'):badge('탐지','amber')}${source(signal)}</div>
+  <div class="risk-signal-source">${signal.level?gradeBadge(signal.level):r.urgent_codes.includes(signal.code)?badge('긴급 검토','red'):badge('탐지','amber')}${source(signal)}</div>
  </article>`).join('')}</div>`:empty(checked?'선택 조건에서 탐지된 신호가 없습니다.':'위험을 평가할 자료가 부족합니다.',
   checked?'아래에서 확인 가능한 지표와 자료 부족 항목을 확인하십시오.':'공시를 갱신하거나 연결·별도 범위를 확인하십시오.');
  const scope=c.scope==='CFS'?'연결':'별도';
@@ -208,14 +209,15 @@ async function riskPage(){
  const syncNote=status?`<p class="risk-sync-note">${esc(status.as_of)} 기준 신용사건 공시 확인
   ${status.gaps.length?' · '+esc(status.gaps.join(' · ')):''}</p>`:'';
  const timeline=r.credit_timeline.length?panel('신용사건 공시',
-  table(['공개일','발생일','사건','근거'],r.credit_timeline.map(event=>[
-   esc(event.published_on||'—'),esc(event.occurred_at||'—'),esc(event.title),event.document_id?sourceBtn(event.document_id):'—'
+  table(['공개일','발생일','사건','채무 및 금액','근거'],r.credit_timeline.map(event=>[
+   esc(event.published_on||'—'),esc(event.occurred_at||'—'),esc(event.title),
+   esc((event.debt_rows||[]).filter(([label])=>label!=='공시 사유').map(([label,value])=>label+' '+value).join(' · ')||'—'),event.document_id?sourceBtn(event.document_id):'—'
   ]),true)):'';
  return heading('재무위험 탐지',dateLabel,actions)+syncNote+notice+summary+panel('발견된 위험신호',signals)+timeline+
   `<details class="panel filing-note"><summary>전체 판단 근거 · 재무지표 확보율 ${r.coverage}%</summary>`+
   table(['위험신호','판단 기준','관측값','판정','공시 근거'],r.rules.map(rule=>[
    esc(rule.title),esc(rule.criterion),esc(riskObservation(rule)),
-   badge(!rule.evaluable?'자료 부족':rule.triggered?'탐지':'미탐지',rule.triggered?'amber':''),source(rule)
+   rule.level?gradeBadge(rule.level):badge(!rule.evaluable?'자료 부족':rule.triggered?'탐지':'미탐지',rule.triggered?'amber':''),source(rule)
   ]),true)+'</details>'+riskAlertPanel(log,r.note_coverage)+
   `<details class="panel filing-note"><summary>유동성 스트레스 테스트</summary>`+riskStressPanel()+'</details>'+
   panel('과거 탐지 성능',`<div class="panel-body"><p class="small">공식 사건 이전 시점에 공개된 자료만 사용합니다. 종합등급과 주석 위험신호의 탐지 성능을 각각 집계합니다.</p>
@@ -486,6 +488,10 @@ function riskObservation(rule){
  if(value==null)return '미확인';
  const won=x=>num(x/1e8,2)+'억원';
  if(rule.code==='N07')return value['공시 문구'];
+ if(rule.code==='L02'&&typeof value==='object'){
+  const diff=value.change_pp==null?'':` · 전년 동기 대비 ${value.change_pp>0?'+':''}${num(value.change_pp,2)}%p`;
+  return `유동비율 ${num(value.ratio,2)}% · 유동자산 ${won(value.assets)} / 유동부채 ${won(value.liabilities)} · 장부상 부족액 ${won(value.shortfall)}${diff}`;
+ }
  if(rule.code==='C03')return `유동비율 ${num(value['유동비율'],1)}% · ${value['기간']} 영업현금흐름 ${won(value['영업현금흐름'])} · 영업이익 ${won(value['영업이익'])}`;
  if(typeof value==='string')return value;
  if(typeof value==='number'){

@@ -352,12 +352,12 @@ def monitor(cid:str,payload:RiskRun):
                               (cid,payload.scope,payload.as_of)).fetchone()
         old=json.loads(previous[0]) if previous else None
         conn.execute('INSERT OR IGNORE INTO risk_runs(company_id,evaluated_at,as_of,context,fingerprint,result) VALUES(?,?,?,?,?,?)',(cid,db.now(),payload.as_of,context,r['fingerprint'],json.dumps(r,ensure_ascii=False)))
-        prior_codes={s['code'] for s in old['signals']} if old else set()
-        new_codes={s['code'] for s in r['signals']}
+        prior_codes={(s['code'],s.get('level')) for s in old['signals']} if old else set()
+        new_codes={(s['code'],s.get('level')) for s in r['signals']}
         changed=(bool(new_codes or r['event_state'] or r['grade']!='평가 유보') if old is None else
                  old['grade']!=r['grade'] or old.get('event_state')!=r['event_state'] or prior_codes!=new_codes)
         if changed:
-            change_titles=[s['title'] for s in r['signals']]
+            change_titles=[s['title']+(f" ({s['level']})" if s.get('level') else '') for s in r['signals']]
             if r['event_state']:
                 change_titles.insert(0,r.get('headline',{}).get('label') or r['event_state'].get('title') or '신용사건 공시 확인')
             cur=conn.execute('INSERT OR IGNORE INTO alerts(company_id,context,fingerprint,created_at,previous_grade,grade,reason) VALUES(?,?,?,?,?,?,?)',
