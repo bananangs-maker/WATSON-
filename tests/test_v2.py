@@ -1,0 +1,67 @@
+import os,tempfile,unittest,json
+from datetime import date
+from unittest.mock import patch
+import httpx
+from fastapi.testclient import TestClient
+from ci_studio.app import app
+from ci_studio import db, v2_analysis, external_data
+
+class V2API(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory()
+  self.env=patch.dict(os.environ,{'CI_DATA_DIR':self.tmp.name,'CI_REQUIRE_AUTH':'false'})
+  self.env.start();self.client=TestClient(app);self.client.__enter__()
+ def tearDown(self):
+  self.client.__exit__(None,None,None);self.env.stop();self.tmp.cleanup()
+ def get(self,**kwargs):
+  p=dict(as_of='2026-12-23',year=2025,quarter=4,period='annual',scope='CFS',start_year=2021)
+  p.update(kwargs)
+  return self.client.get('/api/v2/financial/dongjin',params=p)
+ def test_annual_and_quarter_grid(self):
+  r=self.get();self.assertEqual(r.status_code,200,r.text);self.assertEqual(len(r.json()['rows']),5)
+  q=self.get(period='quarter',quarter=3);self.assertEqual(q.status_code,200,q.text);self.assertEqual(len(q.json()['rows']),19)
+ def test_future_and_mismatch(self):
+  r=self.get(year=2026,start_year=2026).json()['rows'][0]
+  self.assertEqual(r['period_status'],'기준일 이후')
+  self.assertTrue(all(v is None for v in r['values'].values()))
+  self.assertEqual(self.get(demo=True).status_code,422)
+  self.assertEqual(self.get(start_year=2015).status_code,422)
+ def test_market_no_fabrication_and_dates(self):
+  r=self.get().json()
+  self.assertTrue(all(row['market'] is None for row in r['rows']))
+  with db.connection() as c:c.execute('INSERT INTO settings VALUES(?,?)',('v2_quotes:dongjin',json.dumps({'2025-12-31':{'date':'2025-12-30','close':1000,'market_cap':1000000}})))
+  out=self.get().json()
+  self.assertEqual(out['rows'][-1]['values']['close'],1000)
+  self.assertEqual(out['metrics']['close']['unit'],'원/주')
+ def test_business_and_disclosure_endpoints(self):
+  p={'as_of':'2026-12-23','year':2025,'quarter':4,'start_year':2021}
+  for route in ['business','disclosures','narrative']:
+   r=self.client.get('/api/v2/'+route+'/dongjin',params=p);self.assertEqual(r.status_code,200,r.text[:300])
+ def test_configured_is_not_verified(self):
+  with patch.dict(os.environ,{'KRX_API_KEY':'secret'}):
+   r=self.client.get('/api/v2/integrations').json()
+   k=next(x for x in r if x['provider']=='KRX');self.assertTrue(k['configured']);self.assertIsNone(k['verified_at']);self.assertNotIn('secret',str(r))
+
+class Adapter(unittest.IsolatedAsyncioTestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.p=patch.dict(os.environ,{'CI_DATA_DIR':self.tmp.name,'KRX_API_KEY':'test-secret','KOSIS_API_KEY':'test-secret','ECOS_API_KEY':'test-secret'});self.p.start();db.init()
+ def tearDown(self):self.p.stop();self.tmp.cleanup()
+ async def test_krx_header_and_6_digit_code(self):
+  def response(req):
+   self.assertEqual(req.headers['AUTH_KEY'],'test-secret');self.assertNotIn('test-secret',str(req.url))
+   return httpx.Response(200,json={'OutBlock_1':[{'BAS_DD':'20251230','ISU_CD':'005930','TDD_CLSPRC':'55,000','MKTCAP':'1000000'}]})
+  async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as c:
+   r=await external_data.quote_at('005930',date(2025,12,30),'KOSPI',c);self.assertEqual(r['close'],55000);self.assertEqual(r['code'],'005930')
+ async def test_error_redaction(self):
+  async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(403,text='test-secret'))) as c:
+   with self.assertRaises(external_data.SourceError) as caught:await external_data.krx_daily(date(2025,12,30),'KOSPI',c)
+   self.assertNotIn('test-secret',str(caught.exception));self.assertIsNone(db.setting('v2_verified_KRX'))
+ async def test_kosis_yoy(self):
+  test=[{'PRD_DE':'202401','ITM_ID':'a','ITM_NM':'지수','DT':'100'},{'PRD_DE':'202501','ITM_ID':'a','ITM_NM':'지수','DT':'120'}]
+  async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(200,json=test))) as c:
+   a=await external_data.kosis_series('1','T','a',[],'202401','202501',c)
+   self.assertAlmostEqual(a['series'][0]['rows'][-1]['yoy'],20)
+ async def test_ecos_data(self):
+  async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(200,json={'StatisticSearch':{'row':[{'TIME':'202501','DATA_VALUE':'3.5','UNIT_NAME':'%','ITEM_NAME1':'금리'}]}}))) as c:
+   a=await external_data.ecos_series('T','a','M','202501','202501',c)
+   self.assertEqual(a['rows'][0]['value'],3.5)

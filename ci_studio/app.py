@@ -51,6 +51,8 @@ async def lifespan(app):
 
 
 app=FastAPI(title='CI Studio API',version='0.1.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+from .v2_routes import router as v2_router
+app.include_router(v2_router)
 
 
 @app.middleware('http')

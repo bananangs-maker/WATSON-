@@ -17,7 +17,7 @@ logging.getLogger('httpcore').setLevel(logging.WARNING)
 REPORT_CODES={1:'11013',2:'11012',3:'11014',4:'11011'}
 REQUIRED_METRICS={'revenue':'매출액','operating_profit':'영업이익','cfo':'영업현금흐름','capex':'CAPEX'}
 BUSINESS_HEADINGS=('원재료및생산설비','주요계약및연구개발활동','매출및수주상황')
-ALLOWED={'corpCode.xml','list.json','company.json','fnlttSinglAcntAll.json','empSttus.json','document.xml'}
+ALLOWED={'corpCode.xml','list.json','company.json','fnlttSinglAcntAll.json','empSttus.json','document.xml','exctvSttus.json','unrstExctvMendngSttus.json','drctrAdtAllMendngSttusMendngPymntamtTyCl.json','otrCprInvstmntSttus.json','alotMatter.json','stockTotqySttus.json','hyslrSttus.json'}
 GATE=asyncio.Lock()
 CATALOG_GATE=asyncio.Lock()
 
@@ -322,8 +322,7 @@ class DartClient:
         if len(candidates)!=1:raise DartError('DART 뷰어에서 요청한 범위의 원문 절을 확정하지 못했습니다.')
         return await self.public_viewer('/report/viewer.do',candidates[0],18_000_000)
 
-    async def business_sections(self, company_id, year, receipt, scope):
-        headings = BUSINESS_HEADINGS
+    async def business_sections(self, company_id, year, receipt, scope, quarter=4, headings=BUSINESS_HEADINGS):
         with connection() as conn:
             saved = dict(conn.execute(
                 "SELECT external_id,MAX(id) FROM documents WHERE company_id=? AND scope=? "
@@ -344,10 +343,10 @@ class DartClient:
                     content = await self.public_viewer('/report/viewer.do', choices[0], 8_000_000)
                     external_id = f'{receipt}:business:{heading}'
                     bundle = BundleIn(document={'company_id': company_id, 'provider': 'DART 사업보고서',
-                        'title': f'{year}년 사업보고서 · {heading}',
+                        'title': f'{year}년 {quarter}Q 정기보고서 · {heading}',
                         'url': f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}',
                         'external_id': external_id, 'source_type': '기업 공시',
-                        'reference_date': f'{year}-12-31', 'published_at': published,
+                        'reference_date': f'{year}-{["03-31","06-30","09-30","12-31"][quarter-1]}', 'published_at': published,
                         'scope': scope, 'content': content}, parse_notes=True)
                     saved[external_id] = (await asyncio.to_thread(save_bundle, bundle))['document_id']
                 except (DartError, ValueError):
