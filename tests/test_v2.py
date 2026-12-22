@@ -65,3 +65,27 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
   async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(200,json={'StatisticSearch':{'row':[{'TIME':'202501','DATA_VALUE':'3.5','UNIT_NAME':'%','ITEM_NAME1':'금리'}]}}))) as c:
    a=await external_data.ecos_series('T','a','M','202501','202501',c)
    self.assertEqual(a['rows'][0]['value'],3.5)
+
+class InterimBreakdown(unittest.TestCase):
+ def test_quarter_and_ttm_require_same_classes_and_total(self):
+  from ci_studio import v2_business
+  from unittest.mock import Mock
+  def evidence(y,q,name,value):
+   return dict(document_id=y*10+q,locator=name,year=y,value=value,original_unit='원')
+  def load(facts,docs,years,q,scope):
+   return ({y:[(y,q)] for y in years},{},{},[])
+  def candidates(notes,y):
+   return notes[0]
+  def selected(observation,key,y,totals):
+   yy,q=observation
+   if key!='segment':return None
+   rev=q*100
+   return {'reconciled':True,'gross':False,'basis':'공시 영업부문','revenue':{'A':evidence(y,q,'A',rev*.6),'B':evidence(y,q,'B',rev*.4)},'total':evidence(y,q,'total',rev)}
+  fin=Mock()
+  fin.report.side_effect=lambda y,q,period:{'values':{'revenue':q*100 if period=='ytd' else 100 if period=='quarter' else 400}}
+  with patch.object(v2_business.store,'documents',return_value=[]),patch.object(v2_business.store,'facts',return_value=[]),patch.object(v2_business.store,'financials',return_value=fin),patch.object(v2_business.filing_analysis,'load_evidence',side_effect=load),patch.object(v2_business.disclosure_detail,'business_candidates',side_effect=candidates),patch.object(v2_business.disclosure_detail,'select_breakdown',side_effect=selected):
+   result=v2_business.interim_breakdown('c','2026-12-23',2025,3,'quarter','CFS',False,2025)
+   self.assertEqual([r['total']['value'] for r in result['business'][0]['years']],[100,100,100])
+   self.assertEqual(result['business'][0]['years'][1]['rows'][0]['share'],60)
+   result=v2_business.interim_breakdown('c','2026-12-23',2025,3,'ttm','CFS',False,2025)
+   self.assertEqual([r['total']['value'] for r in result['business'][0]['years']],[400,400,400])

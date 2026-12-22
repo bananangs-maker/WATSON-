@@ -533,8 +533,14 @@ RD_LABELS = {
     'rd_expense': '연구개발비 당기 비용',
     'rd_capitalized': '개발비 자산화 공시액',
     'rd_ratio': '공시 연구개발비율',
+    'rd_subsidy': '연구개발비 관련 정부보조금',
+    'rd_personnel': '연구개발 인건비',
+    'rd_materials': '연구개발 원재료비',
+    'rd_depreciation': '연구개발 감가상각비',
 }
 RD_ACCOUNTS = {
+    '정부보조금': 'rd_subsidy', '국고보조금': 'rd_subsidy', '정부보조금차감액': 'rd_subsidy',
+    '인건비': 'rd_personnel', '원재료비': 'rd_materials', '감가상각비': 'rd_depreciation',
     '연구개발비용총계': 'rd_total', '연구개발비총계': 'rd_total',
     '연구개발비(비용)': 'rd_expense', '연구개발비용(비용)': 'rd_expense',
     '개발비(무형자산)': 'rd_capitalized', '개발비자산화': 'rd_capitalized',
@@ -591,7 +597,7 @@ def operations(notes, statements, reports, totals_evidence, evidence, scope='CFS
                         if not key:
                             continue
                         cell = note_cell(note, table, grid, i, col, y, '%' if key == 'rd_ratio' else unit)
-                        if cell and cell['value'] >= 0 and (key != 'rd_ratio' or '%' in cell['raw']):
+                        if cell and (cell['value'] >= 0 or key=='rd_subsidy') and (key != 'rd_ratio' or '%' in cell['raw']):
                             rd[y][key].append((year, cell|{'declared_scope':declared_scope}))
                 last = headers[-1] if headers else ''
                 if col < 2 or not re.search('가동[률율]|생산능력|생산실적', context):

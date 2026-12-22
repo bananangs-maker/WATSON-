@@ -95,7 +95,7 @@ function v2Operations(data,tab){
  if(tab==='연구개발비'){
   const rd=(k,unit)=>({name:data.rd_labels?.[k]||k,unit,values:years.map(y=>{let v=y.rd[k]?.value;return v==null?null:unit==='억원'?v/1e8:v})});
   return '<div class="v2-grid">'+v2Card('연구개발비 및 매출액 대비 비율',labels,[rd('rd_total','억원'),rd('rd_ratio','%')],'bar','공시 비율의 연결·별도 기준은 원문 확인')+
-  v2Card('연구개발비 구성',labels,[rd('rd_total','억원'),rd('rd_expense','억원'),rd('rd_capitalized','억원')],'bar')+
+  v2Card('연구개발비 구성',labels,[rd('rd_total','억원'),rd('rd_personnel','억원'),rd('rd_materials','억원'),rd('rd_depreciation','억원'),rd('rd_subsidy','억원')],'bar','보조금은 공시 표시 부호 그대로')+
   v2Card('회계처리: 비용화·자산화',labels,[rd('rd_expense','억원'),rd('rd_capitalized','억원')],'bar')+'</div>'+panel('연구개발비 원문',table(['연도','항목','공시값','근거'],years.flatMap(y=>Object.entries(y.rd).map(([k,r])=>[esc(y.year),esc(data.rd_labels?.[k]||k),esc(v2Amount(r.value,k==='rd_ratio'?'%':'원')),v2Evidence(r,data)])),true));
  }
  const names=[...new Set(years.flatMap(y=>y.production.filter(r=>r.metric==='가동률').map(r=>r.branch+' · '+r.product+' / '+r.basis)))];
@@ -106,28 +106,64 @@ function v2Operations(data,tab){
 const V2_FIELDS={
  employees:{fo_bbm:'사업부문',sexdstn:'성별',sm:'인원수',rgllbr_co:'정규직',cnttk_co:'기간제',avrg_cnwk_sdytrn:'평균근속',fyer_salary_totamt:'급여 총액',jan_salary_am:'평균 급여',rm:'비고'},
  executives:{nm:'성명',sexdstn:'성별',ofcps:'직위',rgist_exctv_at:'등기 여부',fte_at:'상근 여부',chrg_job:'담당업무'},
- executive_pay:{se:'구분',nmpr:'인원수',mendng_totamt:'보수 총액',jan_avrg_mendng_am:'평균 보수',rm:'비고'},
+ executive_pay:{se:'구분',nmpr:'인원수',pymnt_totamt:'보수 총액',psn1_avrg_pymntamt:'평균 보수',fscl_year:'사업연도',rm:'비고'},
  unregistered_pay:{se:'구분',nmpr:'인원수',fyer_salary_totamt:'급여총액',jan_salary_am:'평균급여',rm:'비고'},
- investments:{inv_prm:'법인명',frst_acqs_de:'최초 취득일',invstmnt_purps:'출자 목적',frst_acqs_amount:'최초 취득금액',bsis_blce_qy:'기초 수량',bsis_blce_qota_rt:'기초 지분율',bsis_blce_acntbk_amount:'기초 장부가액',incre_decre_acqs_dsps_qy:'증감 수량',incre_decre_acqs_dsps_amount:'취득·처분 금액',incre_decre_evl_lstmn:'평가손익',trmend_blce_qy:'기말 수량',trmend_blce_qota_rt:'기말 지분율',trmend_blce_acntbk_amount:'기말 장부가액',recent_bsns_year_fnnr_sttus_tot_assets:'최근 총자산',recent_bsns_year_fnnr_sttus_thstrm_ntpf:'최근 당기순이익'},
+ investments:{inv_prm:'법인명',frst_acqs_de:'최초 취득일',invstmnt_purps:'출자 목적',frst_acqs_amount:'최초 취득금액',bsis_blce_qy:'기초 수량',bsis_blce_qota_rt:'기초 지분율',bsis_blce_acntbk_amount:'기초 장부가액',incrs_dcrs_acqs_dsps_qy:'증감 수량',incrs_dcrs_acqs_dsps_amount:'취득·처분 금액',incrs_dcrs_evl_lstmn:'평가손익',trmend_blce_qy:'기말 수량',trmend_blce_qota_rt:'기말 지분율',trmend_blce_acntbk_amount:'기말 장부가액',recent_bsns_year_fnnr_sttus_tot_assets:'최근 총자산',recent_bsns_year_fnnr_sttus_thstrm_ntpf:'최근 당기순이익'},
  dividends:{se:'구분',stock_knd:'주식 종류',thstrm:'당기',frmtrm:'전기',lwfr:'전전기'},
  shares:{se:'구분',isu_stock_totqy:'발행할 주식 총수',now_to_isu_stock_totqy:'현재까지 발행한 주식',now_to_dcrs_stock_totqy:'현재까지 감소한 주식',istc_totqy:'발행주식 총수',tesstk_co:'자기주식수',distb_stock_co:'유통주식수'},
  major_holders:{nm:'성명',relate:'관계',stock_knd:'주식 종류',bsis_posesn_stock_co:'기초 보유수',bsis_posesn_stock_qota_rt:'기초 지분율',trmend_posesn_stock_co:'기말 보유수',trmend_posesn_stock_qota_rt:'기말 지분율',rm:'비고'}
 };
 const V2_DART_NAMES={employees:'직원 현황',executives:'임원 현황',executive_pay:'등기임원 보수',unregistered_pay:'미등기임원 보수',investments:'타법인 출자 현황',dividends:'배당',shares:'주식 총수',major_holders:'최대주주'};
 function v2RawNumber(raw){if(raw==null||!/^[-+]?\d+(\.\d+)?$/.test(String(raw).replaceAll(',','').trim()))return null;return Number(String(raw).replaceAll(',',''))}
-function v2Staff(data){
+function v2Staff(data,financial){
  let periods=data.employees||[],labels=periods.map(p=>p.date.slice(0,7));
  // Restrict aggregates to explicit total / non-overlapping gender rows, never count a total twice.
- const rowsFor=(p,sex)=>{let rows=p.rows.filter(r=>r.sexdstn===sex);let totals=rows.filter(r=>/^(합계|전체|계)$/.test(String(r.fo_bbm).trim()));return totals.length===1?totals:totals.length>1?[]:rows};
+ const rowsFor=(p,sex)=>{let rows=p.rows.filter(r=>r.sexdstn===sex);let totals=rows.filter(r=>/^(합계|전체|계)$/.test(String(r.fo_bbm).trim()));return totals.length===1?totals:totals.length>1?[]:new Set(rows.map(r=>r.fo_bbm)).size===rows.length?rows:[]};
  const sum=(p,sex,k)=>{let values=rowsFor(p,sex).map(r=>v2RawNumber(r[k]));return values.length&&values.every(v=>v!=null)?values.reduce((a,b)=>a+b,0):null};
  const combine=(a,b)=>a==null||b==null?null:a+b;
  const head=sex=>periods.map(p=>sum(p,sex,'sm'));
  const salary=sex=>periods.map(p=>sum(p,sex,'fyer_salary_totamt'));
  const male=head('남'),female=head('여'),total=male.map((v,i)=>combine(v,female[i])),ms=salary('남'),fs=salary('여'),pay=ms.map((v,i)=>combine(v,fs[i]));
+ const productivity=k=>periods.map((p,i)=>{const v=financial?.rows.find(r=>r.date===p.date)?.values[k];return v!=null&&total[i]>0?v/total[i]/1e4:null});
+ const proof='급여 금액은 API 원표시 기준 · 단위 검증 전 환산하지 않음';
  return '<div class="v2-grid">'+v2Card('직원 현황',labels,[{name:'남',unit:'명',values:male},{name:'여',unit:'명',values:female},{name:'전체',unit:'명',values:total}],'bar')+
- v2Card('직원 급여 총액 (공시 누적 기준)',labels,[{name:'남',unit:'억원',values:ms.map(v=>v==null?null:v/1e8)},{name:'여',unit:'억원',values:fs.map(v=>v==null?null:v/1e8)}],'stack')+
- v2Card('기말 1인당 급여 참고치',labels,[{name:'남',unit:'만원',values:ms.map((v,i)=>v!=null&&male[i]>0?v/male[i]/1e4:null)},{name:'여',unit:'만원',values:fs.map((v,i)=>v!=null&&female[i]>0?v/female[i]/1e4:null)}],'line','총 급여 ÷ 기말 인원 · 회사 공시 평균과 다를 수 있음')+'</div>';
+ v2Card('직원 급여 총액 (공시 누적 기준)',labels,[{name:'남',unit:'API 금액',values:ms},{name:'여',unit:'API 금액',values:fs}],'stack',proof)+
+ v2Card('기말 1인당 급여 참고치',labels,[{name:'남',unit:'API 금액',values:ms.map((v,i)=>v!=null&&male[i]>0?v/male[i]:null)},{name:'여',unit:'API 금액',values:fs.map((v,i)=>v!=null&&female[i]>0?v/female[i]:null)}],'line',proof+' · 총 급여 ÷ 기말 인원, 공시 평균과 다를 수 있음')+
+ v2Card('직원 생산성',labels,[{name:'1인당 매출',unit:'만원/명',values:productivity('revenue')},{name:'1인당 영업이익',unit:'만원/명',values:productivity('operating_profit')},{name:'1인당 판매관리비',unit:'만원/명',values:productivity('sga')}],'line','별도 재무제표(연간 또는 해당 분기 누적) ÷ 해당 법인 기말 직원수')+'</div>'+v2Executive(data);
 }
+
+function v2UniqueNum(rows,field){
+ const vals=rows.map(r=>v2RawNumber(r[field])).filter(v=>v!=null);
+ return vals.length&&new Set(vals).size===1?vals[0]:null;
+}
+function v2Executive(data){
+ const periods=[...new Set(['executives','executive_pay','unregistered_pay'].flatMap(k=>(data[k]||[]).map(p=>p.date)))].sort();
+ const at=(key,date)=>(data[key]||[]).find(p=>p.date===date)?.rows||[];
+ const names=(p,registered)=>{
+  const rows=at('executives',p).filter(r=>r.rgist_exctv_at===registered);
+  if(!at('executives',p).length)return null;
+  return new Set(rows.filter(r=>r.nm).map(r=>r.nm+'|'+(r.birth_ym||''))).size;
+ };
+ const registered=(p,k)=>{let rows=at('executive_pay',p).filter(r=>!r.fscl_year||r.fscl_year==='당기');
+  let totals=rows.filter(r=>/^(합계|전체|계)$/.test(String(r.se).trim()));
+  return v2UniqueNum(totals,k);
+ };
+ const unregistered=(p,k)=>v2UniqueNum(at('unregistered_pay',p).filter(r=>String(r.se).includes('미등기')),k);
+ const labels=periods.map(p=>p.slice(0,7));
+ const pay=(n,key,k)=>({name:n,unit:'API 금액',values:periods.map(p=>key==='r'?registered(p,k):unregistered(p,k))});
+ return '<div class="v2-grid">'+v2Card('임원 현황',labels,[{name:'등기임원',unit:'명',values:periods.map(p=>names(p,'등기임원'))},{name:'미등기임원',unit:'명',values:periods.map(p=>names(p,'미등기임원'))}],'bar')+
+ v2Card('임원 급여총액',labels,[pay('등기이사·감사 공시 합계','r','pymnt_totamt'),pay('미등기임원','u','fyer_salary_totamt')],'bar','공시 총액 행이 없으면 미확인 · 단위는 API 원표시')+
+ v2Card('임원 평균급여',labels,[pay('등기이사·감사','r','psn1_avrg_pymntamt'),pay('미등기임원','u','jan_salary_am')],'line','명시적 평균 보수 공시값 · 단위는 API 원표시')+'</div>';
+}
+function v2Shareholder(data){
+ const dividends=data.dividends||[],shares=data.shares||[];
+ const dividend=(pattern,p)=>p.rows.filter(r=>pattern.test(String(r.se).replaceAll(' ',''))&&(!r.stock_knd||['-','보통주'].includes(r.stock_knd)));
+ const stocks=key=>shares.map(p=>v2UniqueNum(p.rows.filter(r=>/^(합계|계)$/.test(String(r.se).trim())),key));
+ return '<div class="v2-grid">'+v2Card('주당 현금배당금',dividends.map(p=>p.date.slice(0,7)),[{name:'보통주',unit:'원/주',values:dividends.map(p=>v2UniqueNum(dividend(/^주당현금배당금\(원\)$/,p),'thstrm'))}],'bar')+
+ v2Card('현금배당수익률·성향',dividends.map(p=>p.date.slice(0,7)),[{name:'현금배당수익률',unit:'%',values:dividends.map(p=>v2UniqueNum(dividend(/^현금배당수익률\(%\)$/,p),'thstrm'))},{name:'현금배당성향',unit:'%',values:dividends.map(p=>v2UniqueNum(dividend(/^(연결)?현금배당성향\(%\)$/,p),'thstrm'))}],'line')+
+ v2Card('발행주식·자기주식·유통주식',shares.map(p=>p.date.slice(0,7)),[{name:'발행주식수',unit:'주',values:stocks('istc_totqy')},{name:'자기주식수',unit:'주',values:stocks('tesstk_co')},{name:'유통주식수',unit:'주',values:stocks('distb_stock_co')}],'line','공시 합계 행 기준')+'</div>';
+}
+
 function v2DisclosureCards(data,keys){return keys.map(key=>{const periods=data[key]||[],fields=V2_FIELDS[key];return panel(V2_DART_NAMES[key],'<div class="panel-body"><button data-v2="collect-disclosure" data-value="'+esc(key)+'">공식 공시 수집</button><p class="small muted">해당 법인 공시 기준 · 금액과 단위는 원문 표시 그대로입니다.</p>'+ (periods.length?periods.map(p=>'<details '+(p===periods.at(-1)?'open':'')+'><summary>'+esc(p.date)+' · '+p.rows.length+'행</summary>'+table(Object.values(fields),p.rows.map(r=>Object.keys(fields).map(k=>r[k]??'—')))+sourceBtn(p.source_id)+'</details>').join(''):empty('미수집','공시 수집 버튼으로 해당 기간 자료를 불러오십시오.'))+'</div>')}).join('')}
 function v2Industry(){
  return panel('산업지표 검색 · KOSIS', '<div class="panel-body"><div class="toolbar"><input id="v2-industry-search" placeholder="광공업생산지수, 전지 등"><button data-v2="industry-search">통계표 검색</button></div><div id="v2-search-results">'+table(['통계표','기관 코드','표 코드','항목'],v2State.industryResults.map(r=>[r.title,r.org,r.table,r.item]))+'</div><p class="small muted">기업 업종과 통계표의 산업 분류를 확인한 뒤 조회하십시오. 자동 추정된 업종 코드를 사용하지 않습니다.</p><div class="v2-inputs"><label>기관 코드<input id="v2-org"></label><label>표 코드<input id="v2-table"></label><label>항목 코드<input id="v2-item"></label><label>분류 코드 (쉼표)<input id="v2-objects"></label><label>시작월<input id="v2-start" placeholder="YYYYMM"></label><label>종료월<input id="v2-end" placeholder="YYYYMM"></label><button data-v2="kosis">조회</button></div></div>')+
@@ -144,12 +180,12 @@ async function v2Page(){
  if(v2State.feed){let docs=await api('/api/documents?company_id='+encodeURIComponent(state.company)+'&'+qs());html+=panel('공시 피드',table(['공개일','공시 제목','원문'],docs.slice(-15).reverse().map(d=>[esc(d.published_at.slice(0,10)),esc(d.title),sourceBtn(d.id)]),true))}
  if(route==='v2-business'){
   if(tab==='업황')return html+v2Industry();
-  if(tab==='임직원'||tab==='자회사·출자'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());return html+(tab==='임직원'?v2Staff(d.data)+v2DisclosureCards(d.data,['employees','executives','executive_pay','unregistered_pay']):v2DisclosureCards(d.data,['investments']));}
+  if(tab==='임직원'||tab==='자회사·출자'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());let f=tab==='임직원'?await api('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+qs({scope:'OFS',period:ctx().period==='annual'?'annual':'ytd',start_year:filingStartYear(ctx().year)})):null;return html+(tab==='임직원'?v2Staff(d.data,f)+v2DisclosureCards(d.data,['employees','executives','executive_pay','unregistered_pay']):v2DisclosureCards(d.data,['investments']));}
   if(tab==='사업의 내용'){let d=await api('/api/v2/narrative/'+encodeURIComponent(state.company)+'?'+v2Query());return html+panel('정기보고서 원문','<div class="panel-body"><button data-v2="narrative">6개 사업내용 원문 수집</button>'+ (d.length?d.map(s=>'<details open><summary>'+esc(s.section)+'</summary><div class="v2-narrative">'+esc(s.text)+'</div>'+sourceBtn(s.source_id)+'</details>').join(''):empty('미수집','선택 기간 정기보고서를 수집한 후 사업내용 원문을 불러오십시오.'))+'</div>')}
   let d=await api('/api/v2/business/'+encodeURIComponent(state.company)+'?'+v2Query());
   return html+'<p class="v2-notice">'+esc(d.note)+'</p>'+ (tab==='사업부문'||tab==='사업지역'?v2BusinessGroup(d,tab==='사업부문'?'segment':'geography'):v2Operations(d,tab));
  }
- if(route==='v2-shareholder'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());return html+v2DisclosureCards(d.data,['dividends','shares','major_holders'])}
+ if(route==='v2-shareholder'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());return html+v2Shareholder(d.data)+v2DisclosureCards(d.data,['dividends','shares','major_holders'])}
  let d=await api('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+v2Query());let groups=V2_GROUPS[tab||route]||[];
  if(!state.demo)html+='<div class="v2-controls"><button data-v2="market">선택 기간 KRX 시세 수집</button><span class="small muted">기간 말 실제 거래일 종가·시가총액 · 수정주가 아님</span></div>';
  html+=panel('주요 지표',v2FinancialTable(d,[...new Set(groups.flatMap(g=>g[1]))].slice(0,7)))+v2FinancialCards(d,groups)+v2Proof(d);

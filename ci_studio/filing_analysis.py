@@ -17,7 +17,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.7-risk-quarter'
+VERSION='filings-2.8-v2-rd'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))

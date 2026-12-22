@@ -110,8 +110,8 @@ async def collect_disclosures(ctx,c,kind):
     if not c.get('corp_code'):raise ValueError('공식 기업 고유번호가 없습니다.')
     client=DartClient();errors=[];count=0
     keys=list(ENDPOINTS) if kind=='all' else [kind]
-    for y in range(ctx.start_year,ctx.year+1):
-        q=4 if ctx.period=='annual' or y<ctx.year else ctx.quarter
+    periods=[(y,q) for y in range(ctx.start_year,ctx.year+1) for q in ([4] if ctx.period=='annual' else range(1,5)) if (y,q)<=(ctx.year,4 if ctx.period=='annual' else ctx.quarter)]
+    for y,q in periods:
         end=v2_analysis.period_end(y,q)
         if end>ctx.as_of:continue
         for key in keys:
