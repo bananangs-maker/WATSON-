@@ -1,7 +1,7 @@
 'use strict';
 // V2 dashboard: explicit units, null gaps, period-aligned financial and market series.
 const V2_ROUTES=['v2-summary','v2-business','v2-finance','v2-fundamental','v2-valuation','v2-debt'];
-const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션','v2-debt':'채무상환 위험'};
+const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션','v2-debt':'채무상환'};
 const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','임직원','자회사·출자','지분구조','사업의 내용','공시 상세'],
  'v2-finance':['손익계산서','재무상태표','현금흐름표','만기·현금화','공시 원문'],'v2-fundamental':['수익성','성장성','안정성','효율성','유동성 갭']};
 const v2State={tabs:{},mode:'chart',hidden:new Set(),edit:false,feed:false,forecast:false,industryResults:[],industryData:[],category:'',reportSection:'',reportContext:null,jobs:{},prepared:new Map()};

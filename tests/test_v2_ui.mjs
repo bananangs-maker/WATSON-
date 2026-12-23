@@ -206,3 +206,21 @@ test('dynamic liquidity shows an unavailable whole-company gap and genuine input
  js("state.route='v2-fundamental';v2State.tabs['v2-fundamental']='유동성 갭'");
  assert.deepEqual(Array.from(js('v2PrepareKind()')),['debt']);
 });
+
+test('financial risk and debt repayment are independent sidebar destinations',()=>{
+ const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
+ const elements={'#nav':{innerHTML:''},'#crumb':{textContent:''},'#filing-years-control':{classList:{toggle(){}}}};
+ const c=vm.createContext({$:s=>elements[s],esc,state:{route:'risk'}});
+ vm.runInContext(app.slice(app.indexOf('const menus='),app.indexOf('function ctx()')),c);
+ vm.runInContext('nav()',c);
+ assert.match(elements['#nav'].innerHTML,/class="nav-item active" data-route="risk" aria-label="재무위험" aria-current="page"/);
+ assert.match(elements['#nav'].innerHTML,/class="nav-item " data-route="v2-debt" aria-label="채무상환"/);
+ assert.equal(elements['#crumb'].textContent,'재무위험');
+ vm.runInContext("state.route='v2-debt';nav()",c);
+ assert.match(elements['#nav'].innerHTML,/class="nav-item active" data-route="v2-debt" aria-label="채무상환" aria-current="page"/);
+ assert.match(elements['#nav'].innerHTML,/class="nav-item " data-route="risk" aria-label="재무위험"/);
+ assert.equal(elements['#crumb'].textContent,'채무상환');
+ assert.equal((elements['#nav'].innerHTML.match(/aria-current="page"/g)||[]).length,1);
+ assert.match(app,/heading\('재무위험',dateLabel,actions\)/);
+ assert.equal(js("V2_NAMES['v2-debt']"),'채무상환');
+});

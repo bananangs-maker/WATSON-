@@ -8,13 +8,13 @@ function debtRiskSummary(d){
  return panel('채무상환 조기경보 (발행회사 별도)', '<div class="panel-body debt-risk-brief">'+debtGrade(d.grade)+
   '<p>30일 확인분 현금 부족액: <strong>'+esc(debtMoney(b.cash_gap))+'</strong> · 단일 사채 즉시상환 가정 부족액: <strong>'+esc(debtMoney(s.gap))+'</strong></p>'+
   liquidityBrief(d.dynamic)+ (d.signals||[]).map(s=>'<div class="debt-signal">'+debtGrade(s.level)+' '+esc(s.title)+' '+debtSources(s.source_ids)+'</div>').join('')+
-  '<button data-route="v2-debt">채무상환 구조·스트레스 테스트</button></div>');
+  '<button data-route="v2-debt">채무상환 상세 보기</button></div>');
 }
 function debtPanel(d){
  const c=d.cash||{},cc=d.consolidated||{},b=d.bands||[],latest=b[0]||{},si=d.inventory_source;
  const kpi=(label,value,meta='',danger=false)=>'<article class="debt-kpi"><span>'+esc(label)+'</span><strong class="'+(danger?'debt-danger':'')+'">'+esc(value)+'</strong><small>'+esc(meta)+'</small></article>';
  const money=debtMoney, pct=debtPercent;
- const title='<div class="debt-context"><div>'+debtGrade(d.grade)+' <strong>공개 기준일 '+esc(d.as_of)+'</strong><small>발행회사 별도 기준 · 재무 기준일 '+esc(c.date||'미확인')+'</small></div><div><button data-route="risk">통합 위험으로</button> <button data-v2="retry">공시 갱신</button></div></div>';
+ const title='<div class="debt-context"><div>'+debtGrade(d.grade)+' <strong>공개 기준일 '+esc(d.as_of)+'</strong><small>발행회사 별도 기준 · 재무 기준일 '+esc(c.date||'미확인')+'</small></div><div><button data-route="risk">재무위험 보기</button> <button data-v2="retry">공시 갱신</button></div></div>';
  const kpis='<div class="debt-kpis">'+kpi('본사 현금성자산',money(c.cash),c.date||'',c.cash!=null&&latest.due!=null&&c.cash<latest.due)+kpi('연결 현금성자산',money(cc.cash),cc.date||'')+kpi('30일 공시 확인분 상환액',money(latest.due),'정상 일정 + 즉시 상환 공시액',latest.coverage!=null&&latest.coverage<100)+kpi('30일 현금 충당률',pct(latest.coverage),c.available_cash!=null?'사용가능현금':'현금성자산 상한',latest.coverage!=null&&latest.coverage<100)+kpi('30일 확인분 현금 부족액',money(latest.cash_gap),latest.status||'현금과 확인된 채무 비교',latest.cash_gap>0)+kpi('본사 유동비율',pct(c.current_ratio),c.date||'',c.current_ratio!=null&&c.current_ratio<50)+'</div>';
  const signals=d.signals?.length?panel('위험 신호','<div class="panel-body debt-signals">'+d.signals.map(s=>'<div class="debt-signal">'+debtGrade(s.level)+'<strong>'+esc(s.title)+'</strong><span>'+debtSources(s.source_ids)+'</span></div>').join('')+'</div>'):'';
  const horizon=panel('기간별 상환 부담',table(['누적 기간','확인된 상환액 (즉시 부담 포함)','풋옵션 노출 (별도)','현금 충당률','현금 부족액','풋옵션 행사 시 부족액','원문'],b.map(r=>[r.days+'일 이내',money(r.due),money(r.put_exposure),pct(r.coverage),money(r.cash_gap),money(r.stress_gap),debtSources(r.source_ids)]),true));
