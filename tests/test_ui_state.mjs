@@ -112,3 +112,14 @@ test('filing analysis and collection use the same selected year range',async()=>
  fields.year.value='2016';
  assert.match(await vm.runInContext('filingPage()',context),/2015~2016년 · 2개년/);
 });
+
+test('progress dialog withholds incomplete result rows and reveals them only on completion',()=>{
+ const {p,el}=progressHarness();
+ const id=p.begin('자료 수집',{kind:'job',total:5,completed:0});
+ p.update(id,{completed:2,rows:[{label:'2021',value:'공시 미확인',error:true}]});
+ assert.equal(el('progress-results').children.length,0);
+ assert.equal(el('progress-bar').value,2);
+ p.complete(id,{error:true});
+ assert.equal(el('progress-results').children.length,1);
+ assert.equal(el('progress-results').children[0].children[1].textContent,'공시 미확인');
+});

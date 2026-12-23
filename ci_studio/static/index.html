@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#1247DE"><title>ARGUS · Corporate Intelligence</title><link rel="icon" href="/static/favicon.ico?v=argus-1" sizes="16x16 32x32 48x48 64x64"><link rel="icon" href="/static/favicon.svg?v=argus-1" type="image/svg+xml" sizes="any"><script src="/static/theme.js"></script><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/filing-ui.css"><link rel="stylesheet" href="/static/v2.css?v=argus-7"><link rel="stylesheet" href="/static/argus-brand.css?v=argus-7"><link rel="stylesheet" href="/static/chart-zoom.css?v=argus-7"></head>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#1247DE"><title>ARGUS · Corporate Intelligence</title><link rel="icon" href="/static/favicon.ico?v=argus-1" sizes="16x16 32x32 48x48 64x64"><link rel="icon" href="/static/favicon.svg?v=argus-1" type="image/svg+xml" sizes="any"><script src="/static/theme.js"></script><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/filing-ui.css"><link rel="stylesheet" href="/static/v2.css?v=argus-7"><link rel="stylesheet" href="/static/argus-brand.css?v=argus-7"><link rel="stylesheet" href="/static/chart-zoom.css?v=argus-7"><link rel="stylesheet" href="/static/argus-loading.css?v=argus-9"></head>
 <body>
 <aside class="sidebar"><a class="brand argus-brand" href="/" aria-label="ARGUS 홈"><span class="argus-wordmark"><span class="argus-name">ARGUS</span><small class="argus-description">CORPORATE INTELLIGENCE</small></span><img class="argus-compact" src="/static/favicon.svg" alt="ARGUS"></a><nav id="nav"></nav></aside>
 <div class="shell"><header class="topbar"><div class="breadcrumb">경영기획 <span>/</span> <b id="crumb">주석 심층분석</b></div><div class="top-actions"><button class="quiet" data-action="theme" type="button" aria-pressed="false">다크 모드</button><span id="mode-label">실제 자료</span><button class="quiet" id="mode-toggle" data-action="mode">가상 데이터 보기</button><button class="quiet" data-action="logout">로그아웃</button></div></header>
@@ -29,13 +29,16 @@
 <div id="notice" class="notice hidden"></div><main id="main" aria-live="polite"></main></div>
 <div id="toast" role="status" class="toast hidden"></div><div id="overlay" class="overlay hidden"><div id="modal" class="modal"></div></div>
 <dialog id="analysis-progress" class="analysis-progress" aria-labelledby="progress-title" aria-describedby="progress-detail" data-status="running">
-  <div class="progress-heading"><span id="progress-state">PROCESSING</span><span id="progress-elapsed" aria-hidden="true"></span></div>
-  <div class="progress-symbol" aria-hidden="true"><span class="progress-spinner"></span><span class="progress-done">✓</span><span class="progress-error">!</span></div>
+  <div class="progress-heading"><span id="progress-state">수집 중</span><span id="progress-elapsed" aria-hidden="true"></span></div>
+  <div class="argus-loader-brand" aria-hidden="true">
+    <div class="progress-symbol"><span class="argus-eye-loader"><span class="argus-orbit"></span><img src="/static/favicon.svg" alt=""><span class="argus-scan"></span></span><span class="progress-done">✓</span><span class="progress-error">!</span></div>
+    <span class="argus-name">ARGUS</span>
+  </div>
   <h2 id="progress-title">분석 중입니다.</h2><p id="progress-detail" role="status" aria-live="polite"></p>
   <progress id="progress-bar" aria-label="확인된 처리 진행 상황"></progress><p id="progress-count"></p>
   <ul id="progress-results" class="progress-results"></ul>
   <p id="progress-hint" class="progress-hint"></p><div class="modal-actions"><button id="progress-dismiss" class="primary" type="button">백그라운드에서 계속</button></div>
 </dialog>
-<button id="progress-resume" class="progress-resume" type="button" hidden><i class="progress-spinner" aria-hidden="true"></i><span>분석 진행 상황</span></button>
+<button id="progress-resume" class="progress-resume" type="button" hidden><img src="/static/favicon.svg" alt="" aria-hidden="true"><span>분석 진행 상황</span></button>
 <div id="login" class="login hidden"><form id="login-form"><h1 class="argus-wordmark"><span class="argus-name">ARGUS</span><small class="argus-description">CORPORATE INTELLIGENCE</small></h1><label>접속 비밀번호<input type="password" id="password" autocomplete="current-password" required></label><button class="primary" type="submit">로그인</button><p id="login-error"></p></form></div>
-<script src="/static/progress.js" defer></script><script src="/static/filing-ui.js" defer></script><script src="/static/benchmark-ui.js" defer></script><script src="/static/v2.js?v=argus-8" defer></script><script src="/static/app.js?v=argus-7" defer></script><script src="/static/chart-zoom.js?v=argus-6" defer></script></body></html>
+<script src="/static/progress.js?v=argus-9" defer></script><script src="/static/filing-ui.js" defer></script><script src="/static/benchmark-ui.js" defer></script><script src="/static/v2.js?v=argus-9" defer></script><script src="/static/app.js?v=argus-9" defer></script><script src="/static/chart-zoom.js?v=argus-6" defer></script></body></html>

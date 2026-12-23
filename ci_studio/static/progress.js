@@ -8,21 +8,21 @@
   function current(){return newest([...tasks.values()].filter(t=>t.shown&&!t.minimized))}
   function render(){
     const t=current();
-    floating.hidden=!tasks.size||!!t;
-    if(!t){if(dialog.open)dialog.close();const other=newest([...tasks.values()]);if(other)floating.querySelector('span').textContent=other.status==='running'?other.title:'처리 결과 확인';if(!tasks.size){clearInterval(ticker);ticker=null}return}
+    floating.hidden=!!t||![...tasks.values()].some(task=>task.shown);
+    if(!t){if(dialog.open)dialog.close();const other=newest([...tasks.values()].filter(task=>task.shown));if(other)floating.querySelector('span').textContent=other.status==='running'?other.title:'처리 결과 확인';if(!tasks.size){clearInterval(ticker);ticker=null}return}
     el('progress-title').textContent=t.title;
-    el('progress-detail').textContent=t.detail||'공식 자료를 확인하고 있습니다.';
+    el('progress-detail').textContent=t.detail||'';
     dialog.dataset.status=t.status;
-    el('progress-state').textContent=t.status==='running'?'PROCESSING':t.status==='complete'?'COMPLETED':'REVIEW REQUIRED';
+    el('progress-state').textContent=t.status==='running'?'처리 중':t.status==='complete'?'완료':'확인 필요';
     const measured=Number.isFinite(t.completed)&&Number.isFinite(t.total)&&t.total>0;
     const bar=el('progress-bar');
     if(measured){bar.max=t.total;bar.value=Math.min(t.completed,t.total);el('progress-count').textContent=`처리한 기간 ${t.completed} / ${t.total}`}
-    else{bar.max=1;bar.removeAttribute('value');el('progress-count').textContent=t.status==='running'?'실제 응답을 기다리고 있습니다.':''}
+    else{bar.max=1;bar.removeAttribute('value');el('progress-count').textContent=''}
     bar.hidden=t.status!=='running'&&!measured;
     const list=el('progress-results');list.replaceChildren();
-    for(const row of t.rows||[]){const li=document.createElement('li');const label=document.createElement('b');label.textContent=row.label;const value=document.createElement('span');value.textContent=row.value;li.append(label,value);if(row.error)li.className='progress-row-error';list.append(li)}
+    for(const row of t.status==='running'?[]:(t.rows||[])){const li=document.createElement('li');const label=document.createElement('b');label.textContent=row.label;const value=document.createElement('span');value.textContent=row.value;li.append(label,value);if(row.error)li.className='progress-row-error';list.append(li)}
     el('progress-dismiss').textContent=t.status==='running'?'백그라운드에서 계속':t.status==='error'?'확인':'결과 보기';
-    el('progress-hint').textContent=t.status==='running'?'창을 내려도 처리는 계속됩니다. 브라우저를 닫으면 진행 알림은 종료됩니다.':'완료된 자료와 검토가 필요한 항목을 확인하십시오.';
+    el('progress-hint').textContent='';
     if(!dialog.open)dialog.showModal();
     if(!ticker)ticker=setInterval(()=>{const active=current();if(active)el('progress-elapsed').textContent=`경과 ${Math.floor((Date.now()-active.started)/1000)}초`},1000);
     el('progress-elapsed').textContent=`경과 ${Math.floor((Date.now()-t.started)/1000)}초`;
@@ -45,6 +45,6 @@
   }
   el('progress-dismiss').addEventListener('click',dismiss);
   dialog.addEventListener('cancel',event=>{event.preventDefault();dismiss()});
-  floating.addEventListener('click',()=>{const t=newest([...tasks.values()]);if(t){t.minimized=false;t.shown=true;render()}});
+  floating.addEventListener('click',()=>{const t=newest([...tasks.values()].filter(task=>task.shown));if(t){t.minimized=false;t.shown=true;render()}});
   window.CIProgress={begin,update,end,complete,run,hasJob:()=>[...tasks.values()].some(t=>t.kind==='job'&&t.status==='running'),suspend(){for(const t of tasks.values())clearTimeout(t.timer);tasks.clear();render()}};
 })();

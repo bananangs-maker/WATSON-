@@ -54,3 +54,71 @@ test('production series distinguishes sites and shows discrepancies with source 
  js("state.route='v2-business';v2State.tabs['v2-business']='가동률'");
  assert.deepEqual(Array.from(js('v2PrepareKind()')),['production']);
 });
+
+function preparationHarness(){
+ const calls=[],waiters=[],timers=[];
+ const main={innerHTML:'',attrs:{},setAttribute(k,v){this.attrs[k]=v}};
+ const state={route:'v2-business',company:'enchem',demo:false};
+ const progress={active:new Set(),seq:0,hasJob(){return false},begin(){this.active.add(++this.seq);return this.seq},end(id){this.active.delete(id)}};
+ const vmContext=vm.createContext({state,window:{CIProgress:progress},$:(s)=>s==='#main'?main:null,
+  nav(){},companyName:()=>state.company,heading:(t)=>t,panel:(t,b)=>t+b,empty:(t,b,btn)=>t+b+btn,esc,
+  ctx:()=>({year:2025,quarter:4,period:'annual',scope:'CFS',as_of:'2026-12-23',demo:state.demo}),
+  filingStartYear:()=>2021,qs:()=>'',setTimeout:fn=>{timers.push(fn)},
+  api:(path,body)=>{calls.push({path,body});return new Promise((resolve,reject)=>waiters.push({path,resolve,reject}))},
+ });
+ vm.runInContext(code,vmContext);
+ const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
+ vm.runInContext(app.slice(app.indexOf('let renderId=0,'),app.indexOf('function reportSectionOptions()')),vmContext);
+ vm.runInContext("v2State.tabs['v2-business']='업황'; v2Shell=()=>'<nav>tabs</nav>';v2Page=async(status)=>'<nav>tabs</nav>'+status+'<section>결과 미확인</section>'",vmContext);
+ const run=(src)=>vm.runInContext(src,vmContext);
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));
+ const answer=async(path,result,fail=false)=>{const i=waiters.findIndex(w=>w.path===path);assert.ok(i>=0,'pending '+path);const w=waiters.splice(i,1)[0];fail?w.reject(Error(result)):w.resolve(result);await tick()};
+ return {state,main,progress,calls,run,tick,answer,async pulse(){const timer=timers.shift();assert.ok(timer);timer();await tick()}};
+}
+test('industry renders no result or unconfirmed panel before the actual collection completes',async()=>{
+ const h=preparationHarness(),render=h.run('render()');
+ assert.match(h.main.innerHTML,/argus-inline-loading/);assert.doesNotMatch(h.main.innerHTML,/미확인/);
+ assert.equal(h.main.attrs['aria-busy'],'true');
+ await h.answer('/api/v2/prepare/industry',{status:'running',job_id:5});
+ await h.pulse();
+ await h.answer('/api/jobs/5',{status:'running'});
+ assert.doesNotMatch(h.main.innerHTML,/미확인/);
+ await h.pulse();
+ await h.answer('/api/jobs/5',{status:'completed'});
+ await render;
+ assert.match(h.main.innerHTML,/결과 미확인/);assert.equal(h.main.attrs['aria-busy'],'false');assert.equal(h.progress.active.size,0);
+});
+test('summary waits for all sources and cached jobs do not duplicate',async()=>{
+ const h=preparationHarness();h.state.route='v2-summary';
+ const first=h.run('render()');
+ await h.answer('/api/v2/prepare/business',{status:'completed'});
+ await h.answer('/api/v2/prepare/market',{status:'running',job_id:6});
+ assert.doesNotMatch(h.main.innerHTML,/미확인/);
+ const second=h.run('render()');
+ assert.equal(h.calls.filter(c=>c.path.startsWith('/api/v2/prepare/')).length,2);
+ await h.pulse();await h.answer('/api/jobs/6',{status:'partial'});
+ await Promise.all([first,second]);assert.match(h.main.innerHTML,/일부 자료 미확인/);assert.equal(h.progress.active.size,0);
+});
+test('late collection from a previous company cannot overwrite the current screen',async()=>{
+ const h=preparationHarness();
+ const first=h.run('render()');await h.answer('/api/v2/prepare/industry',{status:'running',job_id:7});
+ h.state.company='other';const second=h.run('render()');
+ await h.answer('/api/v2/prepare/industry',{status:'completed'});await second;
+ const html=h.main.innerHTML;
+ await h.pulse();await h.answer('/api/jobs/7',{status:'partial'});await first;
+ assert.equal(h.main.innerHTML,html);assert.doesNotMatch(html,/일부 자료 미확인/);
+});
+test('polling failure is not mistaken for missing data and offers retry',async()=>{
+ const h=preparationHarness(),render=h.run('render()');
+ await h.answer('/api/v2/prepare/industry',{status:'running',job_id:8});
+ await h.pulse();await h.answer('/api/jobs/8','연결 실패',true);await render;
+ assert.match(h.main.innerHTML,/자료 확인 실패/);assert.match(h.main.innerHTML,/다시 확인/);assert.doesNotMatch(h.main.innerHTML,/미확인/);
+ const retry=h.run('render({refresh:true})');
+ await h.answer('/api/v2/prepare/industry?refresh=true',{status:'completed'});await retry;
+ assert.match(h.main.innerHTML,/결과 미확인/);
+});
+test('manual collection keeps result hidden even when the dialog is minimized',async()=>{
+ const h=preparationHarness();h.state.collection={company_id:'enchem',status:'running'};
+ await h.run('render()');assert.match(h.main.innerHTML,/공시 수집 중/);assert.doesNotMatch(h.main.innerHTML,/미확인/);assert.equal(h.calls.length,0);
+ h.state.collection.status='unverified';await h.run('render()');assert.match(h.main.innerHTML,/수집 상태 확인 실패/);assert.doesNotMatch(h.main.innerHTML,/미확인/);
+});

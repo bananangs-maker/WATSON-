@@ -225,10 +225,10 @@ function v2Industry(auto){
 }
 function v2IndustryCharts(data=v2State.industryData){return data.flatMap(d=>d.series?d.series.map(s=>v2Card(s.name,s.rows.map(r=>r.month),[{name:s.name,unit:s.unit||'지수',values:s.rows.map(r=>r.value)},{name:'전년동월비',unit:'%',values:s.rows.map(r=>r.yoy)}],'line',esc(d.source+' · '+(d.title||d.table)+' · '+d.note))):[v2Card(d.name,d.rows.map(r=>r.period),[{name:d.name,unit:d.unit,values:d.rows.map(r=>r.value)}],'line',esc(d.source+' · '+(d.title||d.table)+' · '+d.note))]).join('')}
 async function v2Integrations(){const data=await api('/api/v2/integrations');return heading('외부 데이터 연동','키 설정과 실제 인증 성공을 별도로 관리합니다.','<button class="primary" data-v2="verify">3개 API 실제 연결 확인</button>')+panel('공식 기관',table(['기관','키 등록','정상 응답 확인일'],data.map(r=>[r.provider,r.configured?'등록':'미등록',r.verified_at||'미검증']))+'<div id="v2-verify-result" class="panel-body"></div>')}
-async function v2Page(){
+async function v2Page(preparation=""){
  const route=state.route;
  const tab=v2State.tabs[route]||V2_TABS[route]?.[0];
- let html=heading(V2_NAMES[route],companyName(),v2Tools())+v2Subtabs(route)+'<div id="v2-preparation" role="status" class="v2-preparation" hidden></div>';
+ let html=v2Shell()+preparation;
  if(v2State.forecast)html+=panel('예상실적',empty('확정 공시만 표시','검증된 회사 전망 수치 또는 별도 컨센서스 제공자의 이용 권한이 필요합니다. 현재 추정값을 생성하지 않습니다.'));
  if(v2State.feed){let docs=await api('/api/documents?company_id='+encodeURIComponent(state.company)+'&'+qs());html+=panel('공시 피드',table(['공개일','공시 제목','원문'],docs.slice(-15).reverse().map(d=>[esc(d.published_at.slice(0,10)),esc(d.title),sourceBtn(d.id)]),true))}
  if(route==='v2-business'){
@@ -251,7 +251,7 @@ async function v2Page(){
  html+=panel('주요 지표',v2FinancialTable(d,metrics));
  if(route==='v2-valuation'&&d.rows.some(r=>r.period_status!=='기준일 이후'&&r.market?.market_cap==null)){
   const reasons=[...new Set(d.rows.map(r=>r.market_error).filter(Boolean))];
-  html+='<details class="v2-market-status"><summary>시세 미수집 · 확인 및 재시도</summary><div><p>'+esc(reasons.join(' / ')||'시세 수집 중 또는 거래자료 미확인')+'</p><button data-v2="retry">시세 다시 확인</button></div></details>';
+  html+='<details class="v2-market-status"><summary>시세 미수집 · 확인 및 재시도</summary><div><p>'+esc(reasons.join(' / ')||'해당 기간 거래자료 미확인')+'</p><button data-v2="retry">시세 다시 확인</button></div></details>';
  }
  html+=v2FinancialCards(d,groups)+v2Proof(d);
  if(route==='v2-valuation'){html+=panel('시세 기준일',table(['기준기간','실제 거래일','시장','종가(원)','시가총액(억원)','거래량','시세 확인'],d.rows.map(r=>[r.label,r.market?.date||'—',r.market?.market||'—',num(r.market?.close),r.market?.market_cap==null?'—':num(r.market.market_cap/1e8),num(r.market?.volume),esc(r.market?.market_cap_basis||(r.market?(r.market.provider==='FSC'?'금융위원회':'KRX'):r.period_status==='기준일 이후'?'기준일 이후':r.market_error||'미확인'))])))}
@@ -278,7 +278,7 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;
  else if(action==='reset')v2State.hidden.clear();
  else if(action==='feed')v2State.feed=!v2State.feed;
  else if(action==='forecast')v2State.forecast=!v2State.forecast;
- else if(action==='retry'){await v2AutoPrepare(true);return}
+ else if(action==='retry'){await render({refresh:true});return}
  else if(action==='category')v2State.category=$('#v2-category').value;
  else if(action==='verify'){let d=await api('/api/v2/integrations/check',{});$('#v2-verify-result').innerHTML=table(['기관','연결 결과','사유'],d.map(r=>[r.provider,r.status,r.reason||r.verified_at||'—']));return}
  else if(action==='market'||action==='collect-disclosure'||action==='narrative'){let endpoint=action==='market'?'/api/v2/market/collect':action==='narrative'?'/api/v2/narrative/collect':'/api/v2/disclosures/collect/'+key;await v2WaitJob(await api(endpoint,v2Context()));return}
@@ -303,39 +303,42 @@ function v2PrepareKind(){
  return [];
 }
 function v2PrepareKey(kind,context=v2Context()){return kind+':'+JSON.stringify(context)}
-function v2PreparationStatus(){
- const box=$('#v2-preparation');if(!box)return;
- const jobs=v2PrepareKind().map(k=>v2State.prepared.get(v2PrepareKey(k))).filter(Boolean);
- const running=jobs.some(j=>j.status==='running'||j.status==='starting');
+function v2Shell(){return heading(V2_NAMES[state.route],companyName(),v2Tools())+v2Subtabs(state.route)}
+const V2_PREPARE_LABELS={business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원',investments:'자회사·출자',narrative:'사업의 내용'};
+function v2PreparationStatus(jobs){
  const failed=jobs.some(j=>['failed','partial','partial_or_pending'].includes(j.status));
- box.hidden=!running&&!failed;
- box.innerHTML=running?'<span class="v2-sync-dot"></span> 자료 확인 중':failed?'<span>일부 자료 미확인</span><button data-v2="retry">다시 확인</button>':'';
+ return failed?'<div class="v2-preparation" role="status"><span>일부 자료 미확인</span><button data-v2="retry">다시 확인</button></div>':'';
 }
-async function v2AutoPrepare(refresh=false){
- const context=v2Context(),kinds=v2PrepareKind();
- if(context.demo||!context.company_id||!kinds.length)return;
- const relevant=()=>!state.demo&&JSON.stringify(v2Context())===JSON.stringify(context)&&v2PrepareKind().some(k=>kinds.includes(k));
- const update=()=>{if(relevant())v2PreparationStatus()};
- for(const k of kinds){
-  const key=v2PrepareKey(k,context),existing=v2State.prepared.get(key);
-  if(existing&&(!refresh||['running','starting'].includes(existing.status)))continue;
-  const entry={status:'starting'};v2State.prepared.set(key,entry);update();
-  (async()=>{
-   try{
-    const response=await api('/api/v2/prepare/'+k+(refresh?'?refresh=true':''),context);
-    entry.status=response.status;update();
-    let lastRefresh=Date.now(),wasRunning=entry.status==='running';
-    while(entry.status==='running'){
-     await new Promise(r=>setTimeout(r,3500));
-     const job=await api('/api/jobs/'+response.job_id);entry.status=job.status;
-     // Refresh stored figures while long historical requests proceed.
-     if(relevant()&&(entry.status!=='running'||k!=='industry'&&Date.now()-lastRefresh>12000)){
-      lastRefresh=Date.now();await render();
-     }
-    }
-    if(relevant()&&!wasRunning)update();
-   }catch(e){entry.status='failed';update()}
-  })();
- }
- update();
+function v2PrepareRequest(kind,context,refresh=false){
+ const key=v2PrepareKey(kind,context),existing=v2State.prepared.get(key);
+ if(existing?.promise)return existing.promise;
+ if(existing&&!refresh&&!existing.error&&Date.now()-existing.finished<6*60*60*1000)return Promise.resolve(existing);
+ const entry={kind,status:'starting',finished:0};v2State.prepared.set(key,entry);
+ entry.promise=(async()=>{
+  try{
+   const response=await api('/api/v2/prepare/'+kind+(refresh?'?refresh=true':''),context);
+   entry.status=response.status;
+   const deadline=Date.now()+20*60*1000;
+   // A job remains pending until the server confirms a terminal result. Never
+   // infer absence of data from the initial lookup or from a polling failure.
+   while(['running','starting','queued','pending'].includes(entry.status)){
+    if(!response.job_id)throw Error('수집 작업 번호를 확인하지 못했습니다.');
+    if(Date.now()>deadline)throw Error('수집이 계속 진행 중입니다. 다시 확인하면 기존 작업에 연결합니다.');
+    await new Promise(resolve=>setTimeout(resolve,3500));
+    const job=await api('/api/jobs/'+response.job_id);entry.status=job.status;
+   }
+   if(!['completed','failed','partial','partial_or_pending'].includes(entry.status))throw Error('수집 완료 여부를 확인하지 못했습니다.');
+   entry.finished=Date.now();return entry;
+  }catch(e){entry.error=e;entry.status='unverified';throw e}
+  finally{delete entry.promise}
+ })();
+ return entry.promise;
+}
+async function v2AutoPrepare(refresh=false,context=v2Context(),kinds=v2PrepareKind()){
+ if(context.demo||!context.company_id||!kinds.length)return [];
+ // Wait for every required source, including multi-source summary pages.
+ const results=await Promise.allSettled(kinds.map(k=>v2PrepareRequest(k,context,refresh)));
+ const error=results.find(r=>r.status==='rejected');
+ if(error)throw error.reason;
+ return results.map(r=>r.value);
 }
