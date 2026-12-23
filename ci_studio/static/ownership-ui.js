@@ -99,23 +99,43 @@ function ownershipPanel(data,key){
  if(!data.periods.some(p=>p.date===ownershipUI.date))ownershipUI.date=data.periods.at(-1).date;
  return '<section class="panel ownership-panel"><div class="panel-header"><h2>지분구조도</h2><div class="ownership-tools"><label>공시 기준일<select id="ownership-date">'+data.periods.slice().reverse().map(p=>'<option value="'+esc(p.date)+'" '+(p.date===ownershipUI.date?'selected':'')+'>'+esc(p.date)+'</option>').join('')+'</select></label><button data-ownership-command="zoom" title="크게 보기" aria-label="지분구조도 확대">확대</button><button data-ownership-command="png">PNG</button><button data-ownership-command="svg">SVG</button></div></div><div id="ownership-diagram">'+ownershipDiagramContent()+'</div></section>'+ownershipHistory(data);
 }
-function ownershipDownload(blob,ext){
+function ownershipFilename(company,date,ext){
+ return 'ARGUS_'+company.replace(/[\\/:*?"<>|]/g,'_')+'_'+date+'.'+ext;
+}
+function ownershipDownload(blob,filename){
  const url=URL.createObjectURL(blob),a=document.createElement('a');
- a.href=url;a.download='ARGUS_'+ownershipUI.data.company.replace(/[\\/:*?"<>|]/g,'_')+'_'+ownershipUI.date+'.'+ext;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();
+ // Give the browser time to start saving a large diagram.
+ setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+function ownershipRasterSource(svg){
+ // Production CSP permits data: images, but explicitly does NOT permit
+ // blob: image loads. The SVG is self-contained; encode its Korean text and
+ // special characters without weakening the application's security policy.
+ return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg.toWellFormed());
+}
+function ownershipLoadImage(svg){
+ return new Promise((resolve,reject)=>{
+  const img=new Image();
+  img.onload=()=>resolve(img);img.onerror=()=>reject(Error('지분구조도 이미지 읽기 실패'));
+  img.src=ownershipRasterSource(svg);
+ });
 }
 async function ownershipExport(format){
  const p=ownershipPoint();if(!p)return;
- const {svg}=ownershipLayout(ownershipUI.data,p,document.documentElement.dataset.theme==='dark');
- const blob=new Blob([svg],{type:'image/svg+xml;charset=utf-8'});
- if(format==='svg'){ownershipDownload(blob,'svg');return}
- const url=URL.createObjectURL(blob);
- try{
-  const img=new Image();img.src=url;await img.decode();
-  const canvas=document.createElement('canvas'),scale=Math.min(2,8192/img.width,8192/img.height,Math.sqrt(16e6/(img.width*img.height)));
-  canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));
-  canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
-  const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!png)throw Error('이미지 변환 실패');ownershipDownload(png,'png');
- }finally{URL.revokeObjectURL(url)}
+ const data=ownershipUI.data,filename=ownershipFilename(data.company,p.date,format);
+ const {svg}=ownershipLayout(data,p,document.documentElement.dataset.theme==='dark');
+ if(format==='svg'){ownershipDownload(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}),filename);return}
+ const img=await ownershipLoadImage(svg),w=img.naturalWidth,h=img.naturalHeight;
+ if(!w||!h)throw Error('지분구조도 이미지 크기 확인 실패');
+ const canvas=document.createElement('canvas'),scale=Math.min(2,8192/w,8192/h,Math.sqrt(16e6/(w*h)));
+ canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+ const ctx=canvas.getContext('2d');
+ if(!ctx)throw Error('이미지 변환 환경을 확인하지 못했습니다.');
+ ctx.drawImage(img,0,0,canvas.width,canvas.height);
+ const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+ if(!png||!png.size)throw Error('PNG 이미지 변환 실패');
+ ownershipDownload(png,filename);
 }
 if(typeof document!=='undefined'){
  if(typeof MutationObserver!=='undefined')new MutationObserver(()=>{

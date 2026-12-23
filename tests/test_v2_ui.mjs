@@ -137,3 +137,38 @@ test('ownership diagram includes only explicit edges; unknown consolidated entit
  assert.equal((result.svg.match(/stroke-width="1.25"/g)||[]).length,3);
  assert.equal(result.nodes.length,5);assert.match(result.svg,/#191f29/);
 });
+
+test('ownership PNG uses a CSP-permitted Unicode data image and downloads the selected period',async()=>{
+ const source=fs.readFileSync(new URL('../ci_studio/static/ownership-ui.js',import.meta.url),'utf8');
+ const server=fs.readFileSync(new URL('../ci_studio/app.py',import.meta.url),'utf8');
+ const imagePolicy=server.match(/img-src ([^;]+);/)[1];
+ assert.match(imagePolicy,/data:/);assert.doesNotMatch(imagePolicy,/blob:/);
+ let decoded,draw,downloaded,canvas,loaded;
+ const urls=new Map();
+ class TestImage{
+  set src(value){
+   // Model the production browser's img-src enforcement.
+   assert.ok(value.startsWith('data:image/svg+xml;charset=utf-8,'));
+   decoded=decodeURIComponent(value.split(',')[1]);
+   this.naturalWidth=988;this.naturalHeight=2660;
+   loaded=()=>this.onload();
+  }
+ }
+ const document={documentElement:{dataset:{theme:'dark'}},addEventListener(){},
+  body:{append(){}},createElement(tag){
+   if(tag==='canvas'){canvas={width:0,height:0,getContext:()=>({drawImage:(...args)=>{draw=args}}),
+     toBlob:(fn,mime)=>{assert.equal(mime,'image/png');fn(new Blob(['png'],{type:mime}))}};return canvas}
+   assert.equal(tag,'a');return {click(){downloaded={filename:this.download,blob:urls.get(this.href)}},remove(){}}
+  }};
+ const c=vm.createContext({esc,document,Image:TestImage,Blob,URL:{createObjectURL(blob){const url='blob:test:'+urls.size;urls.set(url,blob);return url},revokeObjectURL(){}},setTimeout(){}});
+ vm.runInContext(source,c);
+ vm.runInContext(`ownershipUI.data={company:'엔켐 & 회사',periods:[{date:'2026-09-30',shareholders:[{name:'주주 & 회사',stock:'보통주',relationship:'본인',ratio:50}],investments:Array.from({length:27},(_,i)=>({name:'자회사 '+i,ratio:100,relationship:'직접 출자'})),indirect:[],unlinked:[]}]};ownershipUI.date='2026-09-30'`,c);
+ const pending=vm.runInContext("ownershipExport('png')",c);
+ assert.match(decoded,/엔켐 &amp; 회사/);assert.match(decoded,/주주 &amp; 회사/);assert.match(decoded,/자회사 26/);
+ // Period selection changes during rasterization must not rename the image.
+ vm.runInContext("ownershipUI.date='2025-12-31'",c);
+ loaded();await pending;
+ assert.equal(downloaded.filename,'ARGUS_엔켐 & 회사_2026-09-30.png');
+ assert.equal(downloaded.blob.type,'image/png');assert.equal(draw[3],canvas.width);assert.equal(draw[4],canvas.height);
+ assert.ok(canvas.width*canvas.height<=16e6+10000);assert.ok(canvas.width<=8192&&canvas.height<=8192);
+});
