@@ -15,7 +15,10 @@ KOSIS_URL='https://kosis.kr/openapi/'
 ECOS_URL='https://ecos.bok.or.kr/api/'
 MARKETS={'KOSPI':'stk_bydd_trd','KOSDAQ':'ksq_bydd_trd','KONEX':'knx_bydd_trd'}
 GATE=asyncio.Semaphore(3)
-class SourceError(Exception):pass
+class SourceError(Exception):
+    def __init__(self,message,code=None):
+        super().__init__(message)
+        self.code=code
 
 def key_config(provider):
     return bool(os.getenv(KEYS[provider]))
@@ -27,7 +30,7 @@ def numeric(v):
 
 async def get(provider, path, params=None, *, ttl=3600, client=None):
     key=os.getenv(KEYS[provider])
-    if not key:raise SourceError(provider+' 인증키 미설정')
+    if not key:raise SourceError(provider+' 인증키 미설정','missing_key')
     params=dict(params or {})
     fingerprints=hashlib.sha256(json.dumps([provider,path,params],sort_keys=True).encode()).hexdigest()
     ck='v2-external:'+fingerprints
@@ -55,17 +58,21 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
                 usage='v2_usage_'+provider+'_'+day
                 count=conn.execute('SELECT value FROM settings WHERE key=?',(usage,)).fetchone()
                 count=int(json.loads(count[0])) if count else 0
-                if count>=int(os.getenv('CI_EXTERNAL_DAILY_LIMIT','350')):raise SourceError(provider+' 일일 호출 상한')
+                if count>=int(os.getenv('CI_EXTERNAL_DAILY_LIMIT','350')):raise SourceError(provider+' 일일 호출 상한','limit')
                 conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(usage,json.dumps(count+1)))
             try:
                 response=await client.get(url,params=params,headers=headers)
-            except httpx.HTTPError:raise SourceError(provider+' 네트워크 오류') from None
-        if response.status_code!=200:raise SourceError(f'{provider} HTTP {response.status_code} (인증/이용승인 확인)')
+            except httpx.HTTPError:raise SourceError(provider+' 네트워크 오류','network') from None
+        if response.status_code!=200:
+            status=response.status_code
+            code='permission' if status in (401,403) else 'limit' if status==429 else 'network' if status>=500 else 'request'
+            reason='인증·서비스 이용승인 확인' if code=='permission' else '호출 한도' if code=='limit' else '일시적 응답 오류' if code=='network' else '요청 응답 오류'
+            raise SourceError(f'{provider} HTTP {status} ({reason})',code)
         if len(response.content)>15_000_000:raise SourceError(provider+' 응답 크기 한도')
         try: data=response.json()
-        except ValueError:raise SourceError(provider+' JSON 응답 미제공') from None
+        except ValueError:raise SourceError(provider+' JSON 응답 미제공','format') from None
         if provider=='KRX' and not isinstance(data.get('OutBlock_1') if isinstance(data,dict) else None,list):
-            raise SourceError('KRX 서비스 권한 또는 응답 형식 확인 필요')
+            raise SourceError('KRX 서비스 권한 또는 응답 형식 확인 필요','format')
         if provider=='KOSIS' and not isinstance(data,list):
             raise SourceError('KOSIS 인증/통계표 요청 조건 확인 필요')
         if provider=='KOSIS' and any(isinstance(x,dict) and ('err' in x or 'errMsg' in x) for x in data):
@@ -86,29 +93,68 @@ async def krx_daily(day,market,client=None):
     data=await get('KRX',MARKETS[market],{'basDd':day.strftime('%Y%m%d')},ttl=86400,client=client)
     result=[]
     for row in data['OutBlock_1']:
+        if not isinstance(row,dict):continue
         code=str(row.get('ISU_CD','')).strip()
+        if re.fullmatch(r'A[0-9]{6}',code):code=code[1:]
+        if re.fullmatch(r'[0-9]{1,6}',code):code=code.zfill(6)
         if not re.fullmatch(r'[0-9A-Z]{6}',code):continue
-        if row.get('BAS_DD')!=day.strftime('%Y%m%d'):continue
-        result.append({'date':day.isoformat(),'market':market,'code':code,'name':row.get('ISU_NM',''),
-                       **{k:numeric(row.get(v)) for k,v in {'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','turnover':'ACC_TRDVAL','market_cap':'MKTCAP','shares':'LIST_SHRS','daily_change':'FLUC_RT'}.items()}})
+        if str(row.get('BAS_DD','')).replace('-','')!=day.strftime('%Y%m%d'):continue
+        q={'date':day.isoformat(),'market':market,'code':code,'name':row.get('ISU_NM',''),
+           **{k:numeric(row.get(v)) for k,v in {'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','turnover':'ACC_TRDVAL','market_cap':'MKTCAP','shares':'LIST_SHRS','daily_change':'FLUC_RT'}.items()}}
+        for field in ('close','market_cap','shares'):
+            if q[field] is not None and q[field]<=0:q[field]=None
+        q['market_cap_basis']='KRX MKTCAP' if q['market_cap'] is not None else None
+        if q['market_cap'] is None and q['close'] is not None and q['shares'] is not None:
+            q['market_cap']=q['close']*q['shares'];q['market_cap_basis']='KRX 종가 × 상장주식수'
+        result.append(q)
     return result
 
-async def quote_at(code,day,market=None,client=None):
+async def quote_at(code,day,market=None,client=None,preferred=None):
     if not re.fullmatch(r'[0-9A-Z]{6}',code or ''):return None
-    markets=[market] if market in MARKETS else list(MARKETS)[:2]
-    errors=[]
+    markets=[market] if market in MARKETS else ['KOSDAQ','KOSPI']
+    if preferred in markets:markets=[preferred]+[m for m in markets if m!=preferred]
+    errors={};blocked=set();success=set()
     for offset in range(8):
         target=day-timedelta(days=offset)
         if target.weekday()>4:continue
         for m in markets:
+            if m in blocked:continue
             try:
                 rows=await krx_daily(target,m,client)
-                row=next((r for r in rows if r['code']==code),None)
+                success.add(m)
+                row=next((r for r in rows if r['code']==code and (r['close'] is not None or r['market_cap'] is not None)),None)
                 if row:return row
-            except SourceError as e:errors.append(str(e))
-        if errors and len(errors)>=len(markets):break
-    if errors:raise SourceError('; '.join(dict.fromkeys(errors)))
+                errors.pop(m,None)
+            except SourceError as e:
+                errors[m]=e
+                if e.code in ('permission','missing_key','format','limit','network'):blocked.add(m)
+                if e.code in ('missing_key','limit'):raise e
+        if len(blocked)==len(markets):break
+    if errors:
+        labels={'KOSPI':'코스피','KOSDAQ':'코스닥','KONEX':'코넥스'}
+        detail='; '.join(f'{labels[m]}({MARKETS[m]}): {e}' for m,e in errors.items())
+        codes={e.code for e in errors.values()}
+        code=next(iter(codes)) if len(codes)==1 and not success else 'partial'
+        raise SourceError(detail,code)
     return None
+
+async def probe_market_services():
+    """One bounded read-only check per deployed database; credentials stay server-side."""
+    if not key_config('KRX') or db.setting('v2_market_probe_3'):return
+    logger=logging.getLogger('uvicorn.error')
+    # Last completed calendar year: the quote lookup also covers year-end non-trading days.
+    target=date(date.today().year-1,12,31)
+    results={}
+    for market,code in (('KOSDAQ','348370'),('KOSPI','005930')):
+        try:
+            q=await quote_at(code,target,market=market)
+            results[market]='ok' if q else '거래자료 미확인'
+        except SourceError as e:results[market]=str(e)
+        except Exception as e:results[market]='자료 처리 오류 ('+type(e).__name__+')'
+        logger.info('ARGUS market probe %s %s %s',market,target,results[market])
+    with db.connection() as conn:
+        conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
+                     ('v2_market_probe_3',json.dumps(results,ensure_ascii=False)))
 
 async def kosis_search(query,client=None):
     data=await get('KOSIS','statisticsSearch.do',{'searchNm':query,'startCount':1,'resultCount':30,'sort':'RANK'},client=client)

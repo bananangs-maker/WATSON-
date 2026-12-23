@@ -1,5 +1,5 @@
 """CI Studio v2 endpoints; explicit external collection and conservative cutoffs."""
-import asyncio, json, re, os, hashlib
+import asyncio, json, re, os, hashlib, logging
 from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
@@ -51,7 +51,12 @@ def financial(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Que
     data=v2_analysis.build(cid,str(as_of),year,quarter,period,scope,demo,start_year)
     quotes=db.setting('v2_quotes:'+cid,{}) if not demo else {}
     quotes={k:v for k,v in quotes.items() if k<=str(as_of) and v['date']<=str(as_of)}
-    return v2_analysis.merge_market(data,quotes)
+    data=v2_analysis.merge_market(data,quotes)
+    errors=db.setting('v2_market_errors:'+cid,{}) if not demo else {}
+    for row in data['rows']:
+        if row['date']<=str(as_of) and not row.get('market'):
+            row['market_error']=errors.get(row['date'])
+    return data
 
 def job_start(tasks,operation,func,*args):
     with db.connection() as conn:
@@ -69,22 +74,41 @@ async def job_run(jid,func,*args):
     with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',(status,db.now(),json.dumps(detail,ensure_ascii=False),jid))
 
 async def collect_market(ctx,c):
+    logger=logging.getLogger(__name__)
+    cid=ctx.company_id
     if not c.get('stock_code'):
-        await DartClient().ensure_catalog();c=store.company(ctx.company_id)
-    if not c.get('stock_code'):return {'collected':0,'errors':['상장 종목코드 미확인']}
-    quotes=db.setting('v2_quotes:'+ctx.company_id,{})
+        await DartClient().ensure_catalog();c=store.company(cid)
+    quotes=db.setting('v2_quotes:'+cid,{})
+    failures=db.setting('v2_market_errors:'+cid,{})
     dates=[v2_analysis.period_end(y,q) for y in range(ctx.start_year,ctx.year+1) for q in ([4] if ctx.period=='annual' else range(1,5)) if (y,q)<=(ctx.year,4 if ctx.period=='annual' else ctx.quarter)]
-    errors=[];count=0
+    errors=[];count=0;known=next((q.get('market') for q in quotes.values() if q.get('market')),None)
+    global_error=None
     for d in reversed(dates):
         if d>ctx.as_of or d>date.today():continue
-        if d.isoformat() in quotes and quotes[d.isoformat()].get('date','')<=str(ctx.as_of):continue
-        try:
-            quote=await external_data.quote_at(c['stock_code'],d)
-            if quote:
-                quotes[d.isoformat()]=quote;count+=1
-                remember('v2_quotes:'+ctx.company_id,quotes)
-            else:errors.append(d.isoformat()+' 거래 미확인')
-        except external_data.SourceError as e:errors.append(str(e));break
+        day=d.isoformat();cached=quotes.get(day,{})
+        if cached.get('date','')<=str(ctx.as_of) and (cached.get('market_cap') or 0)>0:
+            failures.pop(day,None);continue
+        reason=None
+        if not c.get('stock_code'):reason='상장 종목코드 미확인'
+        elif global_error:reason=global_error
+        else:
+            try:
+                quote=await external_data.quote_at(c['stock_code'],d,preferred=known)
+                if quote:
+                    quotes[day]=quote;count+=1;known=quote['market']
+                    remember('v2_quotes:'+cid,quotes)
+                    failures.pop(day,None)
+                    logger.info('ARGUS market %s %s %s ok',cid,day,known)
+                else:reason='해당 종목 거래자료 미확인'
+            except external_data.SourceError as e:
+                reason=str(e)
+                if e.code in ('permission','missing_key','limit','network','format'):global_error=reason
+        if reason:
+            failures[day]=reason
+            errors.append(day+' '+reason)
+            logger.warning('ARGUS market %s %s %s',cid,day,reason)
+        remember('v2_market_errors:'+cid,failures)
+    logger.info('ARGUS market %s collected=%s failures=%s',cid,count,len(errors))
     return {'collected':count,'errors':errors,'provider':'KRX'}
 
 @router.post('/market/collect')
@@ -297,7 +321,7 @@ async def prepare_data(ctx,kind):
 async def prepare(kind:Literal['financial','market','business','narrative','staff','investments'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v3' if kind=='market' else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,finished_at FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:

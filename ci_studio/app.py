@@ -1,4 +1,4 @@
-import base64,hashlib,hmac,io,json,os,re,secrets,time,uuid
+import asyncio,base64,hashlib,hmac,io,json,os,re,secrets,time,uuid
 from contextlib import asynccontextmanager
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
@@ -36,18 +36,20 @@ async def lifespan(app):
     if require_auth() and not os.getenv('CI_APP_PASSWORD'):raise RuntimeError('CI_APP_PASSWORD is required')
     if require_auth() and not os.getenv('CI_APP_SECRET'):raise RuntimeError('CI_APP_SECRET is required')
     db.init();seed()
-    task=None
+    task=None;market_probe=None
+    if os.getenv('RENDER')=='true':
+        from .external_data import probe_market_services
+        market_probe=asyncio.create_task(probe_market_services())
     if os.getenv('CI_POLL_ENABLED','false').lower()=='true':
-        import asyncio
         from .scheduler import polling_loop
         task=asyncio.create_task(polling_loop())
     try:yield
     finally:
-        if task:
-            import asyncio
-            task.cancel()
-            try:await task
-            except asyncio.CancelledError:pass
+        for background in (task,market_probe):
+            if background:
+                background.cancel()
+                try:await background
+                except asyncio.CancelledError:pass
 
 
 app=FastAPI(title='ARGUS API',version='0.1.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)

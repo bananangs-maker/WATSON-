@@ -2,7 +2,7 @@ import unittest, tempfile, os
 from unittest.mock import patch, AsyncMock
 from datetime import date
 from fastapi.testclient import TestClient
-from ci_studio import disclosure_detail, v2_analysis, v2_routes
+from ci_studio import disclosure_detail, v2_analysis, v2_routes, db, external_data
 from ci_studio.parsing import parse_notes
 from ci_studio.app import app
 
@@ -54,3 +54,16 @@ class AutoPreparation(unittest.TestCase):
             self.assertEqual(two.json()['job_id'],one.json()['job_id'])
             self.assertEqual(prepare.await_count,1)
             self.assertEqual(client.post('/api/v2/prepare/market',json=payload|{'demo':True}).status_code,422)
+
+
+class MarketCollection(unittest.IsolatedAsyncioTestCase):
+    async def test_period_error_does_not_discard_older_quotes(self):
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'CI_DATA_DIR':folder}):
+            db.init()
+            ctx=v2_routes.Context(company_id='enchem',as_of=date(2026,12,23),year=2025,quarter=4,period='annual',start_year=2024)
+            quote={'market':'KOSDAQ','date':'2024-12-30','market_cap':100,'close':10}
+            with patch.object(external_data,'quote_at',new_callable=AsyncMock,side_effect=[external_data.SourceError('일시적 요청 오류','request'),quote]):
+                result=await v2_routes.collect_market(ctx,{'stock_code':'348370'})
+            self.assertEqual(result['collected'],1)
+            self.assertEqual(db.setting('v2_quotes:enchem')['2024-12-31'],quote)
+            self.assertIn('일시적 요청 오류',db.setting('v2_market_errors:enchem')['2025-12-31'])

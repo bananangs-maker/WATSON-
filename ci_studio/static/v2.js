@@ -14,7 +14,7 @@ const V2_GROUPS={
  '성장성':[['매출액 성장률 (YoY)',['revenue_growth','gross_profit_growth','price_return']],['이익 성장률 (YoY)',['revenue_growth','gross_profit_growth','operating_profit_growth','net_income_growth']],['EPS Growth – PER',['eps_growth','per'],'scatter'],['비용 증가율 (YoY)',['revenue_growth','cogs_growth','sga_growth']],['자본 성장률 (YoY)',['assets_growth','liabilities_growth','equity_growth','parent_equity_growth']]],
  '안정성':[['부채비율',['equity','liabilities','debt_ratio'],'bar'],['유동비율',['current_assets','current_liabilities','current_ratio'],'bar'],['이자보상배율',['interest_coverage']],['당좌비율',['quick_ratio']],['순차입금 / EBITDA',['net_debt_ebitda']]],
  '효율성':[['회전율',['ar_turnover','inventory_turnover','ap_turnover']],['영업 순환주기',['operating_cycle','dso','dio'],'bar'],['현금 회전일수',['ccc','dpo','operating_cycle'],'bar'],['현금전환비율 (CCR)',['cfo','net_income','ccr_signed']],['매출채권·재고·매입채무 회전일수',['dso','dio','dpo']]],
- 'v2-valuation':[['PER / PBR',['per','pbr']],['PSR / PCR',['psr','pcr']],['EV / EBITDA',['ev_ebitda']],['ROE–PBR',['roe','pbr'],'scatter'],['EPS Growth–PER',['eps_growth','per'],'scatter'],['기업가치와 시가총액',['ev','market_cap'],'bar']],
+ 'v2-valuation':[['시가총액',['market_cap'],'bar'],['종가',['close']],['PER / PBR',['per','pbr']],['PSR / PCR',['psr','pcr']],['EV / EBITDA',['ev_ebitda']],['ROE–PBR',['roe','pbr'],'scatter'],['EPS Growth–PER',['eps_growth','per'],'scatter'],['기업가치와 시가총액',['ev','market_cap'],'bar']],
  'v2-stock':[['종가 추이 (미수정)',['close']],['시가총액',['market_cap'],'bar'],['거래량',['volume'],'bar'],['거래대금',['turnover'],'bar'],['상장주식수',['shares']],['전년동기 종가 변동률',['price_return']]]
 };
 function v2Amount(v,unit){return v==null?'미확인':unit==='원'?num(v/1e8,2)+' 억원':num(v,2)+(unit?' '+unit:'')}
@@ -31,18 +31,20 @@ function v2Chart(labels,series,title,kind='line'){
  if(kind==='scatter'){
   const [a,b]=series;const points=labels.map((l,i)=>({l,x:a.values[i],y:b.values[i]})).filter(p=>p.x!=null&&p.y!=null);
   if(!points.length)return empty('수치 미확인','');
-  const minX=Math.min(...points.map(p=>p.x)),maxX=Math.max(...points.map(p=>p.x)),minY=Math.min(...points.map(p=>p.y)),maxY=Math.max(...points.map(p=>p.y));
-  const x=v=>65+(v-minX)/(maxX-minX||1)*560,y=v=>220-(v-minY)/(maxY-minY||1)*178;
-  return '<svg class="chart" viewBox="0 0 690 265" role="img" aria-label="'+esc(title)+'"><path d="M65 30V220H645" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+[0,1,2,3,4].map(i=>'<text x="'+(65+i*140)+'" y="240" text-anchor="middle">'+num(minX+(maxX-minX)*i/4)+'</text><text x="55" y="'+(224-i*44.5)+'" text-anchor="end">'+num(minY+(maxY-minY)*i/4)+'</text>').join('')+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="5" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="345" y="260" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="65" y="19">'+esc(b.name+' ('+b.unit+')')+'</text></svg>';
+  let minX=Math.min(...points.map(p=>p.x)),maxX=Math.max(...points.map(p=>p.x)),minY=Math.min(...points.map(p=>p.y)),maxY=Math.max(...points.map(p=>p.y));
+  if(minX===maxX){const pad=Math.max(0.1,Math.abs(minX)*.05);minX-=pad;maxX+=pad}
+  if(minY===maxY){const pad=Math.max(0.1,Math.abs(minY)*.05);minY-=pad;maxY+=pad}
+  const x=v=>75+(v-minX)/(maxX-minX)*590,y=v=>310-(v-minY)/(maxY-minY)*280;
+  return '<svg class="chart" viewBox="0 0 700 365" role="img" aria-label="'+esc(title)+'"><path d="M75 30V310H665" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+[0,1,2,3,4].map(i=>'<text x="'+(75+i*147.5)+'" y="331" text-anchor="middle">'+num(minX+(maxX-minX)*i/4)+'</text><text x="66" y="'+(314-i*70)+'" text-anchor="end">'+num(minY+(maxY-minY)*i/4)+'</text>').join('')+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="6" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="370" y="358" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="75" y="18">'+esc(b.name+' ('+b.unit+')')+'</text></svg>';
  }
  if(kind==='pie'){
    const values=series[0]?.values||[],total=values.reduce((a,b)=>a+(b??0),0);if(total<=0)return empty('구성비 미확인','');
    let angle=-Math.PI/2;
-   const pieces=values.map((v,i)=>{if(v==null||v<=0)return '';const start=angle;angle+=2*Math.PI*v/total;const c=colors[i%colors.length];const tip='<title>'+esc(labels[i]+': '+num(v,2)+'%')+'</title>';return v/total>.999999?'<circle cx="350" cy="133" r="108" fill="'+c+'">'+tip+'</circle>':'<path d="M350 133 L'+(350+108*Math.cos(start))+' '+(133+108*Math.sin(start))+' A108 108 0 '+(angle-start>Math.PI?1:0)+' 1 '+(350+108*Math.cos(angle))+' '+(133+108*Math.sin(angle))+' Z" fill="'+c+'">'+tip+'</path>'}).join('');
-   return '<svg class="chart" viewBox="0 0 700 265" role="img" aria-label="'+esc(title)+'">'+pieces+'</svg><div class="legend">'+labels.map((n,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(n)+' '+num(values[i],1)+'%</span>').join('')+'</div>';
+   const pieces=values.map((v,i)=>{if(v==null||v<=0)return '';const start=angle;angle+=2*Math.PI*v/total;const c=colors[i%colors.length];const tip='<title>'+esc(labels[i]+': '+num(v,2)+'%')+'</title>';return v/total>.999999?'<circle cx="350" cy="182" r="151" fill="'+c+'">'+tip+'</circle>':'<path d="M350 182 L'+(350+151*Math.cos(start))+' '+(182+151*Math.sin(start))+' A151 151 0 '+(angle-start>Math.PI?1:0)+' 1 '+(350+151*Math.cos(angle))+' '+(182+151*Math.sin(angle))+' Z" fill="'+c+'">'+tip+'</path>'}).join('');
+   return '<svg class="chart" viewBox="0 0 700 365" role="img" aria-label="'+esc(title)+'">'+pieces+'</svg><div class="legend">'+labels.map((n,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(n)+' '+num(values[i],1)+'%</span>').join('')+'</div>';
  }
  if(units.length>2)return units.map(u=>v2Chart(labels,series.filter(s=>s.unit===u),title+' · '+u,kind)).join('');
- const w=700,h=265,L=62,R=units.length>1?62:22,T=24,B=41,plot=w-L-R;
+ const w=700,h=365,L=80,R=units.length>1?82:38,T=30,B=48,plot=w-L-R;
  const scales=Object.fromEntries(units.map(u=>{
    const ss=series.filter(s=>s.unit===u),v=ss.flatMap(s=>s.values).filter(x=>x!=null&&Number.isFinite(x));let min=Math.min(0,...v),max=Math.max(0,...v);
    if(kind==='stack'){min=Math.min(min,...labels.map((_,i)=>ss.reduce((s,r)=>s+Math.min(0,r.values[i]??0),0)));max=Math.max(max,...labels.map((_,i)=>ss.reduce((s,r)=>s+Math.max(0,r.values[i]??0),0)))}
@@ -67,7 +69,7 @@ function v2Card(title,labels,series,kind='line',foot='',key=title){
  const hidden=v2State.hidden.has(key);if(hidden&&!v2State.edit)return '';
  const control=v2State.edit?'<button data-v2="hide" data-value="'+esc(key)+'">'+(hidden?'표시':'숨기기')+'</button>':'';
  const vals=()=>table(['항목',...labels],series.map(s=>[s.name+' ('+s.unit+')',...s.values.map(v=>v==null?'—':num(v,2))]));
- return '<section class="v2-card '+(hidden?'v2-hidden':'')+'"><div class="v2-card-head"><h3>'+esc(title)+'</h3>'+control+'</div>'+(v2State.mode==='table'?vals():v2Chart(labels,series,title,kind)+(kind==='pie'?'':'<details class="v2-values"><summary>수치 표</summary>'+vals()+'</details>'))+(foot?'<details class="v2-foot"><summary>근거·기준</summary>'+foot+'</details>':'')+'</section>';
+ return '<section class="v2-card '+(hidden?'v2-hidden':'')+'"><div class="v2-card-head"><h3>'+esc(title)+'</h3>'+control+'</div>'+(v2State.mode==='table'?vals():v2Chart(labels,series,title,kind)+'<details class="v2-values"><summary>수치 표</summary>'+vals()+'</details>')+(foot?'<details class="v2-foot"><summary>근거·기준</summary>'+foot+'</details>':'')+'</section>';
 }
 function v2FinancialCards(data,groups){
  return '<div class="v2-grid">'+groups.map(([title,keys,kind])=>{
@@ -76,7 +78,7 @@ function v2FinancialCards(data,groups){
   return v2Card(title,data.rows.map(r=>r.label),series,kind, series.map(s=>'<p>'+esc(s.name+': '+s.formula)+'</p>').join(''),state.route+'-'+title)
  }).join('')+'</div>';
 }
-function v2FinancialTable(d,keys){return table(['항목',...d.rows.slice(-5).map(r=>r.label)],keys.map(k=>[d.metrics[k]?.label||k,...d.rows.slice(-5).map(r=>v2Amount(r.values[k],d.metrics[k]?.unit))]))}
+function v2FinancialTable(d,keys){return table(['항목',...d.rows.slice(-5).map(r=>r.label)],keys.map(k=>[d.metrics[k]?.label||k,...d.rows.slice(-5).map(r=>r.valuation_unavailable?.[k]||v2Amount(r.values[k],d.metrics[k]?.unit))]))}
 function v2Proof(d){const ids=[...new Set(d.rows.flatMap(r=>r.source_ids))];return '<details class="panel v2-proof"><summary>재무 공시 근거 · '+ids.length+'건</summary><div class="panel-body">'+ids.map(sourceBtn).join(' ')+'</div></details>'}
 function v2Evidence(item,data){return (item?.evidence_ids||[]).map(id=>data.evidence?.[id]?.document_id).filter(Boolean).map(sourceBtn).join(' ')}
 function v2BusinessGroup(data,key){
@@ -193,8 +195,14 @@ async function v2Page(){
  if(route==='v2-shareholder'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());return html+v2Shareholder(d.data)+v2DisclosureCards(d.data,['dividends','shares','major_holders'])}
  let d=await api('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+v2Query());let groups=V2_GROUPS[tab||route]||[];
 
- html+=panel('주요 지표',v2FinancialTable(d,[...new Set(groups.flatMap(g=>g[1]))].slice(0,7)))+v2FinancialCards(d,groups)+v2Proof(d);
- if(route==='v2-valuation'){html+=panel('시세 기준일',table(['기준기간','실제 거래일','시장','종가(원)','시가총액(억원)','거래량'],d.rows.map(r=>[r.label,r.market?.date||'—',r.market?.market||'—',num(r.market?.close),r.market?.market_cap==null?'—':num(r.market.market_cap/1e8),num(r.market?.volume)])))}
+ const metrics=route==='v2-valuation'?['market_cap','close','per','pbr','psr','pcr','ev_ebitda','ev']:[...new Set(groups.flatMap(g=>g[1]))].slice(0,7);
+ html+=panel('주요 지표',v2FinancialTable(d,metrics));
+ if(route==='v2-valuation'&&d.rows.some(r=>r.period_status!=='기준일 이후'&&r.market?.market_cap==null)){
+  const reasons=[...new Set(d.rows.map(r=>r.market_error).filter(Boolean))];
+  html+='<details class="v2-market-status"><summary>시세 미수집 · 확인 및 재시도</summary><div><p>'+esc(reasons.join(' / ')||'시세 수집 중 또는 거래자료 미확인')+'</p><button data-v2="retry">시세 다시 확인</button></div></details>';
+ }
+ html+=v2FinancialCards(d,groups)+v2Proof(d);
+ if(route==='v2-valuation'){html+=panel('시세 기준일',table(['기준기간','실제 거래일','시장','종가(원)','시가총액(억원)','거래량','시세 확인'],d.rows.map(r=>[r.label,r.market?.date||'—',r.market?.market||'—',num(r.market?.close),r.market?.market_cap==null?'—':num(r.market.market_cap/1e8),num(r.market?.volume),esc(r.market?.market_cap_basis||(r.market?'KRX':r.period_status==='기준일 이후'?'기준일 이후':r.market_error||'미확인'))])))}
  if(route==='v2-summary'){let b=await api('/api/v2/business/'+encodeURIComponent(state.company)+'?'+v2Query());html+=v2BusinessGroup(b,'segment')+v2BusinessGroup(b,'geography')+v2Operations(b,'가동률')}
  return html;
 }
@@ -265,7 +273,7 @@ async function v2AutoPrepare(refresh=false){
      await new Promise(r=>setTimeout(r,3500));
      const job=await api('/api/jobs/'+response.job_id);entry.status=job.status;
      // Refresh stored figures while long historical requests proceed.
-     if(relevant()&&(entry.status!=='running'||Date.now()-lastRefresh>20000)){
+     if(relevant()&&(entry.status!=='running'||Date.now()-lastRefresh>12000)){
       lastRefresh=Date.now();await render();
      }
     }

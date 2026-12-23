@@ -199,10 +199,14 @@ def merge_market(data,quotes):
         if not q:continue
         row['market']=q;v.update({k:q.get(k) for k in ('market_cap','close','open','high','low','volume','turnover','shares','daily_change')})
         cap=v['market_cap']
-        v['pbr']=div(cap,v['parent_equity'])
+        v['pbr']=div(cap,v.get('parent_equity'))
         trailing=row.get('valuation_inputs',v if data['period'] in ('annual','ttm') else {})
         v['per']=div(cap,trailing.get('parent_income'));v['psr']=div(cap,trailing.get('revenue'));v['pcr']=div(cap,trailing.get('cfo'))
         v['ev']=plus(cap,v.get('net_debt'));v['ev_ebitda']=div(v['ev'],trailing.get('ebitda'))
+        denominators={'per':trailing.get('parent_income'),'pbr':v.get('parent_equity'),
+                      'psr':trailing.get('revenue'),'pcr':trailing.get('cfo'),'ev_ebitda':trailing.get('ebitda')}
+        row['valuation_unavailable']={k:('분모 미확인' if x is None else '분모 0 이하' if x<=0 else '계산 자료 미확인')
+                                      for k,x in denominators.items() if v.get(k) is None}
         previous=old.get((row['year']-1,row['quarter']))
         v['price_return']=div(minus(v['close'],previous),previous,100)
         old[row['year'],row['quarter']]=v['close']

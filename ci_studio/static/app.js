@@ -39,10 +39,10 @@ function chart(categories,series,title='추이',unit='억원',kind='line',option
  if(kind==='heatmap')return `<div class="heatmap">${table(['항목',...categories],series.map(s=>[esc(s.name),...s.values.map(v=>`<span style="color:${v===null?'#93a1ae':v>=0?'#b14747':'#237c70'}">${num(v)}${v===null?'':'%p'}</span>`)]),true)}</div>`;
  if(kind==='pie'){
   const vs=series[0]?.values||[];let at=0;const total=vs.reduce((a,v)=>a+(v||0),0);if(total<=0)return empty('구성비 산출 유보','전체 구성 및 음수 여부 확인이 필요합니다.');
-  let pieces=vs.map((v,i)=>{if(v===null||v<0)return '';const angle=v/total*Math.PI*2;const a=at,b=at+angle;at=b;if(angle>=Math.PI*2-.0001)return `<circle cx="145" cy="120" r="85" fill="${colors[i%colors.length]}"><title>${esc(categories[i])}: ${num(v)}%</title></circle>`;return `<path d="M145 120 L${145+85*Math.cos(a)} ${120+85*Math.sin(a)} A85 85 0 ${angle>Math.PI?1:0} 1 ${145+85*Math.cos(b)} ${120+85*Math.sin(b)} Z" fill="${colors[i%colors.length]}"><title>${esc(categories[i])}: ${num(v)}%</title></path>`}).join('');
-  return `<svg class="chart" role="img" aria-label="${esc(title)}" viewBox="0 0 620 250">${pieces}${categories.map((c,i)=>`<rect x="300" y="${45+i*24}" width="9" height="9" fill="${colors[i%colors.length]}"/><text x="320" y="${54+i*24}">${esc(c)} ${num(vs[i])}%</text>`).join('')}</svg>`;
+  let pieces=vs.map((v,i)=>{if(v===null||v<0)return '';const angle=v/total*Math.PI*2;const a=at,b=at+angle;at=b;if(angle>=Math.PI*2-.0001)return `<circle cx="310" cy="182" r="150" fill="${colors[i%colors.length]}"><title>${esc(categories[i])}: ${num(v)}%</title></circle>`;return `<path d="M310 182 L${310+150*Math.cos(a)} ${182+150*Math.sin(a)} A150 150 0 ${angle>Math.PI?1:0} 1 ${310+150*Math.cos(b)} ${182+150*Math.sin(b)} Z" fill="${colors[i%colors.length]}"><title>${esc(categories[i])}: ${num(v)}%</title></path>`}).join('');
+  return `<svg class="chart" role="img" aria-label="${esc(title)}" viewBox="0 0 620 365">${pieces}</svg><div class="legend">${categories.map((c,i)=>`<span><i class="legend-dot" style="background:${colors[i%colors.length]}"></i>${esc(c)} ${num(vs[i])}%</span>`).join('')}</div>`;
  }
- const width=760,height=285,left=65,right=25,top=20,bottom=45;
+ const width=760,height=365,left=78,right=38,top=28,bottom=52;
  let min=Math.min(0,...all),max=Math.max(0,...all);if(kind==='stacked100'){min=0;max=100}if(max===min)max=min+1;if(kind==='waterfall'){let running=0;const sums=series[0].values.filter(v=>v!==null).map(v=>running+=v);min=Math.min(0,...sums);max=Math.max(1,...sums)}
  if(kind==='line' && options.tight){
   const low=Math.min(options.reference,...all),high=Math.max(options.reference,...all);

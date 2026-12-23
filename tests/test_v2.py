@@ -56,6 +56,29 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
   async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(403,text='test-secret'))) as c:
    with self.assertRaises(external_data.SourceError) as caught:await external_data.krx_daily(date(2025,12,30),'KOSPI',c)
    self.assertNotIn('test-secret',str(caught.exception));self.assertIsNone(db.setting('v2_verified_KRX'))
+ async def test_krx_one_market_denied_other_holiday_then_trade(self):
+  def response(req):
+   if req.url.path.endswith('stk_bydd_trd'):return httpx.Response(403,text='test-secret')
+   if req.url.params['basDd']=='20251231':return httpx.Response(200,json={'OutBlock_1':[]})
+   return httpx.Response(200,json={'OutBlock_1':[{'BAS_DD':20251230,'ISU_CD':'A348370','TDD_CLSPRC':'15000','LIST_SHRS':'20000'}]})
+  async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as c:
+   r=await external_data.quote_at('348370',date(2025,12,31),client=c)
+   self.assertEqual(r['market'],'KOSDAQ');self.assertEqual(r['date'],'2025-12-30')
+   self.assertEqual(r['market_cap'],300000000);self.assertEqual(r['market_cap_basis'],'KRX 종가 × 상장주식수')
+  async with httpx.AsyncClient(transport=httpx.MockTransport(lambda req:httpx.Response(403,text='test-secret'))) as c:
+   # A different day bypasses cached successful data.
+   with self.assertRaises(external_data.SourceError) as caught:
+    await external_data.quote_at('348370',date(2025,12,29),client=c)
+   self.assertEqual(caught.exception.code,'permission')
+   self.assertIn('ksq_bydd_trd',str(caught.exception));self.assertIn('stk_bydd_trd',str(caught.exception));self.assertNotIn('test-secret',str(caught.exception))
+ async def test_krx_market_denied_other_prior_day(self):
+  def response(req):
+   if req.url.path.endswith('ksq_bydd_trd'):return httpx.Response(403,text='test-secret')
+   if req.url.params['basDd'] in ('20251231','20251230'):return httpx.Response(200,json={'OutBlock_1':[]})
+   return httpx.Response(200,json={'OutBlock_1':[{'BAS_DD':'2025-12-29','ISU_CD':5930,'TDD_CLSPRC':'55000','MKTCAP':'50000000'}]})
+  async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as c:
+   r=await external_data.quote_at('005930',date(2025,12,31),client=c)
+   self.assertEqual(r['date'],'2025-12-29');self.assertEqual(r['market'],'KOSPI')
  async def test_kosis_yoy(self):
   test=[{'PRD_DE':'202401','ITM_ID':'a','ITM_NM':'지수','DT':'100'},{'PRD_DE':'202501','ITM_ID':'a','ITM_NM':'지수','DT':'120'}]
   async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(200,json=test))) as c:
