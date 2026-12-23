@@ -10,3 +10,6 @@
 .debt-limits p{font-size:12px;margin:7px 0}
 @media(max-width:950px){.debt-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.debt-signal>span:last-child{margin-left:0}}
 @media(max-width:500px){.debt-kpis{grid-template-columns:1fr}}
+
+.liquidity-inputs{margin-bottom:12px}
+.liquidity-inputs input{min-width:90px;width:100%}

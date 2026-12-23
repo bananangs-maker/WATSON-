@@ -3,7 +3,7 @@
 const V2_ROUTES=['v2-summary','v2-business','v2-finance','v2-fundamental','v2-valuation','v2-debt'];
 const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션','v2-debt':'채무상환 위험'};
 const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','임직원','자회사·출자','지분구조','사업의 내용','공시 상세'],
- 'v2-finance':['손익계산서','재무상태표','현금흐름표','공시 원문'],'v2-fundamental':['수익성','성장성','안정성','효율성']};
+ 'v2-finance':['손익계산서','재무상태표','현금흐름표','만기·현금화','공시 원문'],'v2-fundamental':['수익성','성장성','안정성','효율성','유동성 갭']};
 const v2State={tabs:{},mode:'chart',hidden:new Set(),edit:false,feed:false,forecast:false,industryResults:[],industryData:[],category:'',reportSection:'',reportContext:null,jobs:{},prepared:new Map()};
 const V2_GROUPS={
  'v2-summary':[['실적',['revenue','operating_profit','sga','cogs','market_cap'],'bar'],['재무현황',['equity','liabilities','debt_ratio'],'bar'],['현금흐름',['fcf','cfo','cfi','cff'],'bar'],['이익률',['gross_margin','operating_margin','net_margin','revenue']],['매출 성장률',['revenue_growth','gross_profit_growth','price_return']],['ROE 듀퐁 분석',['roe','dupont_margin','asset_turnover','leverage']]],
@@ -45,7 +45,7 @@ function v2Chart(labels,series,title,kind='line'){
    const values=series[0]?.values||[],total=values.reduce((a,b)=>a+(b??0),0);if(total<=0)return empty('구성비 미확인','');
    let angle=-Math.PI/2;
    const pieces=values.map((v,i)=>{if(v==null||v<=0)return '';const start=angle;angle+=2*Math.PI*v/total;const c=colors[i%colors.length];const tip='<title>'+esc(labels[i]+': '+num(v,2)+'%')+'</title>';return v/total>.999999?'<circle cx="350" cy="155" r="127" fill="'+c+'">'+tip+'</circle>':'<path d="M350 155 L'+(350+127*Math.cos(start))+' '+(155+127*Math.sin(start))+' A127 127 0 '+(angle-start>Math.PI?1:0)+' 1 '+(350+127*Math.cos(angle))+' '+(155+127*Math.sin(angle))+' Z" fill="'+c+'">'+tip+'</path>'}).join('');
-   return '<svg class="chart" viewBox="0 0 700 310" role="img" aria-label="'+esc(title)+'">'+pieces+'</svg><div class="legend">'+labels.map((n,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(n)+' '+num(values[i],1)+'%</span>').join('')+'</div>';
+   return '<svg class="chart" viewBox="0 0 700 310" role="img" aria-label="'+esc(title)+'">'+pieces+'</svg><div class="legend">'+labels.map((n,i)=>'<span><i class="legend-dot" style="background:'+(s.color||colors[i%colors.length])+'"></i>'+esc(n)+' '+num(values[i],1)+'%</span>').join('')+'</div>';
  }
  if(units.length>2)return units.map(u=>v2Chart(labels,series.filter(s=>s.unit===u),title+' · '+u,kind)).join('');
  const w=700,h=310,L=80,R=units.length>1?82:38,T=25,B=42,plot=w-L-R;
@@ -60,7 +60,7 @@ function v2Chart(labels,series,title,kind='line'){
  labels.forEach((l,i)=>{if(i%Math.max(1,Math.ceil(labels.length/9))===0||i===labels.length-1)p.push('<text x="'+x(i)+'" y="'+(h-15)+'" text-anchor="middle">'+esc(l)+'</text>')});
  const barSeries=series.filter((s,i)=>kind==='stack'||kind==='bar'&&s.unit===units[0]);
  const stacks={};
- series.forEach((s,j)=>{const color=colors[j%colors.length],isBar=barSeries.includes(s);let path='',open=false;
+ series.forEach((s,j)=>{const color=s.color||colors[j%colors.length],isBar=barSeries.includes(s);let path='',open=false;
   s.values.forEach((v,i)=>{if(v==null||!Number.isFinite(v)){open=false;return}const titleText=esc(s.name+' '+labels[i]+': '+num(v,2)+' '+s.unit);
    if(isBar){const k=s.unit+':'+i+':'+(v>=0?'+':'-'),base=kind==='stack'?(stacks[k]||0):0; if(kind==='stack')stacks[k]=base+v;const bw=Math.min(32,step*.76/(kind==='stack'?1:barSeries.length)),offset=kind==='stack'?0:(barSeries.indexOf(s)-(barSeries.length-1)/2)*bw;
     p.push('<rect x="'+(x(i)+offset-bw/2)+'" y="'+Math.min(y(base,s.unit),y(base+v,s.unit))+'" width="'+Math.max(1,bw-1)+'" height="'+Math.max(.5,Math.abs(y(base,s.unit)-y(base+v,s.unit)))+'" fill="'+color+'"><title>'+titleText+'</title></rect>');
@@ -228,7 +228,7 @@ async function v2Integrations(){const data=await api('/api/v2/integrations');ret
 function summaryRisk(r){
  const urgent=r.headline?.label||r.grade||'미확인';
  const events=(r.signals||[]).sort((a,b)=>b.severity-a.severity).slice(0,3);
- return panel('재무위험 현황','<div class="summary-risk"><div><span class="small muted">위험등급</span><div class="summary-risk-grade">'+debtGrade(r.integrated_grade||r.grade||'평가 유보')+'</div><strong>'+esc(urgent)+'</strong> '+(r.debt_intelligence?.bands?.[0]?.cash_gap!=null?'<p>30일 공시 확인분 부족액: '+esc(debtMoney(r.debt_intelligence.bands[0].cash_gap))+'</p>':'')+(r.headline?.document_id?sourceBtn(r.headline.document_id):'')+'</div><div><span class="small muted">확인된 위험 신호</span>'+ (events.length?'<ul>'+events.map(e=>'<li>'+esc(e.title||e.label||e.code)+'</li>').join('')+'</ul>':'<p>확인된 신호 없음</p>')+'</div></div>','<button data-route="risk">재무위험 상세</button>');
+ return panel('재무위험 현황','<div class="summary-risk"><div><span class="small muted">위험등급</span><div class="summary-risk-grade">'+debtGrade(r.integrated_grade||r.grade||'평가 유보')+'</div><strong>'+esc(urgent)+'</strong> '+(r.debt_intelligence?.bands?.[0]?.cash_gap!=null?'<p>30일 공시 확인분 부족액: '+esc(debtMoney(r.debt_intelligence.bands[0].cash_gap))+'</p>':'')+liquidityBrief(r.debt_intelligence?.dynamic)+(r.headline?.document_id?sourceBtn(r.headline.document_id):'')+'</div><div><span class="small muted">확인된 위험 신호</span>'+ (events.length?'<ul>'+events.map(e=>'<li>'+esc(e.title||e.label||e.code)+'</li>').join('')+'</ul>':'<p>확인된 신호 없음</p>')+'</div></div>','<button data-route="risk">재무위험 상세</button>');
 }
 function summaryBusiness(data){
  const groups=['segment','geography'].map(key=>data.business?.find(g=>g.key===key)).filter(Boolean);
@@ -239,6 +239,7 @@ async function v2Page(preparation=""){
  const route=state.route;
  const tab=v2State.tabs[route]||V2_TABS[route]?.[0];
  let html=v2Shell()+preparation;
+ if((route==='v2-finance'&&tab==='만기·현금화')||(route==='v2-fundamental'&&tab==='유동성 갭')){const d=await api('/api/v2/debt/'+encodeURIComponent(state.company)+'?'+new URLSearchParams({as_of:v2Context().as_of,demo:state.demo}));return html+liquidityPanel(d.dynamic,route==='v2-finance'?'structure':'analysis')}
  if(route==='v2-debt'){let d=await api('/api/v2/debt/'+encodeURIComponent(state.company)+'?'+new URLSearchParams({as_of:v2Context().as_of,demo:state.demo}));return html+debtPanel(d)}
  if(v2State.forecast)html+=panel('예상실적',empty('확정 공시만 표시','검증된 회사 전망 수치 또는 별도 컨센서스 제공자의 이용 권한이 필요합니다. 현재 추정값을 생성하지 않습니다.'));
  if(v2State.feed){let docs=await api('/api/documents?company_id='+encodeURIComponent(state.company)+'&'+qs());html+=panel('공시 피드',table(['공개일','공시 제목','원문'],docs.slice(-15).reverse().map(d=>[esc(d.published_at.slice(0,10)),esc(d.title),sourceBtn(d.id)]),true))}
@@ -289,7 +290,7 @@ async function v2WaitJob(response){
  }
  toast('수집 작업이 계속 진행 중입니다. 작업 내역에서 확인하십시오.');
 }
-async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;
+async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(action==='liquidity-run'){await liquidityRun();return}
  if(action==='tab'){v2State.tabs[state.route]=key;v2State.category=''}
  else if(action==='report-section')v2State.reportSection=key;
  else if(action==='report-period'){v2State.reportContext={key:JSON.stringify(v2ReportBase()),year:Number($('#v2-report-year').value),quarter:Number($('#v2-report-quarter').value)};v2State.reportSection=''}
@@ -320,8 +321,8 @@ function v2PrepareKind(){
   if(tab==='사업의 내용')return ['narrative'];
   return ['business'];
  }
- if(route==='v2-debt')return ['debt'];
- if(route==='v2-summary')return ['business','market'];
+ if(route==='v2-debt'||route==='v2-finance'&&tab==='만기·현금화'||route==='v2-fundamental'&&tab==='유동성 갭')return ['debt'];
+ if(route==='v2-summary')return ['business','market','debt'];
  if(route==='v2-finance'&&['현금흐름표','공시 원문'].includes(tab))return ['business','market'];
  if(['v2-valuation','v2-finance','v2-fundamental'].includes(route))return ['market'];
  return [];

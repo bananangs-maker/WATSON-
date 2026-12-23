@@ -488,7 +488,7 @@ async def prepare_data(ctx,kind):
 async def prepare(kind:Literal['financial','market','business','narrative','staff','investments','industry','production','ownership','debt'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v2' if kind=='ownership' else ' debt-v2' if kind=='debt' else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v2' if kind=='ownership' else ' debt-v3' if kind=='debt' else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,finished_at FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:
@@ -575,21 +575,43 @@ def debt_report(cid:str,as_of:date,demo:bool=False):
     company(cid,demo)
     return debt_intelligence.build(cid,as_of,demo)
 
+class LiquiditySettings(StrictModel):
+    as_of:date
+    demo:bool=False
+    cfo_decline:float=Field(default=30,ge=0,le=100)
+    collection_delay_days:int=Field(default=60,ge=0,le=365)
+    refinance_pct:float=Field(default=0,ge=0,le=100)
+    put_pct:float=Field(default=100,ge=0,le=100)
+    receivable_recovery_pct:float=Field(default=0,ge=0,le=100)
+    receivable_days:int=Field(default=30,ge=0,le=365)
+
+@router.post('/liquidity/{cid}')
+def liquidity_projection(cid:str,payload:LiquiditySettings):
+    company(cid,payload.demo)
+    settings={k:getattr(payload,k) for k in ('cfo_decline','collection_delay_days','refinance_pct','put_pct','receivable_recovery_pct','receivable_days')}
+    return debt_intelligence.build(cid,payload.as_of,payload.demo,replay=False,settings=settings)['dynamic']
+
 async def probe_debt_services():
     logger=logging.getLogger('uvicorn.error')
-    if db.setting('v2_debt_probe_v2') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
-    remember('v2_debt_probe_v2',True)
+    if db.setting('v2_debt_probe_v3') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    remember('v2_debt_probe_v3',True)
     try:
         today=date.today()
         result=await debt_intelligence.collect('enchem',today)
-        for cutoff in [date(2026,11,16),date(2026,12,1),today]:
+        for cutoff in [date(2025,12,31),date(2026,3,31),date(2026,6,30),date(2026,9,30),date(2026,11,16),date(2026,12,8),today]:
             if cutoff>today:continue
             d=await asyncio.to_thread(debt_intelligence.build,'enchem',cutoff,False,False)
             logger.info('ARGUS debt probe enchem %s grade=%s rounds=%s terms=%s cash=%s 30d=%s coverage=%s events=%s errors=%s',
                         cutoff,d['grade'],d['coverage']['count'],d['coverage']['terms'],d['cash'].get('cash'),d['bands'][0]['due'],d['bands'][0]['coverage'],
                         [e['event_type'] for e in d['events']],len(result['errors']))
+            logger.info('ARGUS dynamic probe enchem %s note_tables=%s note_status=%s first_gap=%s max_gap=%s full30=%s',cutoff,len(d['dynamic']['contractual'].get('tables',[])),d['dynamic']['contractual'].get('status'),d['dynamic']['summary']['first_gap'],d['dynamic']['summary']['max_gap'],d['dynamic']['full_horizons'][0]['gap'])
             logger.info('ARGUS debt probe enchem %s instruments=%s schedule=%s',cutoff,
                         [(x['round'],x['kind'],x['balance'],x['put_status']) for x in d['instruments']],
                         [(x['round'],x['date'],x['amount']) for x in d['scheduled']][:12])
+        peer='dongjin'
+        r=await debt_intelligence.collect(peer,today)
+        p=await asyncio.to_thread(debt_intelligence.build,peer,today,False,False)
+        logger.info('ARGUS dynamic peer probe %s grade=%s note_tables=%s note_status=%s first_gap=%s full30=%s errors=%s',peer,p['grade'],len(p['dynamic']['contractual'].get('tables',[])),p['dynamic']['contractual'].get('status'),p['dynamic']['summary']['first_gap'],p['dynamic']['full_horizons'][0]['gap'],len(r['errors']))
     except Exception as e:
         logger.warning('ARGUS debt probe failed (%s)',type(e).__name__)
+

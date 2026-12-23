@@ -245,9 +245,9 @@ def cash_snapshot(cid,cutoff,demo=False,scope='OFS'):
     v=fin.report(y,q,'ttm')['values']
     return {'date':str(date(y,q*3,[31,30,30,31][q-1])),'published_on':f['published_at'][:10],'cash':v['cash'],'available_cash':v['available_cash'],
             'current_ratio':v['current_ratio'],'working_capital':v['current_assets']-v['current_liabilities'] if v['current_assets'] is not None and v['current_liabilities'] is not None else None,
-            'cfo':v['cfo'],'fcf':v['fcf'],'equity':v['equity'],'credit_line':v['credit_line'],'debt_due_12m':v['debt_due_12m'],'short_debt':v['short_debt'],'current_long_debt':v['current_long_debt'],'source_ids':list(fin.used),'scope':scope}
+            'cfo':v['cfo'],'restricted_cash':v['restricted_cash'],'receivables':v['receivables'],'inventory':v['inventory'],'payables':v['payables'],'quick_ratio':v['quick_ratio'],'dso':v['dso'],'dio':v['dio'],'dpo':v['dpo'],'fcf':v['fcf'],'equity':v['equity'],'credit_line':v['credit_line'],'debt_due_12m':v['debt_due_12m'],'short_debt':v['short_debt'],'current_long_debt':v['current_long_debt'],'source_ids':list(fin.used),'scope':scope}
 
-def build(cid,cutoff,demo=False,replay=True,prepared=None):
+def build(cid,cutoff,demo=False,replay=True,prepared=None,settings=None,include_notes=True):
     cutoff=date.fromisoformat(str(cutoff))
     if prepared is None:
         prepared=[]
@@ -297,7 +297,7 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
         for kind,round_,principal,total in items:
             if principal is None and total is None:continue
             accelerated[(kind,round_)]={'kind':kind,'round':round_,'source_id':e['source_id'],
-                'amount':principal,'total':total if total is not None else principal,
+                'amount':principal,'principal':principal,'total':total if total is not None else principal,
                 'event_type':e['event_type'],'date':e.get('occurred_at') or e['published_on'],
                 'published_on':e['published_on'],'basis':'공시 미지급 원리금' if e['event_type']=='default' else '공시 기한이익 상실 원금',
                 'status':'사건 확인 · 이후 상환 여부 미확인'}
@@ -393,6 +393,18 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
                            '사용제한액 미확인 시 현금성자산 전체를 상한으로 사용하므로 산출 부족액은 현금 기준 하한. 0원은 확인분에 한정되며 상환능력 확정이 아님.',
                            '기한이익 상실·실제 미지급 공시액은 즉시 상환 부담으로 별도 계산하며, 이후 상환·회생계획 확정 여부 확인 필요. 조건 후보나 교차 연결은 검토 근거이며 연쇄 금액을 임의 산정하지 않음.',
                            '영업현금흐름 민감도는 최신 공시 TTM × 일수/365 단순 가정. 영업현금흐름이나 신규 조달을 실제 확보된 재원으로 간주하지 않음.', '회생 신청 이후 기존 일정은 변동될 수 있습니다. 회차가 확인된 기한이익 상실·미지급 사채는 미래 일정에서 제외합니다.']}
+    from . import liquidity
+    dynamic=liquidity.project(result,cutoff,settings)
+    dynamic['contractual']=liquidity.note_view(cid,cutoff,own,result['inventory_source'],demo) if include_notes else {}
+    # Additional warning reveals estimated timing that static coverage cannot see.
+    # It never asserts a default and never upgrades from missing data alone.
+    base=dynamic['scenarios'][0]
+    if base['first_gap'] and base['max_gap'] and own.get('cfo') is not None and not any(s['code']=='D02' for s in signals):
+        signals.append({'code':'DL01','level':'경계' if base['first_gap']<=str(cutoff+timedelta(days=90)) else '주의',
+                        'title':f"부분 추정 현금흐름에서 {base['first_gap']}부터 부족 가능 · 최대 {base['max_gap']/100_000_000:,.2f}억원",
+                        'source_ids':dynamic['source_ids']})
+    result['grade']=max((s['level'] for s in signals),key=order.get,default=result['grade'])
+    result['dynamic']=dynamic
     if replay:
         ds={d['published_at'][:10] for d in docs}
         ds|={o['published_on'] for o in eventlist}
@@ -406,9 +418,9 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
             if e['event_type'] in credit_events.OUTCOME_TYPES and e.get('occurred_at'):
                 anchors.add(str(date.fromisoformat(e['occurred_at'])-timedelta(days=1)))
         for d in sorted(set(sorted(ds)[-18:])|anchors):
-            r=build(cid,d,demo,replay=False,prepared=prepared)
+            r=build(cid,d,demo,replay=False,prepared=prepared,include_notes=False)
             if r['cash'] or r['signals'] or d in anchors:
-                replayed.append({'date':d,'grade':r['grade'],'cash':r['cash'].get('cash'),'due_90':r['bands'][1]['due'],'coverage_90':r['bands'][1]['coverage'],'gap_30':r['bands'][0]['cash_gap'],'stress_gap_30':r['bands'][0]['scenarios'][-1]['gap'],'signals':r['signals']})
+                replayed.append({'date':d,'grade':r['grade'],'cash':r['cash'].get('cash'),'due_90':r['bands'][1]['due'],'coverage_90':r['bands'][1]['coverage'],'gap_30':r['bands'][0]['cash_gap'],'stress_gap_30':r['bands'][0]['scenarios'][-1]['gap'],'signals':r['signals'],'dynamic':r['dynamic']['summary']})
         result['replay']=replayed
     return result
 
@@ -457,6 +469,10 @@ async def collect(cid,cutoff):
                     if r.get('status')=='collected':count+=1
                     else:errors.append(f'{ref} {scope} 현금 공시 {r.get("status")}')
             except (DartError,ValueError) as e:errors.append(f'{ref} {scope} 현금 수집 미확인')
+        try:
+            notes=await client.document(cid,receipt,'OFS',prefer_viewer=True)
+            if notes.get('status')!='extracted':errors.append(ref+' 유동성 주석 미확인')
+        except (DartError,ValueError):errors.append(ref+' 유동성 주석 미확보')
         if (INVENTORY,receipt) not in existing:
             try:
                 nodes=await client.viewer_nodes(receipt)

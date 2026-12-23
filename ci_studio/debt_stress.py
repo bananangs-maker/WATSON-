@@ -55,6 +55,7 @@ def clause_candidates(raw):
                   'threshold':thresholds[0],'threshold_inclusive':'이상' in snippet}
             entry={'condition':k,'label':LABELS[k],'activation':mode,'excerpt':snippet,
                    'grace_days':int(grace[0]) if len(set(grace))==1 and grace else None,'cross_target':edge,
+                   'automatic_confirmed':bool(k not in ('other','cross_default','cross_acceleration') and mode=='자동' and not grace and len(kinds)==1 and not re.search(r'예외|단,|단서|제외|유예|정정|예정|협의|제안|치유|해소|시정',snippet)),
                    'verified':bool(edge and mode=='자동' and not grace and len(kinds)==1 and not re.search(r'예외|단,|단서|제외|유예|정정|예정|협의|제안',snippet))}
             if not any(x['condition']==k and x['excerpt']==snippet for x in clauses):clauses.append(entry)
     return clauses[:30]

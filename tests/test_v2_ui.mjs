@@ -94,9 +94,10 @@ test('summary waits for all sources and cached jobs do not duplicate',async()=>{
  const first=h.run('render()');
  await h.answer('/api/v2/prepare/business',{status:'completed'});
  await h.answer('/api/v2/prepare/market',{status:'running',job_id:6});
+ await h.answer('/api/v2/prepare/debt',{status:'completed'});
  assert.doesNotMatch(h.main.innerHTML,/미확인/);
  const second=h.run('render()');
- assert.equal(h.calls.filter(c=>c.path.startsWith('/api/v2/prepare/')).length,2);
+ assert.equal(h.calls.filter(c=>c.path.startsWith('/api/v2/prepare/')).length,3);
  await h.pulse();await h.answer('/api/jobs/6',{status:'partial'});
  await Promise.all([first,second]);assert.match(h.main.innerHTML,/일부 자료 미확인/);assert.equal(h.progress.active.size,0);
 });
@@ -192,4 +193,16 @@ test('debt dashboard renders missing data honestly and escapes disclosures',()=>
  ctx.badge=(label,cls)=>esc(label);
  const markup=js(`debtPanel({as_of:'2026-11-16',grade:'심각',cash:{cash:96000000,current_ratio:26.4},bands:[{days:30,due:25000000000,coverage:.384,cash_gap:24904000000}],instruments:[],scheduled:[],signals:[{level:'심각',title:'<script>',source_ids:[1]}],coverage:{count:0,terms:0,put_known:0},limitations:[]})`);
  assert.match(markup,/250억 원/);assert.match(markup,/0.384%/);assert.match(markup,/&lt;script&gt;/);assert.doesNotMatch(markup,/<script>|NaN/);
+});
+
+
+test('dynamic liquidity shows an unavailable whole-company gap and genuine input controls',()=>{
+ vm.runInContext(fs.readFileSync(new URL('../ci_studio/static/debt-ui.js',import.meta.url),'utf8'),ctx);
+ ctx.badge=(label,cls)=>esc(label);
+ const markup=js("liquidityPanel({settings:{cfo_decline:30},summary:{partial_gap_30:0},scenarios:[],partial:{reason:'미확인'},source_ids:[],assets:[]})");
+ assert.match(markup,/전체 30일 자금 부족액/);assert.match(markup,/산출 불가/);
+ assert.match(markup,/30일 확인분 현금 부족액/);assert.match(markup,/0억 원/);
+ assert.match(markup,/data-v2="liquidity-run"/);assert.doesNotMatch(markup,/NaN|Infinity/);
+ js("state.route='v2-fundamental';v2State.tabs['v2-fundamental']='유동성 갭'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['debt']);
 });

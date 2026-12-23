@@ -298,8 +298,9 @@ def risk_result(cid,as_of,year,quarter,scope,demo,with_review=False):
         # Debt intelligence is independent from the selected CFS/OFS score.
         # Preserve confirmed-event priority and avoid modifying calibrated scores.
         try:
-            debt=debt_build(cid,as_of[:10],False,replay=False)
+            debt=debt_build(cid,as_of[:10],False,replay=False,include_notes=False)
             result['debt_intelligence']={k:debt[k] for k in ('grade','signals','bands','coverage','cash','immediate')}
+            result['debt_intelligence']['dynamic']=debt['dynamic']['summary']
             new_rules=[]
             for s in debt['signals']:
                 if s['code'] in ('D00','D01'):continue  # already covered by confirmed credit events
