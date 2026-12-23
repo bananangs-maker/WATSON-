@@ -53,8 +53,8 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
         # Both portal key representations are accepted; httpx encodes exactly once.
         params.update(serviceKey=unquote(key.strip()),resultType='json')
     elif provider=='KOSIS':
-        if path not in ('statisticsSearch.do','statisticsData.do'):raise SourceError('허용되지 않은 KOSIS 서비스')
-        url=KOSIS_URL+path;params.update(apiKey=key,method='getList',format='json',jsonVD='Y')
+        if path not in ('statisticsSearch.do','statisticsData.do','Param/statisticsParameterData.do'):raise SourceError('허용되지 않은 KOSIS 서비스')
+        url=KOSIS_URL+path;params.setdefault('method','getList');params.update(apiKey=key,format='json',jsonVD='Y')
     elif provider=='ECOS':
         if not re.fullmatch(r'Statistic(?:Search|ItemList)/[A-Za-z0-9_/.-]+',path):raise SourceError('허용되지 않은 ECOS 요청')
         head,rest=path.split('/',1); url=ECOS_URL+head+'/'+quote(key,safe='')+'/json/kr/'+rest
@@ -309,7 +309,7 @@ async def kosis_series(org,table,item,objects,start,end,client=None):
         raise SourceError('KOSIS 항목·분류 코드 형식 오류')
     params={'orgId':org,'tblId':table,'itmId':item,'prdSe':'M','startPrdDe':start,'endPrdDe':end}
     params.update({f'objL{i+1}':v for i,v in enumerate(objects)})
-    data=await get('KOSIS','statisticsData.do',params,client=client)
+    data=await get('KOSIS','Param/statisticsParameterData.do',params,client=client)
     groups={}
     for row in data:
         period=str(row.get('PRD_DE',''))
@@ -318,7 +318,7 @@ async def kosis_series(org,table,item,objects,start,end,client=None):
         names=[str(row.get(f'C{i}_NM','')) for i in range(1,9)]
         identifier='|'.join([str(row.get('ITM_ID','')),*codes])
         label=' · '.join([str(row.get('ITM_NM','')),*[n for n in names if n]])
-        group=groups.setdefault(identifier,{'name':label,'unit':row.get('UNIT_NM'),'rows':[]})
+        group=groups.setdefault(identifier,{'name':label,'item_name':row.get('ITM_NM'),'item_code':row.get('ITM_ID'),'objects':[n for n in names if n],'unit':row.get('UNIT_NM'),'rows':[]})
         group['rows'].append({'month':period,'value':numeric(row.get('DT'))})
     for group in groups.values():
         index={r['month']:r['value'] for r in group['rows']}

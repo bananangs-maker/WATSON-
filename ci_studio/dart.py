@@ -322,12 +322,13 @@ class DartClient:
         if len(candidates)!=1:raise DartError('DART 뷰어에서 요청한 범위의 원문 절을 확정하지 못했습니다.')
         return await self.public_viewer('/report/viewer.do',candidates[0],18_000_000)
 
-    async def business_sections(self, company_id, year, receipt, scope, quarter=4, headings=BUSINESS_HEADINGS):
+    async def business_sections(self, company_id, year, receipt, scope, quarter=4, headings=BUSINESS_HEADINGS, detail=False):
+        provider='DART 정기보고서 상세' if detail else 'DART 사업보고서'
         with connection() as conn:
             saved = dict(conn.execute(
                 "SELECT external_id,MAX(id) FROM documents WHERE company_id=? AND scope=? "
-                "AND provider='DART 사업보고서' AND external_id LIKE ? GROUP BY external_id",
-                (company_id, scope, receipt + ':business:%')))
+                "AND provider=? AND external_id LIKE ? GROUP BY external_id",
+                (company_id, scope, provider, receipt + ':business:%')))
         missing = [heading for heading in headings if f'{receipt}:business:{heading}' not in saved]
         errors = []
         if missing:
@@ -342,16 +343,16 @@ class DartClient:
                 try:
                     content = await self.public_viewer('/report/viewer.do', choices[0], 8_000_000)
                     external_id = f'{receipt}:business:{heading}'
-                    bundle = BundleIn(document={'company_id': company_id, 'provider': 'DART 사업보고서',
+                    bundle = BundleIn(document={'company_id': company_id, 'provider': provider,
                         'title': f'{year}년 {quarter}Q 정기보고서 · {heading}',
                         'url': f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}',
                         'external_id': external_id, 'source_type': '기업 공시',
                         'reference_date': f'{year}-{["03-31","06-30","09-30","12-31"][quarter-1]}', 'published_at': published,
-                        'scope': scope, 'content': content}, parse_notes=True)
+                        'scope': scope, 'content': content}, parse_notes=not detail)
                     saved[external_id] = (await asyncio.to_thread(save_bundle, bundle))['document_id']
                 except (DartError, ValueError):
                     errors.append(heading + ' 원문 수집 실패')
-        return {'document_ids': list(saved.values()), 'gaps': errors}
+        return {'document_ids': [v for k,v in saved.items() if k.rsplit(':',1)[-1] in headings], 'gaps': errors}
 
     @staticmethod
     def period_coverage(company_id, year, quarter, scope, include_notes, include_business, as_of=None):

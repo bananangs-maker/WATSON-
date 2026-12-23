@@ -36,16 +36,18 @@ async def lifespan(app):
     if require_auth() and not os.getenv('CI_APP_PASSWORD'):raise RuntimeError('CI_APP_PASSWORD is required')
     if require_auth() and not os.getenv('CI_APP_SECRET'):raise RuntimeError('CI_APP_SECRET is required')
     db.init();seed()
-    task=None;market_probe=None
+    task=None;market_probe=None;detail_probe=None
     if os.getenv('RENDER')=='true':
         from .external_data import probe_market_services
         market_probe=asyncio.create_task(probe_market_services())
+        from .v2_routes import probe_detail_services
+        detail_probe=asyncio.create_task(probe_detail_services())
     if os.getenv('CI_POLL_ENABLED','false').lower()=='true':
         from .scheduler import polling_loop
         task=asyncio.create_task(polling_loop())
     try:yield
     finally:
-        for background in (task,market_probe):
+        for background in (task,market_probe,detail_probe):
             if background:
                 background.cancel()
                 try:await background

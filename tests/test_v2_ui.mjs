@@ -38,7 +38,12 @@ test('prepare target follows menu, not provider configuration',()=>{
  js("state.route='v2-business';v2State.tabs['v2-business']='사업부문'");
  assert.deepEqual(Array.from(js('v2PrepareKind()')),['business']);
  js("v2State.tabs['v2-business']='업황'");
- assert.deepEqual(Array.from(js('v2PrepareKind()')),[]);
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['industry']);
  js("state.route='v2-valuation'");
  assert.deepEqual(Array.from(js('v2PrepareKind()')),['market']);
+});
+
+test('report preserves spans, tables, and escapes external content',()=>{
+ const markup=js("v2ReportBlocks([{type:'paragraph',text:'<script>'},{type:'table',rows:[[{text:'품목',header:true,rowSpan:2,colSpan:1}],[{text:'전해액'}]]}])");
+ assert.match(markup,/&lt;script&gt;/);assert.match(markup,/<th rowspan="2" colspan="1">품목/);assert.match(markup,/전해액/);assert.doesNotMatch(markup,/<script>/)
 });

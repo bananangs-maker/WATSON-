@@ -40,12 +40,7 @@
    chart.setAttribute('data-chart-zoom','true');
    chart.setAttribute('tabindex','0');
    chart.setAttribute('aria-description','클릭 또는 Enter 키로 확대');
-   // A compact explicit affordance, in addition to clicking the plot itself.
-   const button=document.createElement('button');
-   button.type='button';button.className='chart-expand-button';button.textContent='확대 ↗';
-   button.setAttribute('aria-label',(chart.getAttribute('aria-label')||'차트')+' 확대');
-   button.addEventListener('click',()=>inspect(chart));
-   chart.before(button);
+
   }
  }
  document.addEventListener('click',event=>{const chart=event.target.closest?.(selector);if(chart&&!dialog.contains(chart)&&!event.target.closest('button,a,input,select'))inspect(chart)});

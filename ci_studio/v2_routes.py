@@ -4,9 +4,10 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business
+from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
+from .report_blocks import blocks
 
 router=APIRouter(prefix='/api/v2')
 Period=Literal['annual','quarter','ttm','ytd']
@@ -17,6 +18,10 @@ ENDPOINTS={
  'unregistered_pay':'unrstExctvMendngSttus.json','investments':'otrCprInvstmntSttus.json',
  'dividends':'alotMatter.json','shares':'stockTotqySttus.json','major_holders':'hyslrSttus.json'}
 BUSINESS_SECTIONS=('사업의개요','주요제품및서비스','원재료및생산설비','매출및수주상황','주요계약및연구개발활동','기타참고사항')
+STAFF_SECTIONS=('임원및직원등의현황','임원현황','직원현황','임원의보수등')
+INVESTMENT_SECTIONS=('타법인출자현황(상세)','타법인출자현황','연결대상종속회사현황(상세)','연결대상종속회사현황')
+DETAIL_SECTIONS=STAFF_SECTIONS+INVESTMENT_SECTIONS
+
 
 class Context(StrictModel):
     company_id:str
@@ -140,6 +145,7 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
 async def collect_disclosures(ctx,c,kind):
     if not c.get('corp_code'):raise ValueError('공식 기업 고유번호가 없습니다.')
     client=DartClient();errors=[];count=0
+    logger=logging.getLogger('uvicorn.error')
     keys=list(ENDPOINTS) if kind=='all' else ['employees','executives','executive_pay','unregistered_pay'] if kind=='staff' else [kind]
     with db.connection() as conn:
         saved={(r['reference_date'],r['external_id'].split(':')[-1]) for r in db.rows(conn,"SELECT reference_date,external_id FROM documents WHERE company_id=? AND provider='OpenDART 정기보고서 주요정보' AND published_at<=?",(ctx.company_id,timestamp(str(ctx.as_of))))}
@@ -147,6 +153,9 @@ async def collect_disclosures(ctx,c,kind):
     for y,q in reversed(periods):
         end=v2_analysis.period_end(y,q)
         if end>ctx.as_of:continue
+        if q==4 and date(y+1,1,1)>ctx.as_of:continue
+        report_receipt=None
+        missing=[]
         for key in keys:
             if (str(end),key) in saved:continue
             try:
@@ -154,10 +163,14 @@ async def collect_disclosures(ctx,c,kind):
                 by_receipt={}
                 for row in data.get('list',[]):
                     receipt=str(row.get('rcept_no',''))
-                    if re.fullmatch(r'\d{14}',receipt) and receipt[:8]<=ctx.as_of.strftime('%Y%m%d') and row.get('corp_code')==c['corp_code']:
+                    if re.fullmatch(r'\d{14}',receipt) and receipt[:8]<=ctx.as_of.strftime('%Y%m%d') and (not row.get('corp_code') or str(row.get('corp_code')).zfill(8)==str(c['corp_code']).zfill(8)):
                         by_receipt.setdefault(receipt,[]).append(row)
-                if not by_receipt:errors.append(f'{y} Q{q} {key}: 기준일 이전 자료 없음');continue
+                if not by_receipt:
+                    missing.append(key);errors.append(f'{y} Q{q} {key}: 기준일 이전 자료 없음')
+                    logger.info('ARGUS disclosure %s %s Q%s %s status=%s rows=%s eligible=0',ctx.company_id,y,q,key,data.get('status'),len(data.get('list',[])))
+                    continue
                 receipt=max(by_receipt)
+                report_receipt=max(report_receipt or '',receipt)
                 day=receipt[:8]
                 bundle=BundleIn(document={'company_id':ctx.company_id,'provider':'OpenDART 정기보고서 주요정보',
                   'title':f'{y} Q{q} {key}','url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,
@@ -165,13 +178,34 @@ async def collect_disclosures(ctx,c,kind):
                   'published_at':f'{day[:4]}-{day[4:6]}-{day[6:8]}','scope':'OFS',
                   'content':json.dumps({'list':by_receipt[receipt]},ensure_ascii=False)},parse_notes=False)
                 await asyncio.to_thread(store.save_bundle,bundle);count+=1
-            except DartError as e:errors.append(f'{y} Q{q} {key}: {e}')
+                logger.info('ARGUS disclosure %s %s Q%s %s saved=%s',ctx.company_id,y,q,key,len(by_receipt[receipt]))
+            except (DartError,ValueError) as e:
+                missing.append(key);errors.append(f'{y} Q{q} {key}: {e}')
+                logger.warning('ARGUS disclosure %s %s Q%s %s failed (%s)',ctx.company_id,y,q,key,type(e).__name__)
+        # Subsidiary list and equity-investment list are not interchangeable.
+        # Use independent receipt lookup if structured API is missing, including non-listed companies.
+        headings=INVESTMENT_SECTIONS if kind=='investments' else STAFF_SECTIONS if kind=='staff' and missing else ()
+        if headings:
+            try:
+                if not report_receipt:
+                    filing=await client.periodic_filing(c['corp_code'],y,q,ctx.as_of.strftime('%Y%m%d'))
+                    report_receipt=filing.get('rcept_no') if filing else None
+                if report_receipt and re.fullmatch(r'\d{14}',report_receipt) and report_receipt[:8]<=ctx.as_of.strftime('%Y%m%d'):
+                    nodes=await client.viewer_nodes(report_receipt)
+                    found=[h for h in headings if sum(t==h for t,_ in nodes)==1]
+                    if found:
+                        result=await client.business_sections(ctx.company_id,y,report_receipt,'OFS',q,found,detail=True)
+                        count+=len(result['document_ids'])
+                        logger.info('ARGUS disclosure %s %s Q%s original sections=%s',ctx.company_id,y,q,','.join(found))
+            except (DartError,ValueError) as e:
+                errors.append(f'{y} Q{q} 원문 절 미확인')
+                logger.warning('ARGUS disclosure %s %s Q%s fallback %s',ctx.company_id,y,q,type(e).__name__)
     return {'collected':count,'errors':errors,'provider':'OpenDART'}
 
 @router.post('/disclosures/collect/{kind}')
 async def disclosures_collect(kind:str,ctx:Context,tasks:BackgroundTasks):
     c=actual(ctx)
-    if kind not in (*ENDPOINTS,'all'):raise ValueError('허용되지 않은 공시 유형')
+    if kind not in (*ENDPOINTS,'all','staff'):raise ValueError('허용되지 않은 공시 유형')
     return job_start(tasks,'V2 공시 '+ctx.company_id+' '+kind,collect_disclosures,ctx,c,kind)
 
 @router.get('/disclosures/{cid}')
@@ -190,7 +224,16 @@ def disclosures(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Q
         latest[kind,ref.year,q]={'date':str(ref),'source_id':d['id'],'url':d['url'],'rows':json.loads(d['content']).get('list',[])}
     result={key:[] for key in ENDPOINTS}
     for (key,y,q),entry in sorted(latest.items()):result[key].append(entry)
-    return {'data':result,'note':'정기보고서에 공시된 해당 법인 기준 · 연결 지표와 직접 합산하지 않습니다.'}
+    with db.connection() as conn:
+        originals=db.rows(conn,"SELECT id,external_id,reference_date,published_at,url,content FROM documents WHERE company_id=? AND provider='DART 정기보고서 상세' AND scope='OFS' AND demo=? AND published_at<=? ORDER BY published_at,id",(cid,int(demo),timestamp(str(as_of))))
+    fallback={}
+    for d in originals:
+        section=d['external_id'].split(':')[-1]
+        if section not in DETAIL_SECTIONS:continue
+        ref=date.fromisoformat(d['reference_date']);q=(ref.month+2)//3
+        if not start_year<=ref.year<=year or (period=='annual' and q!=4) or (ref.year==year and q>(4 if period=='annual' else quarter)):continue
+        fallback[section,str(ref)]={'section':section,'date':str(ref),'source_id':d['id'],'blocks':blocks(d['content']),'url':d['url']}
+    return {'data':result,'originals':list(fallback.values()),'note':'정기보고서에 공시된 해당 법인 기준 · 연결 지표와 직접 합산하지 않습니다.'}
 
 async def collect_narrative(ctx,c):
     q=4 if ctx.period=='annual' else ctx.quarter
@@ -198,7 +241,10 @@ async def collect_narrative(ctx,c):
     with db.connection() as conn:
         docs=db.rows(conn,"SELECT external_id FROM documents WHERE company_id=? AND scope=? AND reference_date=? AND published_at<=? AND provider IN ('OpenDART','DART 공시 버전') ORDER BY published_at DESC,id DESC",(ctx.company_id,ctx.scope,str(v2_analysis.period_end(ctx.year,q)),timestamp(str(ctx.as_of))))
     receipt=next((d['external_id'] for d in docs if re.fullmatch(r'\d{14}',d['external_id']) and d['external_id'][:8]<=cutoff),None)
-    if not receipt:raise ValueError('먼저 선택 기간의 정기보고서·재무제표를 수집하십시오.')
+    if not receipt and c.get('corp_code'):
+        filing=await DartClient().periodic_filing(c['corp_code'],ctx.year,q,cutoff)
+        receipt=filing.get('rcept_no') if filing else None
+    if not receipt:raise ValueError('선택 기간 정기보고서 미확인')
     result=await DartClient().business_sections(ctx.company_id,ctx.year,receipt,ctx.scope,q,BUSINESS_SECTIONS)
     return {'collected':len(result['document_ids']),'errors':result['gaps']}
 
@@ -208,26 +254,60 @@ async def narrative_collect(ctx:Context,tasks:BackgroundTasks):
     return job_start(tasks,'V2 사업내용 '+ctx.company_id,collect_narrative,ctx,c)
 
 @router.get('/narrative/{cid}')
-def narrative(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),scope:Scope='CFS',demo:bool=False):
+def narrative(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),scope:Scope='CFS',demo:bool=False,period:Period='quarter'):
     company(cid,demo)
+    if period=='annual':quarter=4
     with db.connection() as conn:
         docs=db.rows(conn,"SELECT id,external_id,title,url,published_at,content FROM documents WHERE company_id=? AND demo=? AND scope=? AND reference_date=? AND published_at<=? AND provider='DART 사업보고서' ORDER BY published_at,id",(cid,int(demo),scope,str(v2_analysis.period_end(year,quarter)),timestamp(str(as_of))))
         # Only the latest receipt in this period, not mixed old and corrected sections.
         receipt=max((d['external_id'].split(':')[0] for d in docs),default='')
         latest={d['external_id'].split(':')[-1]:d for d in docs if d['external_id'].startswith(receipt+':')}
-    from lxml import html
     result=[]
     for key in BUSINESS_SECTIONS:
         d=latest.get(key)
         if not d:continue
-        try:
-            tree=html.fromstring(d['content'])
-            for tag in tree.xpath('//script|//style'):tag.drop_tree()
-            body='\n'.join(x.strip() for x in tree.xpath('//p//text()|//td//text()|//th//text()') if x.strip())
-            if not body:body=tree.text_content().strip()
-        except (ValueError,TypeError):body=''
-        result.append({'section':key,'text':body,'source_id':d['id'],'url':d['url']})
+        result.append({'section':key,'blocks':blocks(d['content']),'source_id':d['id'],'url':d['url'],
+                       'date':str(v2_analysis.period_end(year,quarter)),'published_at':d['published_at'][:10]})
     return result
+
+def industry_key(ctx):
+    return 'v2_industry_v1:'+hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()
+
+@router.get('/industry/auto/{cid}')
+def industry_result(cid:str,as_of:date,year:int,quarter:int,period:Period='annual',scope:Scope='CFS',start_year:int=Query(ge=2015,le=2100),demo:bool=False):
+    ctx=Context(company_id=cid,as_of=as_of,year=year,quarter=quarter,period=period,scope=scope,start_year=start_year,demo=demo)
+    company(cid,demo)
+    return db.setting(industry_key(ctx),{'data':[],'matches':[],'errors':[]})
+
+async def collect_industry(ctx):
+    c=store.company(ctx.company_id)
+    if not c.get('corp_code'):
+        await DartClient().ensure_catalog();c=store.company(ctx.company_id)
+    # Prefer verified product/segment lines for the selected report period.
+    def labels_from_business():
+        d=business(ctx.company_id,ctx.as_of,ctx.year,ctx.quarter,ctx.period,ctx.scope,ctx.start_year,ctx.demo)
+        return list(dict.fromkeys(str(r['name']) for g in d['business'] if g.get('key') in ('product','segment')
+          for y in [next((y for y in reversed(g['years']) if y['rows']),{'rows':[]})] for r in y['rows']))
+    labels=await asyncio.to_thread(labels_from_business)
+    # If financial comparison data are unavailable, look for product names in the latest official product section.
+    if not industry_auto.classify(labels) and c.get('corp_code'):
+        client=DartClient()
+        for y,q in prepare_periods(ctx,'business')[:4]:
+            filing=await client.periodic_filing(c['corp_code'],y,q,ctx.as_of.strftime('%Y%m%d'))
+            if not filing:continue
+            await client.business_sections(ctx.company_id,y,filing['rcept_no'],ctx.scope,q,('주요제품및서비스',))
+            with db.connection() as conn:
+                row=conn.execute("SELECT content FROM documents WHERE company_id=? AND provider='DART 사업보고서' AND scope=? AND external_id=? ORDER BY id DESC LIMIT 1",(ctx.company_id,ctx.scope,filing['rcept_no']+':business:주요제품및서비스')).fetchone()
+            if row:
+                for block in blocks(row['content']):
+                    if block['type']=='table':
+                        labels.extend(cell['text'] for row in block['rows'] for cell in row if 0<len(cell['text'])<=60)
+                if industry_auto.classify(labels):break
+    cutoff=min(ctx.as_of,v2_analysis.period_end(ctx.year,4 if ctx.period=='annual' else ctx.quarter),date.today())
+    try: result=await industry_auto.collect(labels,str(ctx.start_year)+'01',cutoff.strftime('%Y%m'))
+    except external_data.SourceError as e:result={'data':[],'matches':industry_auto.classify(labels),'errors':[str(e)]}
+    remember(industry_key(ctx),result)
+    return {'collected':sum(len(d['series']) for d in result['data']),'errors':result['errors']}
 
 class KosisRequest(StrictModel):
     org:str; table:str; item:str; objects:list[str]=Field(max_length=8)
@@ -309,6 +389,13 @@ async def prepare_data(ctx,kind):
         financial,market=await asyncio.gather(safe(prepare_filing_data(ctx,'financial')),safe(collect_market(ctx,store.company(ctx.company_id))))
         return {'collected':financial['collected']+market['collected'],
                 'errors':financial['errors']+market['errors']}
+    if kind=='industry':return await collect_industry(ctx)
+    if kind=='narrative':
+        async with PREPARE_LOCK:
+            c=store.company(ctx.company_id)
+            if not c.get('corp_code'):
+                await DartClient().ensure_catalog();c=store.company(ctx.company_id)
+            return await collect_narrative(ctx,c)
     if kind in ('staff','investments'):
         async with PREPARE_LOCK:
             c=store.company(ctx.company_id)
@@ -318,10 +405,10 @@ async def prepare_data(ctx,kind):
     return await prepare_filing_data(ctx,kind)
 
 @router.post('/prepare/{kind}')
-async def prepare(kind:Literal['financial','market','business','narrative','staff','investments'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
+async def prepare(kind:Literal['financial','market','business','narrative','staff','investments','industry'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry') else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,finished_at FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:
@@ -332,3 +419,30 @@ async def prepare(kind:Literal['financial','market','business','narrative','staf
             if datetime.now(timezone.utc)-finished<timedelta(hours=6):
                 return {'job_id':existing['id'],'status':existing['status']}
     return job_start(tasks,operation,prepare_data,ctx,kind)
+
+async def probe_detail_services():
+    logger=logging.getLogger('uvicorn.error')
+    if db.setting('v2_detail_probe_v1'):return
+    remember('v2_detail_probe_v1',True)
+    today=date.today()
+    y=today.year-1 if today.month>=4 else today.year-2
+    ctx=Context(company_id='enchem',as_of=today,year=y,quarter=4,period='annual',scope='CFS',start_year=y)
+    if os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY'):
+        try:
+            client=DartClient()
+            await client.ensure_catalog()
+            c=store.company('enchem')
+            if c.get('corp_code'):
+                for kind in ('staff','investments'):
+                    result=await collect_disclosures(ctx,c,kind)
+                    logger.info('ARGUS detail probe enchem %s collected=%s errors=%s',kind,result['collected'],len(result['errors']))
+        except Exception as e:
+            logger.warning('ARGUS detail probe enchem failed (%s)',type(e).__name__)
+    if external_data.key_config('KOSIS'):
+        try:
+            # Use the example business products only as a connectivity/metadata test;
+            # company dashboard mapping itself always derives from official disclosures.
+            result=await industry_auto.collect(['전해액','NMP'],str(y)+'01',str(y)+'12')
+            logger.info('ARGUS industry probe data=%s errors=%s',sum(len(d['series']) for d in result['data']),'; '.join(result['errors']))
+        except external_data.SourceError as e:logger.warning('ARGUS industry probe %s',e)
+        except Exception as e:logger.warning('ARGUS industry probe failed (%s)',type(e).__name__)

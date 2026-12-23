@@ -4,7 +4,7 @@ const V2_ROUTES=['v2-summary','v2-business','v2-finance','v2-fundamental','v2-va
 const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션'};
 const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','임직원','자회사·출자','사업의 내용'],
  'v2-finance':['손익계산서','재무상태표','현금흐름표'],'v2-fundamental':['수익성','성장성','안정성','효율성']};
-const v2State={tabs:{},mode:'chart',hidden:new Set(),edit:false,feed:false,forecast:false,industryResults:[],industryData:[],category:'',jobs:{},prepared:new Map()};
+const v2State={tabs:{},mode:'chart',hidden:new Set(),edit:false,feed:false,forecast:false,industryResults:[],industryData:[],category:'',reportSection:'',reportContext:null,jobs:{},prepared:new Map()};
 const V2_GROUPS={
  'v2-summary':[['실적',['revenue','operating_profit','sga','cogs','market_cap'],'bar'],['재무현황',['equity','liabilities','debt_ratio'],'bar'],['현금흐름',['fcf','cfo','cfi','cff'],'bar'],['이익률',['gross_margin','operating_margin','net_margin','revenue']],['매출 성장률',['revenue_growth','gross_profit_growth','price_return']],['ROE 듀퐁 분석',['roe','dupont_margin','asset_turnover','leverage']]],
  '손익계산서':[['실적',['revenue','operating_profit','net_income','market_cap'],'bar'],['매출액',['revenue'],'bar'],['영업이익',['operating_profit'],'bar'],['매출액 구성',['revenue','cogs','gross_profit'],'bar'],['매출액 성장률',['revenue_growth','price_return']],['매출총이익',['gross_profit'],'bar'],['영업이익 성장률',['operating_profit_growth']],['매출총이익 성장률',['gross_profit_growth']],['순이익',['net_income'],'bar'],['순이익 성장률',['net_income_growth']],['비용 구조',['cogs','sga','rd_expense'],'bar'],['비용 증가율',['cogs_growth','sga_growth','revenue_growth']],['비용률',['cogs_ratio','sga_ratio','cost_ratio','revenue']],['이익률',['gross_margin','operating_margin','net_margin','ebitda_margin']],['금융손익',['finance_income','finance_cost'],'bar'],['기타손익',['other_income','other_cost'],'bar'],['세전이익과 법인세',['pretax_profit','tax'],'bar'],['EBITDA와 감가상각',['ebitda','da'],'bar']],
@@ -20,8 +20,12 @@ const V2_GROUPS={
 function v2Amount(v,unit){return v==null?'미확인':unit==='원'?num(v/1e8,2)+' 억원':num(v,2)+(unit?' '+unit:'')}
 function v2Display(v,unit){return v==null?null:unit==='원'?v/1e8:v}
 function v2Units(unit){return unit==='원'?'억원':unit}
-function v2Context(){const c=ctx();return {company_id:state.company,as_of:c.as_of,year:c.year,quarter:c.quarter,period:c.period,scope:c.scope,demo:c.demo,start_year:filingStartYear(c.year)}}
-function v2Query(){return qs({start_year:filingStartYear(ctx().year)})}
+function v2Context(){const c=ctx(),base={company_id:state.company,as_of:c.as_of,year:c.year,quarter:c.quarter,period:c.period,scope:c.scope,demo:c.demo,start_year:filingStartYear(c.year)};
+ if(state.route==='v2-business'&&v2State.tabs[state.route]==='사업의 내용'&&v2State.reportContext?.key===JSON.stringify(base)){
+  const r=v2State.reportContext;return {...base,year:r.year,quarter:r.quarter,period:r.quarter===4?'annual':'quarter',start_year:Math.min(r.year,base.start_year)};
+ }return base}
+function v2ReportBase(){const c=ctx();return {company_id:state.company,as_of:c.as_of,year:c.year,quarter:c.quarter,period:c.period,scope:c.scope,demo:c.demo,start_year:filingStartYear(c.year)}}
+function v2Query(){const {company_id,...query}=v2Context();return qs(query)}
 function v2Subtabs(route){let tabs=V2_TABS[route]||[];return tabs.length?'<div class="v2-tabs" role="group" aria-label="분석 분야">'+tabs.map(t=>'<button data-v2="tab" data-value="'+esc(t)+'" class="'+((v2State.tabs[route]||tabs[0])===t?'selected':'')+'">'+esc(t)+'</button>').join('')+'</div>':''}
 function v2Tools(){return '<div class="v2-controls"><button data-v2="mode" class="'+(v2State.mode==='chart'?'selected':'')+'">차트</button><button data-v2="mode" class="'+(v2State.mode==='table'?'selected':'')+'">표</button><button data-v2="edit">'+(v2State.edit?'편집 완료':'화면 편집')+'</button><button data-v2="reset">기본 배열</button><button data-v2="feed">'+(v2State.feed?'공시 피드 닫기':'공시 피드')+'</button></div>'}
 function v2Chart(labels,series,title,kind='line'){
@@ -34,17 +38,17 @@ function v2Chart(labels,series,title,kind='line'){
   let minX=Math.min(...points.map(p=>p.x)),maxX=Math.max(...points.map(p=>p.x)),minY=Math.min(...points.map(p=>p.y)),maxY=Math.max(...points.map(p=>p.y));
   if(minX===maxX){const pad=Math.max(0.1,Math.abs(minX)*.05);minX-=pad;maxX+=pad}
   if(minY===maxY){const pad=Math.max(0.1,Math.abs(minY)*.05);minY-=pad;maxY+=pad}
-  const x=v=>75+(v-minX)/(maxX-minX)*590,y=v=>310-(v-minY)/(maxY-minY)*280;
-  return '<svg class="chart" viewBox="0 0 700 365" role="img" aria-label="'+esc(title)+'"><path d="M75 30V310H665" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+[0,1,2,3,4].map(i=>'<text x="'+(75+i*147.5)+'" y="331" text-anchor="middle">'+num(minX+(maxX-minX)*i/4)+'</text><text x="66" y="'+(314-i*70)+'" text-anchor="end">'+num(minY+(maxY-minY)*i/4)+'</text>').join('')+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="6" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="370" y="358" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="75" y="18">'+esc(b.name+' ('+b.unit+')')+'</text></svg>';
+  const x=v=>75+(v-minX)/(maxX-minX)*590,y=v=>255-(v-minY)/(maxY-minY)*225;
+  return '<svg class="chart" viewBox="0 0 700 310" role="img" aria-label="'+esc(title)+'"><path d="M75 30V255H665" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+[0,1,2,3,4].map(i=>'<text x="'+(75+i*147.5)+'" y="276" text-anchor="middle">'+num(minX+(maxX-minX)*i/4)+'</text><text x="66" y="'+(259-i*56.25)+'" text-anchor="end">'+num(minY+(maxY-minY)*i/4)+'</text>').join('')+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="6" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="370" y="303" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="75" y="18">'+esc(b.name+' ('+b.unit+')')+'</text></svg>';
  }
  if(kind==='pie'){
    const values=series[0]?.values||[],total=values.reduce((a,b)=>a+(b??0),0);if(total<=0)return empty('구성비 미확인','');
    let angle=-Math.PI/2;
-   const pieces=values.map((v,i)=>{if(v==null||v<=0)return '';const start=angle;angle+=2*Math.PI*v/total;const c=colors[i%colors.length];const tip='<title>'+esc(labels[i]+': '+num(v,2)+'%')+'</title>';return v/total>.999999?'<circle cx="350" cy="182" r="151" fill="'+c+'">'+tip+'</circle>':'<path d="M350 182 L'+(350+151*Math.cos(start))+' '+(182+151*Math.sin(start))+' A151 151 0 '+(angle-start>Math.PI?1:0)+' 1 '+(350+151*Math.cos(angle))+' '+(182+151*Math.sin(angle))+' Z" fill="'+c+'">'+tip+'</path>'}).join('');
-   return '<svg class="chart" viewBox="0 0 700 365" role="img" aria-label="'+esc(title)+'">'+pieces+'</svg><div class="legend">'+labels.map((n,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(n)+' '+num(values[i],1)+'%</span>').join('')+'</div>';
+   const pieces=values.map((v,i)=>{if(v==null||v<=0)return '';const start=angle;angle+=2*Math.PI*v/total;const c=colors[i%colors.length];const tip='<title>'+esc(labels[i]+': '+num(v,2)+'%')+'</title>';return v/total>.999999?'<circle cx="350" cy="155" r="127" fill="'+c+'">'+tip+'</circle>':'<path d="M350 155 L'+(350+127*Math.cos(start))+' '+(155+127*Math.sin(start))+' A127 127 0 '+(angle-start>Math.PI?1:0)+' 1 '+(350+127*Math.cos(angle))+' '+(155+127*Math.sin(angle))+' Z" fill="'+c+'">'+tip+'</path>'}).join('');
+   return '<svg class="chart" viewBox="0 0 700 310" role="img" aria-label="'+esc(title)+'">'+pieces+'</svg><div class="legend">'+labels.map((n,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(n)+' '+num(values[i],1)+'%</span>').join('')+'</div>';
  }
  if(units.length>2)return units.map(u=>v2Chart(labels,series.filter(s=>s.unit===u),title+' · '+u,kind)).join('');
- const w=700,h=365,L=80,R=units.length>1?82:38,T=30,B=48,plot=w-L-R;
+ const w=700,h=310,L=80,R=units.length>1?82:38,T=25,B=42,plot=w-L-R;
  const scales=Object.fromEntries(units.map(u=>{
    const ss=series.filter(s=>s.unit===u),v=ss.flatMap(s=>s.values).filter(x=>x!=null&&Number.isFinite(x));let min=Math.min(0,...v),max=Math.max(0,...v);
    if(kind==='stack'){min=Math.min(min,...labels.map((_,i)=>ss.reduce((s,r)=>s+Math.min(0,r.values[i]??0),0)));max=Math.max(max,...labels.map((_,i)=>ss.reduce((s,r)=>s+Math.max(0,r.values[i]??0),0)))}
@@ -125,7 +129,7 @@ function v2RawNumber(raw){if(raw==null||!/^[-+]?\d+(\.\d+)?$/.test(String(raw).r
 function v2Staff(data,financial){
  let periods=data.employees||[],labels=periods.map(p=>p.date.slice(0,7));
  // Restrict aggregates to explicit total / non-overlapping gender rows, never count a total twice.
- const rowsFor=(p,sex)=>{let rows=p.rows.filter(r=>r.sexdstn===sex);let totals=rows.filter(r=>/^(합계|전체|계)$/.test(String(r.fo_bbm).trim()));return totals.length===1?totals:totals.length>1?[]:new Set(rows.map(r=>r.fo_bbm)).size===rows.length?rows:[]};
+ const rowsFor=(p,sex)=>{let rows=p.rows.filter(r=>String(r.sexdstn||'').trim().replace(/성$/,'')===sex);let totals=rows.filter(r=>/^(합계|전체|계)$/.test(String(r.fo_bbm).trim()));return totals.length===1?totals:totals.length>1?[]:new Set(rows.map(r=>r.fo_bbm)).size===rows.length?rows:[]};
  const sum=(p,sex,k)=>{let values=rowsFor(p,sex).map(r=>v2RawNumber(r[k]));return values.length&&values.every(v=>v!=null)?values.reduce((a,b)=>a+b,0):null};
  const combine=(a,b)=>a==null||b==null?null:a+b;
  const head=sex=>periods.map(p=>sum(p,sex,'sm'));
@@ -147,7 +151,7 @@ function v2Executive(data){
  const periods=[...new Set(['executives','executive_pay','unregistered_pay'].flatMap(k=>(data[k]||[]).map(p=>p.date)))].sort();
  const at=(key,date)=>(data[key]||[]).find(p=>p.date===date)?.rows||[];
  const names=(p,registered)=>{
-  const rows=at('executives',p).filter(r=>r.rgist_exctv_at===registered);
+  const rows=at('executives',p).filter(r=>String(r.rgist_exctv_at||'').replace(/\s/g,'').replace('이사','임원')===registered);
   if(!at('executives',p).length)return null;
   return new Set(rows.filter(r=>r.nm).map(r=>r.nm+'|'+(r.birth_ym||''))).size;
  };
@@ -172,12 +176,35 @@ function v2Shareholder(data){
 }
 
 function v2DisclosureCards(data,keys){return keys.map(key=>{const periods=data[key]||[],fields=V2_FIELDS[key];return panel(V2_DART_NAMES[key],'<div class="panel-body">'+ (periods.length?periods.map(p=>'<details '+(p===periods.at(-1)?'open':'')+'><summary>'+esc(p.date)+' · '+p.rows.length+'행</summary>'+table(Object.values(fields),p.rows.map(r=>Object.keys(fields).map(k=>r[k]??'—')))+sourceBtn(p.source_id)+'</details>').join(''):empty('수치 미확인',''))+'</div>')}).join('')}
-function v2Industry(){
- return panel('산업지표 검색 · KOSIS', '<div class="panel-body"><div class="toolbar"><input id="v2-industry-search" placeholder="광공업생산지수, 전지 등"><button data-v2="industry-search">통계표 검색</button></div><div id="v2-search-results">'+table(['통계표','기관 코드','표 코드','항목'],v2State.industryResults.map(r=>[r.title,r.org,r.table,r.item]))+'</div><div class="v2-inputs"><label>기관 코드<input id="v2-org"></label><label>표 코드<input id="v2-table"></label><label>항목 코드<input id="v2-item"></label><label>분류 코드 (쉼표)<input id="v2-objects"></label><label>시작월<input id="v2-start" placeholder="YYYYMM"></label><label>종료월<input id="v2-end" placeholder="YYYYMM"></label><button data-v2="kosis">조회</button></div></div>')+
- panel('경제지표 · ECOS','<div class="panel-body v2-inputs"><label>통계표 코드<input id="v2-ecos-table"></label><label>항목 코드<input id="v2-ecos-item"></label><label>주기<select id="v2-ecos-cycle"><option>M</option><option>D</option><option>Q</option><option>A</option></select></label><label>시작<input id="v2-ecos-start"></label><label>종료<input id="v2-ecos-end"></label><button data-v2="ecos">조회</button></div>')+
- '<div class="v2-grid" id="v2-industry-charts">'+v2IndustryCharts()+'</div>';
+const V2_REPORT_LABELS={'사업의개요':'사업의 개요','주요제품및서비스':'주요 제품 및 서비스','원재료및생산설비':'원재료 및 생산설비','매출및수주상황':'매출 및 수주상황','주요계약및연구개발활동':'주요 계약 및 연구개발','기타참고사항':'기타 참고사항','임원및직원등의현황':'임원 및 직원 등의 현황','임원현황':'임원 현황','직원현황':'직원 현황','임원의보수등':'임원 보수','타법인출자현황(상세)':'타법인 출자 현황 (상세)','타법인출자현황':'타법인 출자 현황','연결대상종속회사현황(상세)':'연결대상 종속회사 (상세)','연결대상종속회사현황':'연결대상 종속회사'};
+function v2ReportBlocks(blocks){return (blocks||[]).map(b=>{
+ if(b.type==='table')return '<div class="table-wrap"><table><tbody>'+b.rows.map(row=>'<tr>'+row.map(c=>{const tag=c.header?'th':'td';return '<'+tag+' rowspan="'+Math.max(1,Math.min(100,Number(c.rowSpan)||1))+'" colspan="'+Math.max(1,Math.min(100,Number(c.colSpan)||1))+'">'+esc(c.text)+'</'+tag+'>'}).join('')+'</tr>').join('')+'</tbody></table></div>';
+ return b.type==='heading'?'<h3>'+esc(b.text)+'</h3>':'<p>'+esc(b.text)+'</p>'
+ }).join('')}
+function v2Originals(data,staff){
+ const list=(data||[]).filter(d=>staff?/임원|직원/.test(d.section):/출자|종속회사/.test(d.section));
+ if(!list.length)return '';
+ const groups=[...new Set(list.map(d=>d.section))];
+ return panel(staff?'임직원 공시 원문':'출자 및 연결대상 종속회사 공시 원문','<div class="panel-body v2-report-content">'+groups.map(k=>'<h3>'+esc(V2_REPORT_LABELS[k]||k)+'</h3>'+list.filter(d=>d.section===k).sort((a,b)=>b.date.localeCompare(a.date)).map((d,i)=>'<details class="v2-source-block" '+(i===0?'open':'')+'><summary>'+esc(d.date)+'</summary>'+v2ReportBlocks(d.blocks)+sourceBtn(d.source_id)+'</details>').join('')).join('')+'</div>')
 }
-function v2IndustryCharts(){return v2State.industryData.flatMap(d=>d.series?d.series.map(s=>v2Card(s.name,s.rows.map(r=>r.month),[{name:s.name,unit:s.unit||'지수',values:s.rows.map(r=>r.value)},{name:'전년동월비',unit:'%',values:s.rows.map(r=>r.yoy)}],'line',esc(d.source+' · '+d.table+' · '+d.note))):[v2Card(d.name,d.rows.map(r=>r.period),[{name:d.name,unit:d.unit,values:d.rows.map(r=>r.value)}],'line',esc(d.source+' · '+d.table+' · '+d.note))]).join('')}
+function v2Narrative(data){
+ const b=v2ReportBase(),c=v2Context(),q=c.period==='annual'?4:c.quarter;
+ const years=Array.from({length:b.year-b.start_year+1},(_,i)=>b.year-i);
+ const selected=data.find(s=>s.section===v2State.reportSection)||data[0];
+ if(selected)v2State.reportSection=selected.section;
+ return '<div class="v2-report-toolbar"><label>보고서 연도<select id="v2-report-year">'+years.map(y=>'<option '+(y===c.year?'selected':'')+'>'+y+'</option>').join('')+'</select></label><label>보고서<select id="v2-report-quarter">'+[[4,'사업보고서'],[3,'3분기'],[2,'반기'],[1,'1분기']].map(([v,n])=>'<option value="'+v+'" '+(v===q?'selected':'')+'>'+n+'</option>').join('')+'</select></label><button data-v2="report-period">조회</button></div>'+
+ (selected?'<section class="v2-report"><nav class="v2-report-nav" aria-label="보고서 항목">'+data.map(s=>'<button data-v2="report-section" data-value="'+esc(s.section)+'" class="'+(s.section===selected.section?'selected':'')+'">'+esc(V2_REPORT_LABELS[s.section]||s.section)+'</button>').join('')+'</nav><div class="v2-report-heading"><div><h2>'+esc(V2_REPORT_LABELS[selected.section]||selected.section)+'</h2><small>'+esc(selected.date)+' 기준 · 공시 '+esc(selected.published_at)+'</small></div>'+sourceBtn(selected.source_id)+'</div><article class="v2-report-content">'+v2ReportBlocks(selected.blocks)+'</article></section>':empty('선택 기간 원문 미확인',''));
+}
+function v2IndustryResults(){return table(['통계표','기관 코드','표 코드','선택'],v2State.industryResults.map((r,i)=>[esc(r.title),esc(r.org),esc(r.table),'<button data-v2="industry-select" data-value="'+i+'">선택</button>']),true)}
+function v2Industry(auto){
+ const context=v2Context();
+ const basis=auto.data.map(d=>'<p class="v2-industry-caption">'+esc(d.match.business.join(', ')+' → '+d.match.sector+' ('+d.match.relation+')')+'</p><div class="v2-grid">'+v2IndustryCharts([d])+'</div>').join('');
+ return (basis||empty('사업부문 연계 업황 미확인',''))+(auto.errors?.length?'<p class="v2-industry-caption">'+esc(auto.errors.join(' · '))+'</p>':'')+
+ '<details class="panel"><summary>산업지표 직접 검색</summary>'+panel('산업지표 검색 · KOSIS', '<div class="panel-body"><div class="toolbar"><input id="v2-industry-search" placeholder="광공업생산지수, 전지 등"><button data-v2="industry-search">통계표 검색</button></div><div id="v2-search-results">'+v2IndustryResults()+'</div><div class="v2-inputs"><label>기관 코드<input id="v2-org"></label><label>표 코드<input id="v2-table"></label><label>항목 코드<input id="v2-item"></label><label>분류 코드 (쉼표)<input id="v2-objects"></label><label>시작월<input id="v2-start" placeholder="YYYYMM" value="'+context.start_year+'01"></label><label>종료월<input id="v2-end" placeholder="YYYYMM" value="'+context.year+String((context.period==='annual'?4:context.quarter)*3).padStart(2,'0')+'"></label><button data-v2="kosis">조회</button></div></div>')+
+ panel('경제지표 · ECOS','<div class="panel-body v2-inputs"><label>통계표 코드<input id="v2-ecos-table"></label><label>항목 코드<input id="v2-ecos-item"></label><label>주기<select id="v2-ecos-cycle"><option>M</option><option>D</option><option>Q</option><option>A</option></select></label><label>시작<input id="v2-ecos-start"></label><label>종료<input id="v2-ecos-end"></label><button data-v2="ecos">조회</button></div>')+
+ '<div class="v2-grid" id="v2-industry-charts">'+v2IndustryCharts()+'</div></details>';
+}
+function v2IndustryCharts(data=v2State.industryData){return data.flatMap(d=>d.series?d.series.map(s=>v2Card(s.name,s.rows.map(r=>r.month),[{name:s.name,unit:s.unit||'지수',values:s.rows.map(r=>r.value)},{name:'전년동월비',unit:'%',values:s.rows.map(r=>r.yoy)}],'line',esc(d.source+' · '+(d.title||d.table)+' · '+d.note))):[v2Card(d.name,d.rows.map(r=>r.period),[{name:d.name,unit:d.unit,values:d.rows.map(r=>r.value)}],'line',esc(d.source+' · '+(d.title||d.table)+' · '+d.note))]).join('')}
 async function v2Integrations(){const data=await api('/api/v2/integrations');return heading('외부 데이터 연동','키 설정과 실제 인증 성공을 별도로 관리합니다.','<button class="primary" data-v2="verify">3개 API 실제 연결 확인</button>')+panel('공식 기관',table(['기관','키 등록','정상 응답 확인일'],data.map(r=>[r.provider,r.configured?'등록':'미등록',r.verified_at||'미검증']))+'<div id="v2-verify-result" class="panel-body"></div>')}
 async function v2Page(){
  const route=state.route;
@@ -186,9 +213,15 @@ async function v2Page(){
  if(v2State.forecast)html+=panel('예상실적',empty('확정 공시만 표시','검증된 회사 전망 수치 또는 별도 컨센서스 제공자의 이용 권한이 필요합니다. 현재 추정값을 생성하지 않습니다.'));
  if(v2State.feed){let docs=await api('/api/documents?company_id='+encodeURIComponent(state.company)+'&'+qs());html+=panel('공시 피드',table(['공개일','공시 제목','원문'],docs.slice(-15).reverse().map(d=>[esc(d.published_at.slice(0,10)),esc(d.title),sourceBtn(d.id)]),true))}
  if(route==='v2-business'){
-  if(tab==='업황')return html+v2Industry();
-  if(tab==='임직원'||tab==='자회사·출자'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());let f=tab==='임직원'?await api('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+qs({scope:'OFS',period:ctx().period==='annual'?'annual':'ytd',start_year:filingStartYear(ctx().year)})):null;return html+(tab==='임직원'?v2Staff(d.data,f)+v2DisclosureCards(d.data,['employees','executives','executive_pay','unregistered_pay']):v2DisclosureCards(d.data,['investments']));}
-  if(tab==='사업의 내용'){let d=await api('/api/v2/narrative/'+encodeURIComponent(state.company)+'?'+v2Query());return html+panel('정기보고서 원문','<div class="panel-body">'+ (d.length?d.map(s=>'<details open><summary>'+esc(s.section)+'</summary><div class="v2-narrative">'+esc(s.text)+'</div>'+sourceBtn(s.source_id)+'</details>').join(''):empty('원문 미확인',''))+'</div>')}
+  if(tab==='업황'){
+   const key=JSON.stringify(v2Context());
+   if(v2State.industryKey!==key){v2State.industryKey=key;v2State.industryResults=[];v2State.industryData=[]}
+   const auto=await api('/api/v2/industry/auto/'+encodeURIComponent(state.company)+'?'+v2Query());return html+v2Industry(auto);
+  }
+  if(tab==='임직원'||tab==='자회사·출자'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());let f=tab==='임직원'?await api('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+qs({scope:'OFS',period:ctx().period==='annual'?'annual':'ytd',start_year:filingStartYear(ctx().year)})):null;const staff=tab==='임직원',keys=staff?['employees','executives','executive_pay','unregistered_pay']:['investments'],originals=v2Originals(d.originals,staff);
+   const available=keys.filter(k=>d.data[k]?.length);
+   return html+(available.length?(staff?v2Staff(d.data,f):'')+v2DisclosureCards(d.data,available)+originals:originals||empty('공시 자료 미확인',''));}
+  if(tab==='사업의 내용'){let d=await api('/api/v2/narrative/'+encodeURIComponent(state.company)+'?'+v2Query());return html+v2Narrative(d)}
   let d=await api('/api/v2/business/'+encodeURIComponent(state.company)+'?'+v2Query());
   return html+ (tab==='사업부문'||tab==='사업지역'?v2BusinessGroup(d,tab==='사업부문'?'segment':'geography'):v2Operations(d,tab));
  }
@@ -218,6 +251,8 @@ async function v2WaitJob(response){
 }
 async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;
  if(action==='tab'){v2State.tabs[state.route]=key;v2State.category=''}
+ else if(action==='report-section')v2State.reportSection=key;
+ else if(action==='report-period'){v2State.reportContext={key:JSON.stringify(v2ReportBase()),year:Number($('#v2-report-year').value),quarter:Number($('#v2-report-quarter').value)};v2State.reportSection=''}
  else if(action==='mode')v2State.mode=el.textContent.trim()==='표'?'table':'chart';
  else if(action==='edit')v2State.edit=!v2State.edit;
  else if(action==='hide'){if(v2State.hidden.has(key))v2State.hidden.delete(key);else v2State.hidden.add(key)}
@@ -228,7 +263,8 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;
  else if(action==='category')v2State.category=$('#v2-category').value;
  else if(action==='verify'){let d=await api('/api/v2/integrations/check',{});$('#v2-verify-result').innerHTML=table(['기관','연결 결과','사유'],d.map(r=>[r.provider,r.status,r.reason||r.verified_at||'—']));return}
  else if(action==='market'||action==='collect-disclosure'||action==='narrative'){let endpoint=action==='market'?'/api/v2/market/collect':action==='narrative'?'/api/v2/narrative/collect':'/api/v2/disclosures/collect/'+key;await v2WaitJob(await api(endpoint,v2Context()));return}
- else if(action==='industry-search'){v2State.industryResults=await api('/api/v2/industry/search?q='+encodeURIComponent($('#v2-industry-search').value));$('#v2-search-results').innerHTML=table(['통계표','기관 코드','표 코드','항목'],v2State.industryResults.map(r=>[r.title,r.org,r.table,r.item]));return}
+ else if(action==='industry-search'){v2State.industryResults=await api('/api/v2/industry/search?q='+encodeURIComponent($('#v2-industry-search').value));$('#v2-search-results').innerHTML=v2IndustryResults();return}
+ else if(action==='industry-select'){const r=v2State.industryResults[Number(key)];if(r){$('#v2-org').value=r.org;$('#v2-table').value=r.table;$('#v2-item').focus()}return}
  else if(action==='kosis'||action==='ecos'){let p=action==='kosis'?{org:$('#v2-org').value,table:$('#v2-table').value,item:$('#v2-item').value,objects:$('#v2-objects').value.split(',').map(x=>x.trim()).filter(Boolean),start:$('#v2-start').value,end:$('#v2-end').value}:{table:$('#v2-ecos-table').value,item:$('#v2-ecos-item').value,cycle:$('#v2-ecos-cycle').value,start:$('#v2-ecos-start').value,end:$('#v2-ecos-end').value};v2State.industryData.push(await api('/api/v2/industry/'+action,p));$('#v2-industry-charts').innerHTML=v2IndustryCharts();return}
  await render();
 }
@@ -236,7 +272,7 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;
 function v2PrepareKind(){
  const route=state.route,tab=v2State.tabs[route]||V2_TABS[route]?.[0];
  if(route==='v2-business'){
-  if(tab==='업황')return [];
+  if(tab==='업황')return ['industry'];
   if(tab==='임직원')return ['staff'];
   if(tab==='자회사·출자')return ['investments'];
   if(tab==='사업의 내용')return ['narrative'];
@@ -273,7 +309,7 @@ async function v2AutoPrepare(refresh=false){
      await new Promise(r=>setTimeout(r,3500));
      const job=await api('/api/jobs/'+response.job_id);entry.status=job.status;
      // Refresh stored figures while long historical requests proceed.
-     if(relevant()&&(entry.status!=='running'||Date.now()-lastRefresh>12000)){
+     if(relevant()&&(entry.status!=='running'||k!=='industry'&&Date.now()-lastRefresh>12000)){
       lastRefresh=Date.now();await render();
      }
     }

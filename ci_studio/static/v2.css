@@ -68,3 +68,40 @@
 @media(max-width:1280px){.filter-period{grid-template-columns:repeat(4,minmax(0,1fr))}.filter-period .check{justify-content:flex-start}}
 @media(max-width:1000px){.heading-actions .v2-controls{justify-content:flex-start}.v2-grid{grid-template-columns:1fr}}
 @media(max-width:760px){.filter-company{grid-template-columns:1fr}.filter-period{grid-template-columns:repeat(2,minmax(0,1fr))}.filter-period .filter-date{grid-column:1/-1}.v2-card{padding:12px}.v2-tabs{gap:5px}.heading{align-items:flex-start}.heading-actions .v2-controls{justify-content:flex-start}.v2-grid{gap:12px}}
+
+/* Compact, aligned dashboards; legacy filing charts use their own unchanged layout. */
+.v2-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:14px 0 20px}
+.v2-card{padding:13px 14px;overflow:hidden}
+.v2-card-head{min-height:23px;margin-bottom:6px}
+.v2-card .chart{height:auto;max-height:280px}
+.v2-card .chart text{font-size:12px}
+.v2-card .empty{min-height:clamp(135px,15vw,205px)}
+.v2-card .legend{font-size:12px;min-height:24px;margin:5px 0 8px}
+.v2-card .v2-values{margin-bottom:0}
+.v2-card .v2-foot{margin-bottom:0}
+.v2-tabs button,.v2-controls button{flex-shrink:0}
+.v2-inputs label{min-width:0}
+.v2-report{background:var(--white);border:1px solid var(--line);border-radius:3px;min-width:0}
+.v2-report-nav{display:flex;flex-wrap:wrap;gap:6px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.v2-report-nav button{font-size:12px;min-height:34px;padding:6px 10px}
+.v2-report-nav .selected{background:var(--blue);border-color:var(--blue);color:#fff}
+.v2-report-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 22px;border-bottom:1px solid var(--line)}
+.v2-report-heading h2{margin:0;font-size:18px}
+.v2-report-heading small{color:var(--muted)}
+.v2-report-content{padding:16px 22px 24px;min-width:0}
+.v2-report-content p,.v2-report-content h3{max-width:105ch;line-height:1.85;overflow-wrap:anywhere}
+.v2-report-content p{margin:0 0 12px;font-size:14px;white-space:pre-line}
+.v2-report-content h3{font-size:15px;margin:20px 0 10px}
+.v2-report-content .table-wrap{margin:14px 0 22px;max-width:100%;overflow-x:auto}
+.v2-report-content table{font-size:12px;min-width:fit-content;width:100%}
+.v2-report-content th,.v2-report-content td{white-space:pre-line;min-width:70px;max-width:440px;overflow-wrap:anywhere}
+.v2-report-content th{background:var(--bg);font-weight:600}
+.v2-report-toolbar{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:0 0 12px}
+.v2-report-toolbar label{font-size:12px}
+.v2-report-toolbar select{min-height:34px}
+.v2-source-block{margin:12px 0}
+.v2-source-block summary{cursor:pointer;padding:10px 0;border-top:1px solid var(--line)}
+.v2-industry-caption{font-size:12px;color:var(--muted);margin:7px 0;overflow-wrap:anywhere}
+@media(min-width:1800px){.v2-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:1050px){.v2-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){.v2-report-content,.v2-report-heading{padding:12px}.v2-card{padding:12px}}
