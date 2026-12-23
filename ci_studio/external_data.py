@@ -10,7 +10,7 @@ logging.getLogger('httpx').setLevel(logging.WARNING)
 logging.getLogger('httpcore').setLevel(logging.WARNING)
 
 KEYS={'KRX':'KRX_API_KEY','KOSIS':'KOSIS_API_KEY','ECOS':'ECOS_API_KEY'}
-KRX_URL='https://openapi.krx.co.kr/svc/apis/sto/'
+KRX_URL='https://data-dbg.krx.co.kr/svc/apis/sto/'
 KOSIS_URL='https://kosis.kr/openapi/'
 ECOS_URL='https://ecos.bok.or.kr/api/'
 MARKETS={'KOSPI':'stk_bydd_trd','KOSDAQ':'ksq_bydd_trd','KONEX':'knx_bydd_trd'}
@@ -65,8 +65,8 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
             except httpx.HTTPError:raise SourceError(provider+' 네트워크 오류','network') from None
         if response.status_code!=200:
             status=response.status_code
-            code='permission' if status in (401,403) else 'limit' if status==429 else 'network' if status>=500 else 'request'
-            reason='인증·서비스 이용승인 확인' if code=='permission' else '호출 한도' if code=='limit' else '일시적 응답 오류' if code=='network' else '요청 응답 오류'
+            code='permission' if status in (401,403) else 'limit' if status==429 else 'network' if status>=500 else 'endpoint' if status==404 else 'request'
+            reason='인증·서비스 이용승인 확인' if code=='permission' else '호출 한도' if code=='limit' else '일시적 응답 오류' if code=='network' else 'API 주소·서비스 상태 확인' if code=='endpoint' else '요청 응답 오류'
             raise SourceError(f'{provider} HTTP {status} ({reason})',code)
         if len(response.content)>15_000_000:raise SourceError(provider+' 응답 크기 한도')
         try: data=response.json()
@@ -127,7 +127,7 @@ async def quote_at(code,day,market=None,client=None,preferred=None):
                 errors.pop(m,None)
             except SourceError as e:
                 errors[m]=e
-                if e.code in ('permission','missing_key','format','limit','network'):blocked.add(m)
+                if e.code in ('permission','missing_key','format','limit','network','endpoint'):blocked.add(m)
                 if e.code in ('missing_key','limit'):raise e
         if len(blocked)==len(markets):break
     if errors:
@@ -140,7 +140,7 @@ async def quote_at(code,day,market=None,client=None,preferred=None):
 
 async def probe_market_services():
     """One bounded read-only check per deployed database; credentials stay server-side."""
-    if not key_config('KRX') or db.setting('v2_market_probe_3'):return
+    if not key_config('KRX') or db.setting('v2_market_probe_4'):return
     logger=logging.getLogger('uvicorn.error')
     # Last completed calendar year: the quote lookup also covers year-end non-trading days.
     target=date(date.today().year-1,12,31)
@@ -154,7 +154,7 @@ async def probe_market_services():
         logger.info('ARGUS market probe %s %s %s',market,target,results[market])
     with db.connection() as conn:
         conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
-                     ('v2_market_probe_3',json.dumps(results,ensure_ascii=False)))
+                     ('v2_market_probe_4',json.dumps(results,ensure_ascii=False)))
 
 async def kosis_search(query,client=None):
     data=await get('KOSIS','statisticsSearch.do',{'searchNm':query,'startCount':1,'resultCount':30,'sort':'RANK'},client=client)

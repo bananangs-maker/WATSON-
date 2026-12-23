@@ -102,7 +102,7 @@ async def collect_market(ctx,c):
                 else:reason='해당 종목 거래자료 미확인'
             except external_data.SourceError as e:
                 reason=str(e)
-                if e.code in ('permission','missing_key','limit','network','format'):global_error=reason
+                if e.code in ('permission','missing_key','limit','network','format','endpoint'):global_error=reason
         if reason:
             failures[day]=reason
             errors.append(day+' '+reason)
@@ -321,7 +321,7 @@ async def prepare_data(ctx,kind):
 async def prepare(kind:Literal['financial','market','business','narrative','staff','investments'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v3' if kind=='market' else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v4' if kind=='market' else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,finished_at FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:

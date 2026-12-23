@@ -48,7 +48,7 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
  def tearDown(self):self.p.stop();self.tmp.cleanup()
  async def test_krx_header_and_6_digit_code(self):
   def response(req):
-   self.assertEqual(req.headers['AUTH_KEY'],'test-secret');self.assertNotIn('test-secret',str(req.url))
+   self.assertEqual(req.url.host,'data-dbg.krx.co.kr');self.assertEqual(req.headers['AUTH_KEY'],'test-secret');self.assertNotIn('test-secret',str(req.url))
    return httpx.Response(200,json={'OutBlock_1':[{'BAS_DD':'20251230','ISU_CD':'005930','TDD_CLSPRC':'55,000','MKTCAP':'1000000'}]})
   async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as c:
    r=await external_data.quote_at('005930',date(2025,12,30),'KOSPI',c);self.assertEqual(r['close'],55000);self.assertEqual(r['code'],'005930')
