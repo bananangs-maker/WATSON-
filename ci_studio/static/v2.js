@@ -2,7 +2,7 @@
 // V2 dashboard: explicit units, null gaps, period-aligned financial and market series.
 const V2_ROUTES=['v2-summary','v2-business','v2-finance','v2-fundamental','v2-valuation'];
 const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션'};
-const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','임직원','자회사·출자','사업의 내용'],
+const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','임직원','자회사·출자','지분구조','사업의 내용'],
  'v2-finance':['손익계산서','재무상태표','현금흐름표'],'v2-fundamental':['수익성','성장성','안정성','효율성']};
 const v2State={tabs:{},mode:'chart',hidden:new Set(),edit:false,feed:false,forecast:false,industryResults:[],industryData:[],category:'',reportSection:'',reportContext:null,jobs:{},prepared:new Map()};
 const V2_GROUPS={
@@ -237,6 +237,7 @@ async function v2Page(preparation=""){
    if(v2State.industryKey!==key){v2State.industryKey=key;v2State.industryResults=[];v2State.industryData=[]}
    const auto=await api('/api/v2/industry/auto/'+encodeURIComponent(state.company)+'?'+v2Query());return html+v2Industry(auto);
   }
+  if(tab==='지분구조'){const key=JSON.stringify(v2Context());let d=await api('/api/v2/ownership/'+encodeURIComponent(state.company)+'?'+v2Query());if(key!==JSON.stringify(v2Context())||state.route!=='v2-business'||v2State.tabs[route]!==tab)return html;return html+ownershipPanel(d,key)}
   if(tab==='임직원'||tab==='자회사·출자'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());let f=tab==='임직원'?await api('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+qs({scope:'OFS',period:ctx().period==='annual'?'annual':'ytd',start_year:filingStartYear(ctx().year)})):null;const staff=tab==='임직원',keys=staff?['employees','executives','executive_pay','unregistered_pay']:['investments'],originals=v2Originals(d.originals,staff);
    const available=keys.filter(k=>d.data[k]?.length);
    return html+(available.length?(staff?v2Staff(d.data,f):'')+v2DisclosureCards(d.data,available)+originals:originals||empty('공시 자료 미확인',''));}
@@ -295,6 +296,7 @@ function v2PrepareKind(){
   if(tab==='가동률')return ['production'];
   if(tab==='임직원')return ['staff'];
   if(tab==='자회사·출자')return ['investments'];
+  if(tab==='지분구조')return ['ownership'];
   if(tab==='사업의 내용')return ['narrative'];
   return ['business'];
  }
@@ -304,7 +306,7 @@ function v2PrepareKind(){
 }
 function v2PrepareKey(kind,context=v2Context()){return kind+':'+JSON.stringify(context)}
 function v2Shell(){return heading(V2_NAMES[state.route],companyName(),v2Tools())+v2Subtabs(state.route)}
-const V2_PREPARE_LABELS={business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원',investments:'자회사·출자',narrative:'사업의 내용'};
+const V2_PREPARE_LABELS={business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원',investments:'자회사·출자',ownership:'지분구조',narrative:'사업의 내용'};
 function v2PreparationStatus(jobs){
  const failed=jobs.some(j=>['failed','partial','partial_or_pending'].includes(j.status));
  return failed?'<div class="v2-preparation" role="status"><span>일부 자료 미확인</span><button data-v2="retry">다시 확인</button></div>':'';

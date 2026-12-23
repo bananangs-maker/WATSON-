@@ -27,7 +27,7 @@ test('empty employee and dividend results render honest empty state',()=>{
 });
 test('dashboard navigation excludes retired pages but preserves analysis tabs',()=>{
  assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-finance','v2-fundamental','v2-valuation']);
- assert.equal(js('V2_TABS["v2-business"].length'),8);
+ assert.equal(js('V2_TABS["v2-business"].length'),9);
  const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
  const html=fs.readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
  assert.doesNotMatch(app.match(/const menus=.*?;/s)[0],/v2-shareholder|v2-stock|v2-integrations/);
@@ -121,4 +121,19 @@ test('manual collection keeps result hidden even when the dialog is minimized',a
  const h=preparationHarness();h.state.collection={company_id:'enchem',status:'running'};
  await h.run('render()');assert.match(h.main.innerHTML,/공시 수집 중/);assert.doesNotMatch(h.main.innerHTML,/미확인/);assert.equal(h.calls.length,0);
  h.state.collection.status='unverified';await h.run('render()');assert.match(h.main.innerHTML,/수집 상태 확인 실패/);assert.doesNotMatch(h.main.innerHTML,/미확인/);
+});
+
+test('ownership tab requests preparation before graph rendering',()=>{
+ js("state.route='v2-business';v2State.tabs['v2-business']='지분구조'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['ownership']);
+});
+test('ownership diagram includes only explicit edges; unknown consolidated entities remain unlinked',()=>{
+ const c=vm.createContext({esc});
+ vm.runInContext(fs.readFileSync(new URL('../ci_studio/static/ownership-ui.js',import.meta.url),'utf8'),c);
+ const result=vm.runInContext(`ownershipLayout({company:'<Root>'},{date:'2025-12-31',shareholders:[{name:'A',relationship:'본인',stock:'보통주',ratio:51}],investments:[{name:'Direct',relationship:'타법인 출자',ratio:100}],indirect:[{name:'Indirect',owner:'Direct',ratio:80}],unlinked:[{name:'Unknown',relationship:'연결대상 종속회사',ratio:70}]},true)`,c);
+ assert.match(result.svg,/&lt;Root&gt;/);assert.doesNotMatch(result.svg,/<Root>/);
+ assert.match(result.svg,/51%/);assert.match(result.svg,/100%/);assert.match(result.svg,/80%/);assert.match(result.svg,/70%\*/);
+ assert.match(result.svg,/보유주체 미확인/);assert.match(result.svg,/stroke-dasharray/);
+ assert.equal((result.svg.match(/stroke-width="1.25"/g)||[]).length,3);
+ assert.equal(result.nodes.length,5);assert.match(result.svg,/#191f29/);
 });
