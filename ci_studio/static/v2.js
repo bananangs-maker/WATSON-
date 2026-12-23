@@ -202,7 +202,7 @@ async function v2Page(){
   html+='<details class="v2-market-status"><summary>시세 미수집 · 확인 및 재시도</summary><div><p>'+esc(reasons.join(' / ')||'시세 수집 중 또는 거래자료 미확인')+'</p><button data-v2="retry">시세 다시 확인</button></div></details>';
  }
  html+=v2FinancialCards(d,groups)+v2Proof(d);
- if(route==='v2-valuation'){html+=panel('시세 기준일',table(['기준기간','실제 거래일','시장','종가(원)','시가총액(억원)','거래량','시세 확인'],d.rows.map(r=>[r.label,r.market?.date||'—',r.market?.market||'—',num(r.market?.close),r.market?.market_cap==null?'—':num(r.market.market_cap/1e8),num(r.market?.volume),esc(r.market?.market_cap_basis||(r.market?'KRX':r.period_status==='기준일 이후'?'기준일 이후':r.market_error||'미확인'))])))}
+ if(route==='v2-valuation'){html+=panel('시세 기준일',table(['기준기간','실제 거래일','시장','종가(원)','시가총액(억원)','거래량','시세 확인'],d.rows.map(r=>[r.label,r.market?.date||'—',r.market?.market||'—',num(r.market?.close),r.market?.market_cap==null?'—':num(r.market.market_cap/1e8),num(r.market?.volume),esc(r.market?.market_cap_basis||(r.market?(r.market.provider==='FSC'?'금융위원회':'KRX'):r.period_status==='기준일 이후'?'기준일 이후':r.market_error||'미확인'))])))}
  if(route==='v2-summary'){let b=await api('/api/v2/business/'+encodeURIComponent(state.company)+'?'+v2Query());html+=v2BusinessGroup(b,'segment')+v2BusinessGroup(b,'geography')+v2Operations(b,'가동률')}
  return html;
 }

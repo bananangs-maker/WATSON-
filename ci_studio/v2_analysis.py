@@ -71,7 +71,7 @@ for k in RATIOS:METADATA[k]['unit']='배'
 for k in DAYS:METADATA[k]['unit']='일'
 for k in ('market_cap','close','open','high','low','volume','turnover','shares','daily_change'):
     METADATA[k]={'label':{'market_cap':'시가총액','close':'종가','open':'시가','high':'고가','low':'저가','volume':'거래량','turnover':'거래대금','shares':'상장주식수','daily_change':'등락률'}[k],
-                 'unit':'주' if k in ('shares','volume') else '%' if k=='daily_change' else '원/주' if k in ('close','open','high','low') else '원','formula':'KRX 공식 일별매매정보'}
+                 'unit':'주' if k in ('shares','volume') else '%' if k=='daily_change' else '원/주' if k in ('close','open','high','low') else '원','formula':'금융위원회 주식시세정보 또는 KRX 공식 일별매매정보'}
 
 GROWTH=['revenue','gross_profit','operating_profit','net_income','cogs','sga','assets','liabilities','equity','parent_equity']
 for k in GROWTH:METADATA[k+'_growth']={'label':METADATA[k]['label']+' 성장률','unit':'%','formula':'(당기-전년 동기)/|전년 동기| × 100; 적자/흑자전환 별도 표시'}

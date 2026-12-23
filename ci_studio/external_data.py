@@ -1,7 +1,7 @@
 """Official-source adapters. Fixed hosts, bounded calls, no credentials in storage/errors."""
 import asyncio, calendar, hashlib, json, os, re, time, logging
 from datetime import date, timedelta
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 import httpx
 from . import db
 from .parsing import number
@@ -9,8 +9,14 @@ from .parsing import number
 logging.getLogger('httpx').setLevel(logging.WARNING)
 logging.getLogger('httpcore').setLevel(logging.WARNING)
 
-KEYS={'KRX':'KRX_API_KEY','KOSIS':'KOSIS_API_KEY','ECOS':'ECOS_API_KEY'}
+KEYS={'FSC':'FSC_API_KEY','KRX':'KRX_API_KEY','KOSIS':'KOSIS_API_KEY','ECOS':'ECOS_API_KEY'}
 KRX_URL='https://data-dbg.krx.co.kr/svc/apis/sto/'
+FSC_URL='https://apis.data.go.kr/1160100/'
+# The portal's current V3 service and prior documented V2 operation.
+# Only these fixed official endpoints can receive the service key.
+FSC_PATHS=('GetStockSecuritiesInfoService_V3/getStockPriceInfo_V3',
+           'GetStockSecuritiesInfoService_V3/getStockPriceInfo',
+           'GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2')
 KOSIS_URL='https://kosis.kr/openapi/'
 ECOS_URL='https://ecos.bok.or.kr/api/'
 MARKETS={'KOSPI':'stk_bydd_trd','KOSDAQ':'ksq_bydd_trd','KONEX':'knx_bydd_trd'}
@@ -41,6 +47,11 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
     if provider=='KRX':
         if path not in MARKETS.values():raise SourceError('허용되지 않은 KRX 서비스')
         url=KRX_URL+path;headers={'AUTH_KEY':key}
+    elif provider=='FSC':
+        if path not in FSC_PATHS:raise SourceError('허용되지 않은 FSC 서비스')
+        url=FSC_URL+path
+        # Both portal key representations are accepted; httpx encodes exactly once.
+        params.update(serviceKey=unquote(key.strip()),resultType='json')
     elif provider=='KOSIS':
         if path not in ('statisticsSearch.do','statisticsData.do'):raise SourceError('허용되지 않은 KOSIS 서비스')
         url=KOSIS_URL+path;params.update(apiKey=key,method='getList',format='json',jsonVD='Y')
@@ -70,7 +81,26 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
             raise SourceError(f'{provider} HTTP {status} ({reason})',code)
         if len(response.content)>15_000_000:raise SourceError(provider+' 응답 크기 한도')
         try: data=response.json()
-        except ValueError:raise SourceError(provider+' JSON 응답 미제공','format') from None
+        except ValueError:
+            if provider=='FSC':
+                # Gateway errors can be XML even when JSON was requested.
+                from xml.etree import ElementTree as ET
+                try:
+                    root=ET.fromstring(response.content)
+                    value=root.findtext('.//returnReasonCode') or root.findtext('.//resultCode')
+                    if value:fsc_error(value)
+                except ET.ParseError:pass
+            raise SourceError(provider+' JSON 응답 미제공','format') from None
+        if provider=='FSC':
+            envelope=data.get('response') if isinstance(data,dict) else None
+            error=data.get('OpenAPI_ServiceResponse') if isinstance(data,dict) else None
+            if isinstance(error,dict):
+                header=error.get('cmmMsgHeader') or {}
+                fsc_error(header.get('returnReasonCode'))
+            if not isinstance(envelope,dict):raise SourceError('FSC 응답 형식 확인 필요','format')
+            header=envelope.get('header') or {}
+            if str(header.get('resultCode')) not in ('0','00'):fsc_error(header.get('resultCode'))
+            if not isinstance(envelope.get('body'),dict):raise SourceError('FSC 자료 본문 미확인','format')
         if provider=='KRX' and not isinstance(data.get('OutBlock_1') if isinstance(data,dict) else None,list):
             raise SourceError('KRX 서비스 권한 또는 응답 형식 확인 필요','format')
         if provider=='KOSIS' and not isinstance(data,list):
@@ -89,6 +119,74 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
     finally:
         if own:await client.aclose()
 
+def fsc_error(value):
+    # Do not log the provider's free-form error message or request URL.
+    code=str(value or '')
+    code=code if re.fullmatch(r'[0-9]{1,3}',code) else '미확인'
+    meaning='permission' if code in ('20','21','30','31','32','33') else 'limit' if code=='22' else 'endpoint' if code in ('12','23') else 'no_data' if code=='03' else 'request'
+    if code in ('01','02','04','05'):meaning='network'
+    label={'permission':'인증·서비스 이용승인 확인','limit':'호출 한도','endpoint':'API 주소·서비스 상태 확인','network':'일시적 응답 오류','request':'요청 응답 오류','no_data':'거래자료 없음'}[meaning]
+    raise SourceError(f'FSC 응답 코드 {code} ({label})',meaning)
+
+def stock_code(value):
+    code=str(value or '').strip()
+    if re.fullmatch(r'A[0-9]{6}',code):code=code[1:]
+    if re.fullmatch(r'[0-9]{1,6}',code):code=code.zfill(6)
+    return code if re.fullmatch(r'[0-9A-Z]{6}',code) else None
+
+async def fsc_quote_at(code,day,market=None,client=None):
+    if not stock_code(code):return None
+    code=stock_code(code)
+    earliest=day-timedelta(days=7)
+    saved=db.setting('v2_fsc_path')
+    paths=([saved]+[p for p in FSC_PATHS if p!=saved]) if saved in FSC_PATHS else list(FSC_PATHS)
+    errors=[]
+    for path in paths:
+        v3='Service_V3/' in path
+        params={'numOfRows':100,'pageNo':1,
+                'beginBasDt':earliest.strftime('%Y%m%d'),'endBasDt':(day+timedelta(days=1)).strftime('%Y%m%d'),
+                ('srtnCd' if v3 else 'likeSrtnCd'):code}
+        try:
+            data=await get('FSC',path,params,ttl=600 if day>=date.today()-timedelta(days=3) else 86400,client=client)
+        except SourceError as e:
+            if e.code=='no_data':return None
+            errors.append(e)
+            if e.code in ('limit','missing_key','network'):raise
+            continue
+        body=data['response']['body']
+        items=body.get('items') or []
+        if isinstance(items,dict):items=items.get('item') or []
+        if isinstance(items,dict):items=[items]
+        if not isinstance(items,list):raise SourceError('FSC 시세 행 형식 확인 필요','format')
+        # Always check identity, actual date and market locally; never accept an unrelated stock.
+        rows=[]
+        for row in items:
+            if not isinstance(row,dict) or stock_code(row.get('srtnCd'))!=code:continue
+            raw=str(row.get('basDt','')).replace('-','')
+            if not re.fullmatch(r'[0-9]{8}',raw):continue
+            try:actual=date(int(raw[:4]),int(raw[4:6]),int(raw[6:]))
+            except ValueError:continue
+            if not earliest<=actual<=day:continue
+            m=str(row.get('mrktCtg') or row.get('mrktCls') or '').strip().upper()
+            m={'유가증권':'KOSPI','코스피':'KOSPI','코스닥':'KOSDAQ','코넥스':'KONEX'}.get(m,m)
+            if m not in MARKETS or (market and m!=market):continue
+            q={'date':actual.isoformat(),'market':m,'code':code,'name':row.get('itmsNm',''),'provider':'FSC',
+               **{k:numeric(row.get(v)) for k,v in {'close':'clpr','open':'mkp','high':'hipr','low':'lopr','volume':'trqu','turnover':'trPrc','market_cap':'mrktTotAmt','shares':'lstgStCnt','daily_change':'fltRt'}.items()}}
+            for field in ('close','market_cap','shares'):
+                if q[field] is not None and q[field]<=0:q[field]=None
+            q['market_cap_basis']='금융위원회 mrktTotAmt' if q['market_cap'] is not None else None
+            if q['market_cap'] is None and q['close'] is not None and q['shares'] is not None:
+                q['market_cap']=q['close']*q['shares'];q['market_cap_basis']='금융위원회 종가 × 상장주식수'
+            if q['close'] is not None or q['market_cap'] is not None:rows.append(q)
+        total=numeric(body.get('totalCount'))
+        if total is not None and total>len(items):
+            raise SourceError('FSC 종목·기간 요청 결과 초과 · 필터 확인 필요','format')
+        with db.connection() as conn:
+            conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('v2_fsc_path',json.dumps(path)))
+        return max(rows,key=lambda r:r['date']) if rows else None
+    if errors:raise errors[-1]
+    return None
+
 async def krx_daily(day,market,client=None):
     data=await get('KRX',MARKETS[market],{'basDd':day.strftime('%Y%m%d')},ttl=86400,client=client)
     result=[]
@@ -99,7 +197,7 @@ async def krx_daily(day,market,client=None):
         if re.fullmatch(r'[0-9]{1,6}',code):code=code.zfill(6)
         if not re.fullmatch(r'[0-9A-Z]{6}',code):continue
         if str(row.get('BAS_DD','')).replace('-','')!=day.strftime('%Y%m%d'):continue
-        q={'date':day.isoformat(),'market':market,'code':code,'name':row.get('ISU_NM',''),
+        q={'date':day.isoformat(),'market':market,'code':code,'name':row.get('ISU_NM',''),'provider':'KRX',
            **{k:numeric(row.get(v)) for k,v in {'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','turnover':'ACC_TRDVAL','market_cap':'MKTCAP','shares':'LIST_SHRS','daily_change':'FLUC_RT'}.items()}}
         for field in ('close','market_cap','shares'):
             if q[field] is not None and q[field]<=0:q[field]=None
@@ -109,7 +207,7 @@ async def krx_daily(day,market,client=None):
         result.append(q)
     return result
 
-async def quote_at(code,day,market=None,client=None,preferred=None):
+async def krx_quote_at(code,day,market=None,client=None,preferred=None):
     if not re.fullmatch(r'[0-9A-Z]{6}',code or ''):return None
     markets=[market] if market in MARKETS else ['KOSDAQ','KOSPI']
     if preferred in markets:markets=[preferred]+[m for m in markets if m!=preferred]
@@ -138,23 +236,69 @@ async def quote_at(code,day,market=None,client=None,preferred=None):
         raise SourceError(detail,code)
     return None
 
-async def probe_market_services():
-    """One bounded read-only check per deployed database; credentials stay server-side."""
-    if not key_config('KRX') or db.setting('v2_market_probe_4'):return
-    logger=logging.getLogger('uvicorn.error')
-    # Last completed calendar year: the quote lookup also covers year-end non-trading days.
-    target=date(date.today().year-1,12,31)
-    results={}
-    for market,code in (('KOSDAQ','348370'),('KOSPI','005930')):
+async def quote_at(code,day,market=None,client=None,preferred=None):
+    if key_config('FSC'):
         try:
-            q=await quote_at(code,target,market=market)
-            results[market]='ok' if q else '거래자료 미확인'
-        except SourceError as e:results[market]=str(e)
-        except Exception as e:results[market]='자료 처리 오류 ('+type(e).__name__+')'
-        logger.info('ARGUS market probe %s %s %s',market,target,results[market])
+            return await fsc_quote_at(code,day,market,client)
+        except SourceError as e:
+            if not key_config('KRX'):raise
+            try:
+                q=await krx_quote_at(code,day,market,client,preferred)
+                if q:return q
+            except SourceError:
+                pass
+            # Primary error remains visible; the obsolete provider must not mask it.
+            raise e
+    return await krx_quote_at(code,day,market,client,preferred)
+
+def remember_market_quote(cid,day,q):
+    """Merge a period into the cache without overwriting other collectors' periods."""
+    key='v2_quotes:'+cid
+    with db.connection() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row=conn.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
+        stored=json.loads(row[0]) if row else {}
+        current=stored.get(str(day),{})
+        if not current.get('date') or q['date']>=current['date']:
+            stored[str(day)]=q
+            conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(key,json.dumps(stored,ensure_ascii=False)))
+
+async def probe_market_services():
+    """Check the registered source; validate Enchem annual and interim real quotations."""
+    primary='FSC' if key_config('FSC') else 'KRX'
+    if not key_config(primary) or db.setting('v2_market_probe_fsc_1'):return
+    logger=logging.getLogger('uvicorn.error')
+    today=date.today()
+    last=today.year-1
+    quarter=(today.month-1)//3
+    last_completed=date(today.year,quarter*3,calendar.monthrange(today.year,quarter*3)[1]) if quarter else date(last,12,31)
+    targets=[('KOSDAQ','348370',date(y,12,31)) for y in range(last-4,last+1)]
+    if last_completed>targets[-1][2]:targets.append(('KOSDAQ','348370',last_completed))
+    targets.append(('KOSPI','005930',date(last,12,31)))
+    results={}
+    for market,code,target in targets:
+        try:
+            q=await (fsc_quote_at(code,target,market=market) if primary=='FSC' else krx_quote_at(code,target,market=market))
+            # The user specifically requested Enchem verification. Persist only verified
+            # official quotations for its existing company record, never synthetic values.
+            if q and code=='348370' and q.get('market_cap') is not None:
+                with db.connection() as conn:
+                    company=conn.execute("SELECT id,stock_code FROM companies WHERE id='enchem' AND demo=0").fetchone()
+                if company and company['stock_code'] in (None,'','348370'):
+                    remember_market_quote('enchem',target,q)
+            result=('ok actual='+q['date']+' cap='+str(q['market_cap'] is not None)+' close='+str(q['close'] is not None)) if q else '거래자료 미확인'
+            logger.info('ARGUS market probe %s %s %s %s',primary,code,target,result)
+            results[code+':'+target.isoformat()]=result
+        except SourceError as e:
+            logger.warning('ARGUS market probe %s %s %s %s',primary,code,target,str(e))
+            results[code+':'+target.isoformat()]=str(e)
+            if e.code in ('permission','missing_key','limit','endpoint','network','format'):break
+        except Exception as e:
+            logger.warning('ARGUS market probe %s 처리 오류 (%s)',primary,type(e).__name__)
+            break
     with db.connection() as conn:
         conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
-                     ('v2_market_probe_4',json.dumps(results,ensure_ascii=False)))
+                     ('v2_market_probe_fsc_1',json.dumps(results,ensure_ascii=False)))
 
 async def kosis_search(query,client=None):
     data=await get('KOSIS','statisticsSearch.do',{'searchNm':query,'startCount':1,'resultCount':30,'sort':'RANK'},client=client)
@@ -195,7 +339,8 @@ async def ecos_series(table,item,cycle,start,end,client=None):
 
 async def check_all(client=None):
     today=date.today()
-    targets=[('KRX',lambda:quote_at('005930',today-timedelta(days=1),'KOSPI',client)),
+    targets=[('FSC',lambda:fsc_quote_at('005930',today-timedelta(days=1),'KOSPI',client)),
+             ('KRX',lambda:krx_quote_at('005930',today-timedelta(days=1),'KOSPI',client)),
              ('KOSIS',lambda:kosis_search('광공업생산지수',client)),
              ('ECOS',lambda:ecos_series('722Y001','0101000','D','20250102','20250108',client))]
     async def run(p,operation):

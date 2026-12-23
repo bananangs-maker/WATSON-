@@ -96,9 +96,9 @@ async def collect_market(ctx,c):
                 quote=await external_data.quote_at(c['stock_code'],d,preferred=known)
                 if quote:
                     quotes[day]=quote;count+=1;known=quote['market']
-                    remember('v2_quotes:'+cid,quotes)
+                    external_data.remember_market_quote(cid,day,quote)
                     failures.pop(day,None)
-                    logger.info('ARGUS market %s %s %s ok',cid,day,known)
+                    logger.info('ARGUS market %s %s %s %s ok',cid,day,known,quote.get('provider','KRX'))
                 else:reason='해당 종목 거래자료 미확인'
             except external_data.SourceError as e:
                 reason=str(e)
@@ -109,12 +109,12 @@ async def collect_market(ctx,c):
             logger.warning('ARGUS market %s %s %s',cid,day,reason)
         remember('v2_market_errors:'+cid,failures)
     logger.info('ARGUS market %s collected=%s failures=%s',cid,count,len(errors))
-    return {'collected':count,'errors':errors,'provider':'KRX'}
+    return {'collected':count,'errors':errors,'provider':'FSC' if external_data.key_config('FSC') else 'KRX'}
 
 @router.post('/market/collect')
 async def market_collect(ctx:Context,tasks:BackgroundTasks):
     c=actual(ctx)
-    return job_start(tasks,'V2 KRX '+ctx.company_id,collect_market,ctx,c)
+    return job_start(tasks,'V2 시세 '+ctx.company_id,collect_market,ctx,c)
 
 @router.get('/business/{cid}')
 def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),
@@ -321,7 +321,7 @@ async def prepare_data(ctx,kind):
 async def prepare(kind:Literal['financial','market','business','narrative','staff','investments'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v4' if kind=='market' else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,finished_at FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:

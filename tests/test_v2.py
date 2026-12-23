@@ -79,6 +79,45 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
   async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as c:
    r=await external_data.quote_at('005930',date(2025,12,31),client=c)
    self.assertEqual(r['date'],'2025-12-29');self.assertEqual(r['market'],'KOSPI')
+ async def test_fsc_market_uses_exact_identity_latest_prior_date_and_source(self):
+  def response(req):
+   self.assertEqual(req.url.host,'apis.data.go.kr')
+   self.assertEqual(req.url.params['serviceKey'],'a+b=c/')
+   self.assertEqual(req.url.params['srtnCd'],'348370')
+   rows=[
+    {'basDt':'20260102','srtnCd':'348370','mrktCtg':'KOSDAQ','clpr':'999','mrktTotAmt':'999'},
+    {'basDt':'20251230','srtnCd':'111111','mrktCtg':'KOSDAQ','clpr':'999','mrktTotAmt':'999'},
+    {'basDt':'20251229','srtnCd':'348370','mrktCtg':'KOSDAQ','clpr':'14000','mrktTotAmt':'280000000'},
+    {'basDt':'20251230','srtnCd':'A348370','mrktCtg':'KOSDAQ','clpr':'15,000','lstgStCnt':'20000'}]
+   return httpx.Response(200,json={'response':{'header':{'resultCode':'00'},'body':{'totalCount':4,'items':{'item':rows}}}})
+  with patch.dict(os.environ,{'FSC_API_KEY':'a%2Bb%3Dc%2F'}):
+   async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as c:
+    r=await external_data.quote_at('348370',date(2025,12,31),client=c)
+    self.assertEqual(r['provider'],'FSC');self.assertEqual(r['date'],'2025-12-30');self.assertEqual(r['market_cap'],300000000)
+    self.assertEqual(r['market_cap_basis'],'금융위원회 종가 × 상장주식수')
+    self.assertIsNotNone(db.setting('v2_verified_FSC'));self.assertIsNone(db.setting('v2_verified_KRX'))
+ async def test_fsc_operational_version_fallback_and_no_secret_in_errors(self):
+  calls=[]
+  def response(req):
+   calls.append(req.url.path)
+   if '/GetStockSecuritiesInfoService_V3/' in req.url.path:return httpx.Response(404,text='private-key')
+   self.assertEqual(req.url.params['likeSrtnCd'],'005930')
+   return httpx.Response(200,json={'response':{'header':{'resultCode':'00'},'body':{'totalCount':1,'items':[{'basDt':'20251230','srtnCd':'005930','mrktCtg':'KOSPI','clpr':'55000','mrktTotAmt':'1000000'}]}}})
+  with patch.dict(os.environ,{'FSC_API_KEY':'private-key'}):
+   async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as c:
+    q=await external_data.quote_at('005930',date(2025,12,31),client=c)
+    self.assertEqual(q['market_cap'],1000000);self.assertEqual(len(calls),3)
+    self.assertIn('V2',db.setting('v2_fsc_path'))
+   async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(200,text='<OpenAPI_ServiceResponse><cmmMsgHeader><returnReasonCode>30</returnReasonCode><returnAuthMsg>private-key</returnAuthMsg></cmmMsgHeader></OpenAPI_ServiceResponse>'))) as c:
+    with self.assertRaises(external_data.SourceError) as caught:await external_data.fsc_quote_at('005930',date(2025,12,29),client=c)
+    self.assertEqual(caught.exception.code,'permission');self.assertNotIn('private-key',str(caught.exception))
+ async def test_fsc_no_data_never_fabricates_or_uses_krx(self):
+  def response(req):
+   self.assertEqual(req.url.host,'apis.data.go.kr')
+   return httpx.Response(200,json={'response':{'header':{'resultCode':'00'},'body':{'totalCount':0,'items':''}}})
+  with patch.dict(os.environ,{'FSC_API_KEY':'private-key'}):
+   async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as c:
+    self.assertIsNone(await external_data.quote_at('348370',date(2020,12,31),client=c))
  async def test_kosis_yoy(self):
   test=[{'PRD_DE':'202401','ITM_ID':'a','ITM_NM':'지수','DT':'100'},{'PRD_DE':'202501','ITM_ID':'a','ITM_NM':'지수','DT':'120'}]
   async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(200,json=test))) as c:
