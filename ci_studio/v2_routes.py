@@ -16,11 +16,11 @@ ENDPOINTS={
  'employees':'empSttus.json','executives':'exctvSttus.json',
  'executive_pay':'drctrAdtAllMendngSttusMendngPymntamtTyCl.json',
  'unregistered_pay':'unrstExctvMendngSttus.json','investments':'otrCprInvstmntSttus.json',
- 'dividends':'alotMatter.json','shares':'stockTotqySttus.json','major_holders':'hyslrSttus.json'}
+ 'dividends':'alotMatter.json','shares':'stockTotqySttus.json','major_holders':'hyslrSttus.json','minor_holders':'mrhlSttus.json'}
 BUSINESS_SECTIONS=('사업의개요','주요제품및서비스','원재료및생산설비','매출및수주상황','주요계약및연구개발활동','기타참고사항')
 STAFF_SECTIONS=('임원및직원등의현황','임원현황','직원현황','임원의보수등')
 INVESTMENT_SECTIONS=('타법인출자현황(상세)','타법인출자현황','연결대상종속회사현황(상세)','연결대상종속회사현황')
-DETAIL_SECTIONS=STAFF_SECTIONS+INVESTMENT_SECTIONS+ownership.HOLDER_SECTIONS
+DETAIL_SECTIONS=tuple(dict.fromkeys(STAFF_SECTIONS+INVESTMENT_SECTIONS+ownership.SECTIONS))
 
 
 class Context(StrictModel):
@@ -152,7 +152,7 @@ async def collect_disclosures(ctx,c,kind):
     if not c.get('corp_code'):raise ValueError('공식 기업 고유번호가 없습니다.')
     client=DartClient();errors=[];count=0
     logger=logging.getLogger('uvicorn.error')
-    keys=['major_holders','investments'] if kind=='ownership' else list(ENDPOINTS) if kind=='all' else ['employees','executives','executive_pay','unregistered_pay'] if kind=='staff' else [kind]
+    keys=['major_holders','investments','minor_holders'] if kind=='ownership' else list(ENDPOINTS) if kind=='all' else ['employees','executives','executive_pay','unregistered_pay'] if kind=='staff' else [kind]
     with db.connection() as conn:
         saved={(r['reference_date'],r['external_id'].split(':')[-1]) for r in db.rows(conn,"SELECT reference_date,external_id FROM documents WHERE company_id=? AND provider='OpenDART 정기보고서 주요정보' AND published_at<=?",(ctx.company_id,timestamp(str(ctx.as_of))))}
     periods=[(y,q) for y in range(ctx.start_year,ctx.year+1) for q in ([4] if ctx.period=='annual' else range(1,5)) if (y,q)<=(ctx.year,4 if ctx.period=='annual' else ctx.quarter)]
@@ -175,7 +175,7 @@ async def collect_disclosures(ctx,c,kind):
                 for row in data.get('list',[]):
                     receipt=str(row.get('rcept_no',''))
                     stated=str(row.get('stlm_dt') or '').replace('.','-')
-                    if kind=='ownership' and stated and stated!=str(end):continue
+                    if kind=='ownership' and stated and (stated>str(end) or (key!='minor_holders' and stated!=str(end))):continue
                     if kind=='ownership' and report_receipt and receipt!=report_receipt:continue
                     if re.fullmatch(r'\d{14}',receipt) and receipt[:8]<=ctx.as_of.strftime('%Y%m%d') and (not row.get('corp_code') or str(row.get('corp_code')).zfill(8)==str(c['corp_code']).zfill(8)):
                         by_receipt.setdefault(receipt,[]).append(row)
@@ -216,7 +216,13 @@ async def collect_disclosures(ctx,c,kind):
                             if needed:
                                 candidate=next((h for h in family if h in found),None)
                                 if candidate:chosen.append(candidate)
-                        found=chosen
+                        # The 5%+ and employee holdings are commonly tables
+                        # in the parent shareholder section, not API rows.
+                        parent=next((h for h in ownership.SUPPLEMENT_SECTIONS if h in found),None)
+                        if parent:chosen.append(parent)
+                        for h in found:
+                            if h in ownership.SUPPLEMENT_SECTIONS and h!='주주에관한사항':chosen.append(h)
+                        found=list(dict.fromkeys(chosen))
                     if found:
                         result=await client.business_sections(ctx.company_id,y,report_receipt,'OFS',q,found,detail=True)
                         count+=len(result['document_ids'])
@@ -256,7 +262,7 @@ def disclosures(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Q
         ref=date.fromisoformat(d['reference_date']);q=(ref.month+2)//3
         if ref>as_of or not start_year<=ref.year<=year or (period=='annual' and q!=4) or (ref.year==year and q>(4 if period=='annual' else quarter)):continue
         kind=d['external_id'].split(':')[-1]
-        if kind not in ENDPOINTS or (ownership_only and kind not in ('major_holders','investments')):continue
+        if kind not in ENDPOINTS or (ownership_only and kind not in ('major_holders','investments','minor_holders')):continue
         latest[kind,ref.year,q]={'date':str(ref),'source_id':d['id'],'url':d['url'],'receipt':d['external_id'].split(':')[0],'published_at':d['published_at'],'rows':json.loads(d['content']).get('list',[])}
     result={key:[] for key in ENDPOINTS}
     for (key,y,q),entry in sorted(latest.items()):result[key].append(entry)
@@ -479,7 +485,7 @@ async def prepare_data(ctx,kind):
 async def prepare(kind:Literal['financial','market','business','narrative','staff','investments','industry','production','ownership'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v1' if kind=='ownership' else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v2' if kind=='ownership' else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,finished_at FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:
@@ -517,8 +523,8 @@ async def probe_production_services():
 async def probe_ownership_services():
     """Verify one annual and latest filed quarter with actual DART data."""
     logger=logging.getLogger('uvicorn.error')
-    if db.setting('v2_ownership_probe_v1') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
-    remember('v2_ownership_probe_v1',True)
+    if db.setting('v2_ownership_probe_v2') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    remember('v2_ownership_probe_v2',True)
     today=date.today();y=today.year-1 if today.month>=4 else today.year-2
     try:
         client=DartClient();c=store.company('enchem')
@@ -530,7 +536,7 @@ async def probe_ownership_services():
             result=await collect_disclosures(ctx,c,'ownership')
             graph=ownership_graph('enchem',today,year,q,ctx.period,year,False)
             point=next((p for p in graph['periods'] if p['date']==str(v2_analysis.period_end(year,q))),{})
-            logger.info('ARGUS ownership probe enchem %s Q%s holders=%s direct=%s indirect=%s unlinked=%s errors=%s',year,q,len(point.get('shareholders',[])),len(point.get('investments',[])),len(point.get('indirect',[])),len(point.get('unlinked',[])),len(result['errors']))
+            logger.info('ARGUS ownership probe enchem %s Q%s holders=%s direct=%s indirect=%s unlinked=%s supplement=%s minority=%s errors=%s',year,q,len(point.get('shareholders',[])),len(point.get('investments',[])),len(point.get('indirect',[])),len(point.get('unlinked',[])),len(point.get('supplementary_shareholders',[])),len(point.get('minority_shareholders',[])),len(result['errors']))
     except Exception as e:
         logger.warning('ARGUS ownership probe failed (%s)',type(e).__name__)
 

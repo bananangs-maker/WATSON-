@@ -172,3 +172,16 @@ test('ownership PNG uses a CSP-permitted Unicode data image and downloads the se
  assert.equal(downloaded.blob.type,'image/png');assert.equal(draw[3],canvas.width);assert.equal(draw[4],canvas.height);
  assert.ok(canvas.width*canvas.height<=16e6+10000);assert.ok(canvas.width<=8192&&canvas.height<=8192);
 });
+
+test('ownership diagram does not attach a dated or aggregate reference to the company',()=>{
+ const c=vm.createContext({esc});
+ vm.runInContext(fs.readFileSync(new URL('../ci_studio/static/ownership-ui.js',import.meta.url),'utf8'),c);
+ const result=vm.runInContext(`ownershipLayout({company:'회사'},{date:'2026-09-30',
+ shareholders:[{name:'A',relationship:'본인',ratio:25},{name:'B',relationship:'5% 이상 주주',ratio:8}],
+ investments:[],indirect:[],unlinked:[],supplementary_shareholders:[{name:'B',record_date:'2026-09-30',ratio:8},{name:'C',record_date:'2025-12-31',ratio:10,relationship:'5% 이상 주주'}],
+ minority_shareholders:[{name:'소액주주(공시 집계)',ratio:67,record_date:'2025-12-31',relationship:'소액주주 집계'}]},false)`,c);
+ assert.equal((result.svg.match(/stroke-width="1.25"/g)||[]).length,2);
+ assert.equal(result.nodes.length,5);
+ assert.match(result.svg,/별도 기준일 · 소액주주 집계/);assert.match(result.svg,/67%/);
+ assert.match(result.svg,/stroke-dasharray/);
+});

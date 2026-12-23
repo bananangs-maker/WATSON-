@@ -17,6 +17,9 @@ function ownershipLayout(data,point,dark=false){
  const add=(p,kind,col,y)=>{const item={...p,kind,x:x[col],y,index:positions.length};positions.push(item);return item};
  const root=add({name:data.company,relationship:'분석 대상 기업',ratio:null},'root',1,rootY);
  const left=point.shareholders.map((p,i)=>add(p,'shareholder',0,top+i*step));
+ const separateRows=[...(point.supplementary_shareholders||[]).filter(p=>!p.also_major&&p.record_date!==point.date),...(point.minority_shareholders||[])];
+ const separateTop=top+Math.max(1,left.length)*step+35;
+ const separate=separateRows.map((p,i)=>add(p,p.relationship==='소액주주 집계'?'minority':'reference',0,separateTop+i*step));
  const right=point.investments.map((p,i)=>add(p,'direct',2,top+i*step));
  const owners=new Map(right.map(p=>[ownershipNorm(p.name),p]));
  const indirect=point.indirect.filter(p=>owners.has(ownershipNorm(p.owner))).map((p,i)=>add(p,'indirect',3,top+i*step));
@@ -32,20 +35,21 @@ function ownershipLayout(data,point,dark=false){
  }
  left.forEach(p=>line(p,root,'shareholder'));right.forEach(p=>line(root,p,'direct'));indirect.forEach(p=>line(owners.get(ownershipNorm(p.owner)),p,'indirect'));
  const text=(x,y,str,opts='')=>'<text x="'+x+'" y="'+y+'" '+opts+'>'+esc(str)+'</text>';
- labels.push(text(x[0],30,'최대주주 · 특수관계인','font-size="13" font-weight="650" fill="'+theme.muted+'"'));
+ labels.push(text(x[0],30,'공시 주주','font-size="13" font-weight="650" fill="'+theme.muted+'"'));
  labels.push(text(x[1],30,'분석 기업','font-size="13" font-weight="650" fill="'+theme.muted+'"'));
  labels.push(text(x[2],30,'직접 출자','font-size="13" font-weight="650" fill="'+theme.muted+'"'));
+ if(separate.length)labels.push(text(x[0],separateTop-14,'별도 기준일 · 소액주주 집계','font-size="11" font-weight="650" fill="'+theme.muted+'"'));
  if(indirect.length)labels.push(text(x[3],30,'보유주체 경유','font-size="13" font-weight="650" fill="'+theme.muted+'"'));
  if(unlinked.length)labels.push(text(x[2],unlinkedTop-14,'연결대상 · 보유주체 미확인','font-size="12" font-weight="650" fill="'+theme.muted+'"'));
  labels.push(text(x[1],53,point.date+' 기준','font-size="11" fill="'+theme.muted+'"'));
  if(!left.length)labels.push(text(x[0],top+22,'해당 기간 공시 미확인','font-size="12" fill="'+theme.muted+'"'));
  if(!right.length)labels.push(text(x[2],top+22,'직접 출자 자료 미확인','font-size="12" fill="'+theme.muted+'"'));
  function node(p){
-  const isRoot=p.kind==='root',unknown=p.kind==='unlinked';
-  const role=p.stock?[p.relationship,p.stock].filter(Boolean).join(' · '):p.kind==='indirect'?p.owner:p.relationship;
+  const isRoot=p.kind==='root',unknown=p.kind==='unlinked',reference=['reference','minority'].includes(p.kind);
+  const role=reference?(p.record_date||'기준일 원문 확인')+' · '+p.relationship:p.stock?[p.relationship,p.stock].filter(Boolean).join(' · '):p.kind==='indirect'?p.owner:p.relationship;
   const title=p.name+' · '+(isRoot?'분석 대상':unknown?'직접 보유주체 미확인':ownershipRatio(p));
   const extra=isRoot?'':' role="button" tabindex="0" data-ownership-node="'+p.index+'" aria-label="'+esc(title)+'"';
-  return '<g class="ownership-node'+(isRoot?' ownership-root':'')+'"'+extra+'><title>'+esc(title)+'</title><rect x="'+p.x+'" y="'+p.y+'" width="'+w+'" height="'+h+'" rx="6" fill="'+(isRoot?theme.primary:theme.card)+'" stroke="'+(isRoot?theme.primary:theme.border)+'" '+(unknown?'stroke-dasharray="4 3"':'')+'/>'+
+  return '<g class="ownership-node'+(isRoot?' ownership-root':'')+'"'+extra+'><title>'+esc(title)+'</title><rect x="'+p.x+'" y="'+p.y+'" width="'+w+'" height="'+h+'" rx="6" fill="'+(isRoot?theme.primary:theme.card)+'" stroke="'+(isRoot?theme.primary:theme.border)+'" '+((unknown||reference)?'stroke-dasharray="4 3"':'')+'/>'+
    text(p.x+12,p.y+23,ownershipShort(p.name,isRoot?34:34),'font-size="13" font-weight="650" fill="'+(isRoot?'#ffffff':theme.ink)+'"')+
    text(p.x+12,p.y+45,ownershipShort(role,isRoot?34:24),'font-size="11" fill="'+(isRoot?'#dce6ff':theme.muted)+'"')+
    (isRoot?'':text(p.x+w-12,p.y+45,unknown?(p.ratio==null?'—':ownershipRatio(p)+'*'):ownershipRatio(p),'text-anchor="end" font-size="12" font-weight="650" fill="'+theme.blue+'"'))+'</g>';
@@ -82,9 +86,15 @@ function ownershipDetail(node){
  const data=ownershipUI.data,point=ownershipPoint(),isUnknown=node.kind==='unlinked';
  const fields=[['관계',node.relationship],['주식 종류',node.stock],['보유 주체',node.owner||(node.kind==='direct'?data.company:node.kind==='shareholder'?node.name:null)],
   ['지분율',ownershipRatio(node)+(isUnknown&&node.ratio!=null?' (연결 공시 비율)':'')],['기말 보유 수량',node.quantity==null?'—':num(node.quantity,0)],
-  ['출자 목적',node.purpose],['소재지',node.location],['지배관계 근거',node.control_basis],['기준일',point.date],['공시일',node.published_at?node.published_at.slice(0,10):'—'],['원문 접수번호',node.receipt],['비고',node.note]];
+  ['출자 목적',node.purpose],['소재지',node.location],['지배관계 근거',node.control_basis],['기준일',node.record_date||(['reference','minority'].includes(node.kind)?'원문 확인':point.date)],['소액주주수',node.shareholders_count==null?null:num(node.shareholders_count,0)],['전체 주주수',node.total_shareholders==null?null:num(node.total_shareholders,0)],['공시일',node.published_at?node.published_at.slice(0,10):'—'],['원문 접수번호',node.receipt],['비고',node.note]];
  return '<div class="ownership-detail-head"><h3>'+esc(node.name)+'</h3>'+ownershipLink(node)+'</div><div class="ownership-facts">'+fields.filter(([,v])=>v!=null&&v!=='').map(([label,v])=>'<div><small>'+esc(label)+'</small><b>'+esc(v)+'</b></div>').join('')+'</div>'+
   (node.related_source_id?'<div class="ownership-source">'+ownershipLink({source_id:node.related_source_id,receipt:node.related_receipt})+' · 연결대상 공시</div>':'');
+}
+function ownershipSupplementPanel(point){
+ const owners=point.supplementary_shareholders||[],minor=point.minority_shareholders||[];
+ const named=owners.length?table(['주주명','구분','보유 수량(주)','지분율','명부 기준일','공시 원문'],owners.map(p=>[esc(p.name),esc(p.relationship)+(p.also_major?' · 최대주주 목록 포함':''),p.quantity==null?'—':num(p.quantity,0),ownershipRatio(p),esc(p.record_date||'원문 확인'),ownershipLink(p)]),true):'';
+ const summary=minor.length?table(['구분','주주수(명)','전체 주주수(명)','보유 수량(주)','총발행 주식수(주)','보유 비율','공시 기준일','공시 원문'],minor.map(p=>[esc(p.name),p.shareholders_count==null?'—':num(p.shareholders_count,0),p.total_shareholders==null?'—':num(p.total_shareholders,0),p.quantity==null?'—':num(p.quantity,0),p.total_shares==null?'—':num(p.total_shares,0),ownershipRatio(p),esc(p.record_date||'원문 확인'),ownershipLink(p)]),true):'';
+ return (named?panel('5% 이상 주주 · 우리사주조합',named):'')+(summary?panel('소액주주 현황 · 공시 집계',summary):'');
 }
 function ownershipDiagramContent(){
  const p=ownershipPoint();if(!p)return empty('지분구조 공시 미확인','');
@@ -97,7 +107,7 @@ function ownershipPanel(data,key){
  ownershipUI.data=data;
  if(!data.periods.length)return empty('지분구조 공시 미확인','','<button data-v2="retry">다시 확인</button>');
  if(!data.periods.some(p=>p.date===ownershipUI.date))ownershipUI.date=data.periods.at(-1).date;
- return '<section class="panel ownership-panel"><div class="panel-header"><h2>지분구조도</h2><div class="ownership-tools"><label>공시 기준일<select id="ownership-date">'+data.periods.slice().reverse().map(p=>'<option value="'+esc(p.date)+'" '+(p.date===ownershipUI.date?'selected':'')+'>'+esc(p.date)+'</option>').join('')+'</select></label><button data-ownership-command="zoom" title="크게 보기" aria-label="지분구조도 확대">확대</button><button data-ownership-command="png">PNG</button><button data-ownership-command="svg">SVG</button></div></div><div id="ownership-diagram">'+ownershipDiagramContent()+'</div></section>'+ownershipHistory(data);
+ return '<section class="panel ownership-panel"><div class="panel-header"><h2>지분구조도</h2><div class="ownership-tools"><label>공시 기준일<select id="ownership-date">'+data.periods.slice().reverse().map(p=>'<option value="'+esc(p.date)+'" '+(p.date===ownershipUI.date?'selected':'')+'>'+esc(p.date)+'</option>').join('')+'</select></label><button data-ownership-command="zoom" title="크게 보기" aria-label="지분구조도 확대">확대</button><button data-ownership-command="png">PNG</button><button data-ownership-command="svg">SVG</button></div></div><div id="ownership-diagram">'+ownershipDiagramContent()+'</div></section><div id="ownership-supplements">'+ownershipSupplementPanel(ownershipPoint())+'</div>'+ownershipHistory(data);
 }
 function ownershipFilename(company,date,ext){
  return 'ARGUS_'+company.replace(/[\\/:*?"<>|]/g,'_')+'_'+date+'.'+ext;
@@ -145,7 +155,7 @@ if(typeof document!=='undefined'){
  }).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
  document.addEventListener('change',event=>{
   if(event.target.id!=='ownership-date')return;
-  ownershipUI.date=event.target.value;document.getElementById('ownership-diagram').innerHTML=ownershipDiagramContent();
+  ownershipUI.date=event.target.value;document.getElementById('ownership-diagram').innerHTML=ownershipDiagramContent();document.getElementById('ownership-supplements').innerHTML=ownershipSupplementPanel(ownershipPoint());
  });
  function selectOwnershipNode(el){
   const node=ownershipUI.nodes[Number(el.dataset.ownershipNode)];if(!node)return;

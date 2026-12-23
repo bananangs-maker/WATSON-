@@ -52,7 +52,7 @@ class OwnershipCollection(unittest.IsolatedAsyncioTestCase):
     async def test_collection_and_cutoff(self):
         ctx=v2_routes.Context(company_id='enchem',as_of=date(2026,12,23),year=2025,quarter=4,start_year=2025)
         def response(endpoint,args):
-            rows=[hold('공시 대주주','35')] if endpoint=='hyslrSttus.json' else [inv('공시 자회사','75')]
+            rows=[hold('공시 대주주','35')] if endpoint=='hyslrSttus.json' else [{'se':'소액주주','shrholdr_co':'1000','hold_stock_rate':'45','hold_stock_co':'450'}] if endpoint=='mrhlSttus.json' else [inv('공시 자회사','75')]
             return {'status':'000','list':[dict(r,rcept_no=RECEIPT,corp_code='00123456',stlm_dt=DAY) for r in rows]}
         with patch.object(v2_routes.DartClient,'request',AsyncMock(side_effect=response)),patch.object(v2_routes.DartClient,'periodic_filing',AsyncMock(return_value={'rcept_no':RECEIPT})),patch.object(v2_routes.DartClient,'viewer_nodes',AsyncMock(return_value=[])):
             result=await v2_routes.prepare_data(ctx,'ownership')
@@ -61,3 +61,30 @@ class OwnershipCollection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(graph['periods'][0]['shareholders'][0]['ratio'],35)
         self.assertEqual(graph['periods'][0]['investments'][0]['ratio'],75)
         self.assertEqual(v2_routes.ownership_graph('enchem',date(2026,2,1),2025,4,'annual',2025,False)['periods'],[])
+
+class SupplementalHolders(unittest.TestCase):
+    def test_supplement_deduplicates_primary_and_separates_older_dates(self):
+        raw="""<p>기준일 : 2025년 12월 31일</p><table><tr><td>구분</td><td>주주명</td><td>소유주식수</td><td>지분율(%)</td></tr>
+        <tr><td rowspan="2">5% 이상 주주</td><td>A</td><td>100</td><td>35</td></tr><tr><td>B</td><td>30</td><td>10.5</td></tr>
+        <tr><td>우리사주조합</td><td>-</td><td>2</td><td>0.5</td></tr></table>"""
+        earlier=raw.replace('2025년 12월 31일','2024년 12월 31일').replace('<td>B</td>','<td>C</td>')
+        graph=ownership.build({'name':'Root','id':'root'},{'data':{'major_holders':[entry([hold('A','35')])],
+            'minor_holders':[entry([{'se':'소액주주','hold_stock_rate':'50','hold_stock_co':'500','shrholdr_co':'100','shrholdr_tot_co':'103','stlm_dt':DAY}])]},
+            'originals':[entry(raw=raw,section='주주에관한사항'),entry(raw=earlier,section='주식소유현황')]})['periods'][0]
+        self.assertEqual({p['name'] for p in graph['shareholders']},{'A','B','우리사주조합'})
+        self.assertEqual({p['name'] for p in graph['largest_shareholders']},{'A'})
+        self.assertTrue(next(p for p in graph['supplementary_shareholders'] if p['name']=='A')['also_major'])
+        self.assertEqual(next(p for p in graph['supplementary_shareholders'] if p['name']=='C')['record_date'],'2024-12-31')
+        self.assertEqual(graph['minority_shareholders'][0]['shareholders_count'],100)
+        self.assertEqual(graph['minority_shareholders'][0]['ratio'],50)
+    def test_unknown_basis_is_not_contemporaneous(self):
+        raw="""<table><tr><th>구분</th><th>주주명</th><th>소유주식수</th><th>지분율</th></tr><tr><td>5% 이상 주주</td><td>B</td><td>100</td><td>12.5</td></tr></table>"""
+        graph=ownership.build({'name':'Root','id':'root'},{'data':{},'originals':[entry(raw=raw,section='주주에관한사항')]})['periods'][0]
+        self.assertEqual(graph['shareholders'],[])
+        self.assertIsNone(graph['supplementary_shareholders'][0]['record_date'])
+    def test_minority_original_separates_count_ratio_and_stock_ratio(self):
+        raw="""<p>기준일 : 2025.12.31</p><table><tr><th rowspan="2">구분</th><th colspan="3">주주수</th><th colspan="3">주식수</th></tr>
+        <tr><th>소액주주수</th><th>전체주주수</th><th>비율</th><th>소액주식수</th><th>총발행주식수</th><th>비율</th></tr>
+        <tr><td>소액주주</td><td>100</td><td>101</td><td>99.01</td><td>50</td><td>100</td><td>50</td></tr></table>"""
+        point=ownership.minority_original(entry(raw=raw,section='소액주주현황'))[0]
+        self.assertEqual(point['shareholders_ratio'],99.01);self.assertEqual(point['ratio'],50);self.assertEqual(point['quantity'],50)
