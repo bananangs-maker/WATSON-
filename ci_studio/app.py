@@ -50,7 +50,7 @@ async def lifespan(app):
             except asyncio.CancelledError:pass
 
 
-app=FastAPI(title='CI Studio API',version='0.1.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='ARGUS API',version='0.1.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 from .v2_routes import router as v2_router
 app.include_router(v2_router)
 
@@ -986,6 +986,10 @@ def export_csv(cid:str,as_of:str='2026-12-14',scope:Literal['CFS','OFS']='CFS',d
 
 @app.get('/')
 def index():return FileResponse(STATIC/'index.html')
+
+
+@app.get('/favicon.ico',include_in_schema=False)
+def favicon():return FileResponse(STATIC/'favicon.ico',media_type='image/x-icon')
 
 
 app.mount('/static',StaticFiles(directory=str(STATIC)),name='static')

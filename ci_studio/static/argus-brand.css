@@ -1,0 +1,14 @@
+/* ARGUS brand system: original cobalt wordmark; eye reserved for compact icons. */
+:root{--argus-cobalt:#1247DE}
+.brand.argus-brand{display:block;padding:18px 16px 23px;line-height:1.25}
+.argus-wordmark{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;background:var(--argus-cobalt);color:#fff;text-align:center;border-radius:3px;min-width:0}
+.argus-brand .argus-wordmark{padding:19px 8px 16px}
+.argus-name{font-size:23px;font-weight:600;letter-spacing:.19em;text-indent:.19em;line-height:1.1}
+.argus-wordmark .argus-description{display:block;margin:0;font-size:8px;letter-spacing:.09em;line-height:1.45;color:#e6edff;font-weight:500;white-space:nowrap}
+.brand .argus-compact{display:none;width:34px;height:34px}
+.login .argus-wordmark{margin:0 0 24px;padding:30px 16px 26px}
+.login .argus-name{font-size:32px;letter-spacing:.19em}
+.login .argus-description{font-size:10px;letter-spacing:.12em}
+[data-theme=dark] .argus-wordmark .argus-description{color:#e6edff}
+@media(max-width:1150px){.brand.argus-brand{padding:17px 12px 22px}.argus-brand .argus-name{font-size:21px}.argus-brand .argus-description{font-size:7px}}
+@media(max-width:760px){.brand.argus-brand{padding:19px 13px 22px}.brand .argus-wordmark{display:none}.brand .argus-compact{display:block}.login .argus-name{font-size:28px}}

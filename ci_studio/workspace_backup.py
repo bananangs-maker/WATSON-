@@ -110,7 +110,7 @@ def snapshot(company_id=None,start_year=None,end_year=None):
 
 def decode(payload):
     if not payload or len(payload)>COMPRESSED_LIMIT:
-        raise ValueError('8MB 이하의 CI Studio 백업 파일을 선택하십시오.')
+        raise ValueError('8MB 이하의 ARGUS 백업 파일을 선택하십시오.')
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(payload)) as archive:
             raw=archive.read(CONTENT_LIMIT+1)
@@ -118,9 +118,9 @@ def decode(payload):
             raise ValueError('백업 원본 48MB 한도를 초과했습니다.')
         unpacked=json.loads(raw)
     except (OSError,EOFError,RecursionError,UnicodeError,json.JSONDecodeError):
-        raise ValueError('CI Studio 백업 파일을 읽을 수 없습니다.') from None
+        raise ValueError('ARGUS 백업 파일을 읽을 수 없습니다.') from None
     if not isinstance(unpacked,dict) or unpacked.get('format') not in (FORMAT,LEGACY_FORMAT):
-        raise ValueError('지원하는 CI Studio 백업 형식이 아닙니다.')
+        raise ValueError('지원하는 ARGUS 백업 형식이 아닙니다.')
     tables=unpacked.get('tables')
     if not isinstance(tables,dict) or set(tables)!=set(TABLES if unpacked['format']==FORMAT else LEGACY_TABLES):
         raise ValueError('백업 항목이 완전하지 않습니다.')

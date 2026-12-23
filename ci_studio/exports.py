@@ -105,7 +105,7 @@ def style_document(doc):
     for border in doc.styles['Title'].element.xpath('./w:pPr/w:pBdr'):
         border.getparent().remove(border)
     footer=sec.footer.paragraphs[0];footer.alignment=2
-    footer.add_run('CI Studio  |  ')
+    footer.add_run('ARGUS  |  ')
     field=OxmlElement('w:fldSimple');field.set(qn('w:instr'),'PAGE');footer._p.append(field)
 
 
@@ -160,7 +160,7 @@ def docx_export(report):
         if t and t[0]:template=base64.b64decode(t[0])
     doc=Document(io.BytesIO(template)) if template else Document()
     if not template:style_document(doc)
-    doc.core_properties.title=report['title'];doc.core_properties.author='CI Studio';doc.core_properties.subject='기업조사 보고서 검토용 초안'
+    doc.core_properties.title=report['title'];doc.core_properties.author='ARGUS';doc.core_properties.subject='기업조사 보고서 검토용 초안'
     c=report['context'];company_name=report['title'].replace(' 기업조사 보고서','')
     scalar={'{{company}}':company_name,'{{report_date}}':c['as_of']}
     paragraphs=word_paragraphs(doc)
@@ -219,7 +219,7 @@ def docx_export(report):
     source_placeholder=word_slot(doc,'sources')
     source_start=len(doc.element.body)
     doc.add_heading('출처 및 계산 기준',1)
-    doc.add_paragraph('수치의 산식·기준일·집계범위는 CI Studio의 저장된 근거와 연결됩니다. 원문 미확인, 추정, 해석은 확인된 사실과 구분해야 합니다.')
+    doc.add_paragraph('수치의 산식·기준일·집계범위는 ARGUS의 저장된 근거와 연결됩니다. 원문 미확인, 추정, 해석은 확인된 사실과 구분해야 합니다.')
     for s in sources:
         p=doc.add_paragraph(f'[{s["id"]}] {s["provider"]}, ')
         hyperlink(p,s['title'],s['url'])

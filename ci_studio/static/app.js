@@ -97,7 +97,7 @@ async function reportHome(){
   panel('새 보고서',`<div class="panel-body">
    <div class="report-form"><label>시작 연도<input type="number" id="report-start" value="${filingStartYear(years)}" min="2015" max="2100"></label>
    <label>종료 연도<input type="number" id="report-end" value="${years}" min="2015" max="2100"></label>
-   <label>보고서 양식<select id="report-template">${options}<option value="">CI Studio 기본</option></select></label></div>
+   <label>보고서 양식<select id="report-template">${options}<option value="">ARGUS 기본</option></select></label></div>
    <div class="toolbar"><h3>보고서 항목</h3><span id="section-count" class="pill blue">${(templates[0]?.sections||sections).length}개 항목</span>
    <button class="quiet" data-action="select-sections">전체 선택</button></div>
    <div id="report-section-options" class="report-checklist">${(templates[0]?.sections||sections.map(([key,title])=>({key,title}))).map(item=>
@@ -589,7 +589,7 @@ async function downloadWorkspaceBackup(selected){
 }
 
 function workspaceRestoreDialog(){
- showModal('작업공간 복원','<p>CI Studio에서 내려받은 8MB 이하의 백업 파일을 선택하십시오. 복원된 보고서는 기존 보고서와 별도로 열립니다.</p><label>파일<input id="workspace-backup-file" type="file" accept=".gz,application/gzip"></label>','복원',async()=>{
+ showModal('작업공간 복원','<p>ARGUS 또는 이전 CI Studio에서 내려받은 8MB 이하의 백업 파일을 선택하십시오. 복원된 보고서는 기존 보고서와 별도로 열립니다.</p><label>파일<input id="workspace-backup-file" type="file" accept=".gz,application/gzip"></label>','복원',async()=>{
   const file=$('#workspace-backup-file').files[0];
   if(!file||file.size>8e6)throw Error('8MB 이하의 백업 파일을 선택하십시오.');
   const response=await fetch('/api/workspace/restore',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
