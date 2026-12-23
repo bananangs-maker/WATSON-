@@ -15,3 +15,56 @@
 .v2-inputs{display:flex;flex-wrap:wrap;align-items:end;gap:10px}
 .v2-inputs input{max-width:160px}
 .v2-narrative{white-space:pre-wrap;font-size:14px;line-height:1.8;padding:14px 0}
+
+/* ARGUS: consistent panel grid, field baselines and compact data-first screens. */
+:root{--argus-line:var(--line,#dce4ec)}
+.sidebar nav{padding-top:4px}
+.nav-item{min-height:44px;margin:2px 0;font-size:13px}
+.nav-divider{margin:14px 16px;border-top:1px solid var(--argus-line)}
+.topbar{min-height:60px}
+.filter-company{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);max-width:680px;gap:12px}
+.filter-company>*{width:100%}
+.filter-period{display:grid;grid-template-columns: minmax(132px,1.4fr) repeat(5,minmax(74px,1fr)) minmax(112px,1.2fr) minmax(85px,auto);gap:10px;align-items:end}
+.filterbar label{font-size:12px;line-height:1.4;gap:6px}
+.filterbar .filter-period input[type=number]{width:100%}
+.filter-period .check{font-size:11px;white-space:nowrap;justify-content:center}
+.filterbar select,.filterbar input:not([type=checkbox]),.filterbar button{min-height:40px;height:40px}
+.heading{margin-bottom:16px;align-items:center;gap:16px}
+.heading h1{font-size:clamp(23px,2vw,30px);line-height:1.25;margin:0}
+.heading p{margin:5px 0 0;font-size:13px;line-height:1.4}
+.heading-actions{align-self:center}
+.heading-actions .v2-controls{margin:0;gap:6px;justify-content:flex-end}
+.v2-tabs{margin:0 0 16px;gap:4px;padding:0 0 8px;border-color:var(--argus-line)}
+.v2-tabs button,.v2-controls button{height:34px;min-height:34px;font-size:12px;white-space:nowrap;padding-inline:11px}
+.v2-controls{margin:10px 0 14px}
+.v2-tabs .selected,.v2-controls .selected{background:#1247de;border-color:#1247de;color:#fff}
+.v2-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:16px 0 22px;align-items:stretch}
+.v2-card{display:flex;flex-direction:column;background:var(--white,#fff);border:1px solid var(--argus-line);border-radius:3px;padding:16px;min-width:0}
+.v2-card-head{min-height:28px;align-items:flex-start;margin-bottom:12px}
+.v2-card h3{font-size:14px;font-weight:600;line-height:1.4;margin:0;overflow-wrap:anywhere}
+.v2-card .chart{width:100%;height:auto;max-height:none;display:block;overflow:hidden}
+.v2-card .empty{min-height:clamp(152px,15vw,226px);display:grid;place-content:center;padding:16px;text-align:center;background:transparent}
+.v2-card .empty strong{font-size:13px;margin:0;color:var(--muted);letter-spacing:0}
+.v2-card .legend{gap:7px 14px;font-size:11px;line-height:1.4;min-height:32px;margin:8px 0}
+.v2-card .legend span{max-width:100%;overflow-wrap:anywhere}
+.v2-card .table-wrap{max-width:100%;overflow-x:auto}
+.v2-card .v2-values{margin-top:auto;border-top:1px solid var(--argus-line)}
+.v2-card .v2-foot{font-size:11px;margin:0;border-top:1px solid var(--argus-line)}
+.v2-foot summary,.v2-values summary{padding:8px 0;font-size:11px;cursor:pointer}
+.v2-foot p{line-height:1.5;margin:5px 0}
+.v2-proof summary{font-size:12px}
+.v2-preparation{display:flex;gap:10px;align-items:center;font-size:12px;color:var(--muted);min-height:30px;margin:0 0 12px}
+.v2-preparation[hidden]{display:none}
+.v2-preparation button{font-size:11px;padding:5px 9px;min-height:28px}
+.v2-sync-dot{display:inline-block;width:7px;height:7px;background:#1247de;border-radius:50%;animation:argus-pulse 1.5s infinite}
+@keyframes argus-pulse{50%{opacity:.35}}
+.v2-category label{display:flex;flex-direction:row;align-items:center;gap:8px}
+.v2-category select{min-height:34px;max-width:100%;font-size:12px}
+.v2-inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));align-items:end}
+.v2-inputs input,.v2-inputs select{width:100%;max-width:none;min-width:0;height:36px}
+.v2-inputs button{height:36px}
+[data-theme=dark] .v2-card{background:#191f29;border-color:#364153}
+@media(min-width:1720px){.v2-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:1280px){.filter-period{grid-template-columns:repeat(4,minmax(0,1fr))}.filter-period .check{justify-content:flex-start}}
+@media(max-width:1000px){.heading-actions .v2-controls{justify-content:flex-start}.v2-grid{grid-template-columns:1fr}}
+@media(max-width:760px){.filter-company{grid-template-columns:1fr}.filter-period{grid-template-columns:repeat(2,minmax(0,1fr))}.filter-period .filter-date{grid-column:1/-1}.v2-card{padding:12px}.v2-tabs{gap:5px}.heading{align-items:flex-start}.heading-actions .v2-controls{justify-content:flex-start}.v2-grid{gap:12px}}

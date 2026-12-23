@@ -4,6 +4,7 @@ Never assume the quarter or cumulative basis from a table heading alone.
 from . import store, filing_analysis, disclosure_detail
 from .finance import div, shift
 from .v2_analysis import period_end
+from .note_analysis import UNITS
 from datetime import date
 
 def interim_breakdown(cid,as_of,year,quarter,period,scope,demo,start_year):
@@ -15,15 +16,17 @@ def interim_breakdown(cid,as_of,year,quarter,period,scope,demo,start_year):
     keys=('segment','product','geography')
     # Include previous annual and interim points needed for exact TTM arithmetic.
     for q in range(1,5):
-        notes,_,_,_=filing_analysis.load_evidence(facts,docs,range(start_year-1,year+1),q,scope)
+        notes,_,reports,_=filing_analysis.load_evidence(facts,docs,range(start_year-1,year+1),q,scope)
         for y,ns in notes.items():
             if period_end(y,q)>cutoff or (y,q)>(year,quarter):continue
             candidates=disclosure_detail.business_candidates(ns,y)
             raw=fin.report(y,q,'ytd')
+            if reports.get(y):
+                candidates=disclosure_detail.add_report_breakdown(candidates,disclosure_detail.business_report_candidates(reports[y],y),y,raw['values'])
             for key in keys:
                 chosen=disclosure_detail.select_breakdown(candidates,key,y,raw['values'])
                 if not chosen or not chosen['reconciled'] or chosen['gross']:continue
-                item={'basis':chosen['basis'],'rows':{k:disclosure_detail.register(evidence,k+' 매출',c) for k,c in chosen['revenue'].items()},
+                item={'basis':chosen['basis'],'rounding':UNITS.get(chosen['total'].get('original_unit'),1),'rows':{k:disclosure_detail.register(evidence,k+' 매출',c) for k,c in chosen['revenue'].items()},
                       'total':disclosure_detail.register(evidence,'매출 합계',chosen['total'])}
                 snapshots[key,y,q]=item
     def arithmetic(parts,expected):
@@ -34,7 +37,7 @@ def interim_breakdown(cid,as_of,year,quarter,period,scope,demo,start_year):
             return {'value':sum(c['value']*sign for c,sign in cells),'evidence_ids':list(dict.fromkeys(e for c,_ in cells for e in c['evidence_ids']))}
         rows={k:combined([(s['rows'][k],sign) for s,sign in parts]) for k in base['rows']}
         total=combined([(s['total'],sign) for s,sign in parts])
-        if abs(total['value']-expected)>max(1,abs(expected)*.00001):return None
+        if abs(total['value']-expected)>max(1,sum(s.get('rounding',1) for s,_ in parts)):return None
         return {'basis':base['basis'],'rows':rows,'total':total}
     groups=[]
     for key,label in zip(keys,('영업부문','제품·사업별 매출','지역별 매출')):

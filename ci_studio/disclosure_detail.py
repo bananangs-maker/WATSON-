@@ -679,3 +679,90 @@ def operations(notes, statements, reports, totals_evidence, evidence, scope='CFS
         data.append({'year': year, 'rd': research, 'rd_ratio_verified': ratio_ok, 'rd_ratio_scope': ratio_basis, 'production': output,
                      'collected': bool(notes.get(year)), 'sources': sorted({note['document_id'] for note in notes.get(year, [])})})
     return data
+
+
+def business_report_candidates(notes, year):
+    """Explicit sales tables in II. 사업의 내용, including merged domestic/export rows.
+
+    Current-period product tables may omit a year column. The receipt supplies
+    the period, and the result must later reconcile to that period's revenue.
+    """
+    candidates={}
+    for note in notes:
+        for t in note['tables']:
+            if t.get('layout'):continue
+            grid=t.get('expanded_rows') or t['rows']
+            if not grid:continue
+            h=t.get('header_rows') or next((i for i,r in enumerate(grid) if any(number(x) is not None for x in r[1:])),0)
+            if not 0<h<len(grid):continue
+            headers=[''.join(dict.fromkeys(clean(r[i]) for r in grid[:h] if i<len(r))) for i in range(len(grid[0]))]
+            unit_matches=MONEY_UNIT.findall(t.get('context','')+' '+' '.join(' '.join(r) for r in grid[:h]))
+            if not unit_matches:continue
+            unit=unit_matches[-1]
+            # Explicit product/business sales and total, not purchase/capacity tables.
+            name_col=next((i for i,a in enumerate(headers) if a in ('사업부문','품목','제품','제품명')),None)
+            sale_cols=[i for i,a in enumerate(headers) if a in REVENUE]
+            if name_col is not None and len(sale_cols)==1 and any('비율' in a or '비중' in a for a in headers):
+                col=sale_cols[0];cells={};invalid=False
+                for i in range(h,len(grid)):
+                    if max(col,name_col)>=len(grid[i]):continue
+                    n=account(grid[i][name_col]);c=note_cell(note,t,grid,i,col,year,unit)
+                    if not n and c is None:continue
+                    if TOTAL.fullmatch(n):n='합계'
+                    if not n or c is None or n in cells:invalid=True;break
+                    cells[n]=c
+                if not invalid and '합계' in cells and len(cells)>1:
+                    candidates['product',year,note['document_id'],t['locator'],'공시 제품·사업별 매출']={'revenue':cells}
+
+            # Domestic/export rows are repeated at the consolidated total in
+            # some filings. Select that block exclusively and sum its leaves.
+            if not (any('사업부문' in a for a in headers) and any('매출유형' in a for a in headers)):continue
+            year_cols=[]
+            terms=[]
+            for col,a in enumerate(headers):
+                m=re.fullmatch(r'제(\d+)기(?:[반분]기)?',a)
+                if m:terms.append((col,int(m[1])))
+                else:
+                    yy=period_of(a,year)
+                    if yy is not None and yy in (year,year-1,year-2):year_cols.append((col,yy))
+            if not year_cols and terms and [v for _,v in terms]==list(range(terms[0][1],terms[0][1]-len(terms),-1)):
+                year_cols=[(c,year-(terms[0][1]-v)) for c,v in terms]
+            for col,yy in year_cols:
+                if yy<year-2:continue
+                selected=[(i,r) for i,r in enumerate(grid[h:],h) if r and TOTAL.fullmatch(account(r[0]))]
+                if not selected:continue
+                leaves=defaultdict(list);total=None;invalid=False
+                for i,r in selected:
+                    if col>=len(r):invalid=True;break
+                    labels=[account(x) for x in r[1:col]]
+                    cats=set(a for a in labels if a in ('내수','국내','수출','해외'))
+                    if cats:
+                        if len(cats)!=1:invalid=True;break
+                        label='내수' if next(iter(cats)) in ('내수','국내') else '수출'
+                        c=note_cell(note,t,grid,i,col,yy,unit,nil=True)
+                        if c is None:invalid=True;break
+                        leaves[label].append(c)
+                    elif any(TOTAL.fullmatch(a) for a in labels):
+                        if total is not None:invalid=True;break
+                        total=note_cell(note,t,grid,i,col,yy,unit)
+                if invalid or total is None or set(leaves)!= {'내수','수출'}:continue
+                cells={'합계':total}
+                for label,parts in leaves.items():
+                    cells[label]=parts[0]|{'value':sum(c['value'] for c in parts),
+                      'raw':' + '.join(c['raw'] for c in parts),
+                      'locator':' + '.join(c['locator'] for c in parts),'components':parts}
+                if close_amount(sum(c['value'] for a,c in cells.items() if a!='합계'),total['value'],[total,*[p for pp in leaves.values() for p in pp]]):
+                    candidates['geography',yy,note['document_id'],t['locator'],'공시 내수·수출 구분']={'revenue':cells}
+    return candidates
+
+
+def add_report_breakdown(primary, secondary, year, totals):
+    """Prefer a fully reconciled note; use report tables only as verified fallback."""
+    out=dict(primary)
+    for group in ('product','geography'):
+        original=select_breakdown(primary,group,year,totals)
+        other=select_breakdown(secondary,group,year,totals)
+        if other and other['reconciled'] and not (original and original['reconciled']):
+            out={k:v for k,v in out.items() if not (k[0]==group and k[1]==year)}
+            out.update({k:v for k,v in secondary.items() if k[0]==group and k[1]==year})
+    return out

@@ -184,7 +184,9 @@ def build(cid,as_of,year,quarter,period,scope,demo,start_year):
         er={k:sorted({a[1] for (m,yy,qq,b),a in extra.items() if m==k and yy in (y,y-1)}) for k in EXTRA}
         sources=sorted(set(r['source_ids'])|{x for ids in er.values() for x in ids})
         # Financials from public information only; market price as of report period end.
-        rows.append({'year':y,'quarter':q,'label':str(y) if period=='annual' else f'{y}.{q*3:02d}',
+        tv=v if period in ('annual','ttm') else raw(y,q,'ttm')[1]
+        valuation={k:tv.get(k) if end<=cutoff else None for k in ('parent_income','revenue','cfo','ebitda')}
+        rows.append({'year':y,'quarter':q,'label':str(y) if period=='annual' else f'{y}.{q*3:02d}','valuation_inputs':valuation,
                      'date':end.isoformat(),'values':v,'source_ids':sources,'transitions':transitions,
                      'market':None,'period_status':'기준일 이후' if end>cutoff else '확인' if any(x is not None for x in v.values()) else '미수집'})
     return {'rows':rows,'metrics':METADATA,'period':period,'scope':scope,'as_of':as_of,
@@ -198,9 +200,9 @@ def merge_market(data,quotes):
         row['market']=q;v.update({k:q.get(k) for k in ('market_cap','close','open','high','low','volume','turnover','shares','daily_change')})
         cap=v['market_cap']
         v['pbr']=div(cap,v['parent_equity'])
-        if data['period'] in ('annual','ttm'):
-            v['per']=div(cap,v['parent_income']);v['psr']=div(cap,v['revenue']);v['pcr']=div(cap,v['cfo'])
-            v['ev']=plus(cap,v['net_debt']);v['ev_ebitda']=div(v['ev'],v['ebitda'])
+        trailing=row.get('valuation_inputs',v if data['period'] in ('annual','ttm') else {})
+        v['per']=div(cap,trailing.get('parent_income'));v['psr']=div(cap,trailing.get('revenue'));v['pcr']=div(cap,trailing.get('cfo'))
+        v['ev']=plus(cap,v.get('net_debt'));v['ev_ebitda']=div(v['ev'],trailing.get('ebitda'))
         previous=old.get((row['year']-1,row['quarter']))
         v['price_return']=div(minus(v['close'],previous),previous,100)
         old[row['year'],row['quarter']]=v['close']

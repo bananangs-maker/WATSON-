@@ -17,7 +17,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.8-v2-rd'
+VERSION='filings-2.9-argus-business'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -484,7 +484,14 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     detail={'risk_observations':{'going_concern':continuity}}
     if quarter==4 and period in ('annual','ttm','ytd'):
         annual_values={row['year']:row['values'] for row in series}
-        breakdowns={y:disclosure_detail.business_candidates(ns,y) for y,ns in notes_by_year.items()}
+        breakdowns={}
+        for y in set(notes_by_year)|set(business_by_year):
+            primary=disclosure_detail.business_candidates(notes_by_year.get(y,[]),y)
+            secondary=disclosure_detail.business_report_candidates(business_by_year.get(y,[]),y)
+            for yy in (y,y-1,y-2):
+                if yy in annual_values:
+                    primary=disclosure_detail.add_report_breakdown(primary,secondary,yy,annual_values[yy])
+            breakdowns[y]=primary
         detail['business']=disclosure_detail.breakdown_series(breakdowns,annual_values,fact_evidence,evidence)
         detail['cash_details']=disclosure_detail.cash_details(notes_by_year,statements_by_year,annual_values,
                                                               {d['id']:d for d in docs},fact_evidence,evidence)

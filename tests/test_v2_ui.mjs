@@ -25,3 +25,20 @@ test('empty employee and dividend results render honest empty state',()=>{
  assert.match(js("v2Staff({},null)"),/수치 미확인/);
  assert.match(js("v2Shareholder({})"),/수치 미확인/);
 });
+test('dashboard navigation excludes retired pages but preserves analysis tabs',()=>{
+ assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-finance','v2-fundamental','v2-valuation']);
+ assert.equal(js('V2_TABS["v2-business"].length'),8);
+ const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
+ const html=fs.readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
+ assert.doesNotMatch(app.match(/const menus=.*?;/s)[0],/v2-shareholder|v2-stock|v2-integrations/);
+ assert.doesNotMatch(app,/dataStatusCard\(\)|OpenDART 키 적용/);
+ assert.doesNotMatch(html,/공시 원문과 수치를 확인하는|모든 판단에는 출처와 기준일/);
+});
+test('prepare target follows menu, not provider configuration',()=>{
+ js("state.route='v2-business';v2State.tabs['v2-business']='사업부문'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['business']);
+ js("v2State.tabs['v2-business']='업황'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),[]);
+ js("state.route='v2-valuation'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['market']);
+});
