@@ -90,7 +90,7 @@ def comparable_operations(companies, year):
         if not ops:
             continue
         for row in ops['production']:
-            if row['basis']!='생산량 ÷ 생산능력' or row.get('item_kind') not in ('품목','제품'):
+            if row['basis']!='생산량 ÷ 생산능력' or row.get('item_kind') not in ('품목','제품') or row.get('site') or '불일치' in row.get('status','') or row.get('total'):
                 continue
             label=' '.join(normalize('NFKC',row['product']).casefold().split())
             if '등' in label or ' 외' in label or label in ('chemical','케미칼','기타','합계'):

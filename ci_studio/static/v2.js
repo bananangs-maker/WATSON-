@@ -109,11 +109,30 @@ function v2Operations(data,tab){
   v2Card('연구개발비 구성',labels,[rd('rd_total','억원'),rd('rd_personnel','억원'),rd('rd_materials','억원'),rd('rd_depreciation','억원'),rd('rd_subsidy','억원')],'bar','보조금은 공시 표시 부호 그대로')+
   v2Card('회계처리: 비용화·자산화',labels,[rd('rd_expense','억원'),rd('rd_capitalized','억원')],'bar')+'</div>'+panel('연구개발비 원문',table(['연도','항목','공시값','근거'],years.flatMap(y=>Object.entries(y.rd).map(([k,r])=>[esc(y.year),esc(data.rd_labels?.[k]||k),esc(v2Amount(r.value,k==='rd_ratio'?'%':'원')),v2Evidence(r,data)])),true));
  }
- const names=[...new Set(years.flatMap(y=>y.production.filter(r=>r.metric==='가동률').map(r=>r.branch+' · '+r.product+' / '+r.basis)))];
- const usage=names.map(name=>({name,unit:'%',values:years.map(y=>y.production.find(r=>r.branch+' · '+r.product+' / '+r.basis===name&&r.metric==='가동률')?.value??null)}));
- const combos=[...new Set(years.flatMap(y=>y.production.map(r=>r.branch+' · '+r.product)))];
- return '<div class="v2-grid">'+v2Card('부문별 가동률 추이 (연간)',labels,usage,'line')+combos.map(name=>{let metrics=[...new Set(years.flatMap(y=>y.production.filter(r=>r.branch+' · '+r.product===name).map(r=>r.metric+' / '+r.unit+' / '+r.basis)))];return v2Card(name+' 가동률·생산능력',labels,metrics.map(m=>({name:m.split(' / ')[0]+' · '+m.split(' / ')[2],unit:m.split(' / ')[1],values:years.map(y=>y.production.find(r=>r.branch+' · '+r.product===name&&r.metric+' / '+r.unit+' / '+r.basis===m)?.value??null)})),'bar')}).join('')+'</div>'+panel('생산 공시 원문',table(['연도','부문','품목','지표','기준','수치','근거'],years.flatMap(y=>y.production.map(r=>[esc(y.year),esc(r.branch),esc(r.product),esc(r.metric),esc(r.basis),esc(v2Amount(r.value,r.unit)),v2Evidence(r,data)])),true));
+ return v2Production(data);
 }
+function v2Production(data){
+ const years=data.production_series??data.operations??[],labels=years.map(y=>String(y.year));
+ const key=r=>JSON.stringify([r.branch,r.product,r.site||'']);
+ const main=r=>r.method!=='대체 공시';
+ const all=years.flatMap(y=>y.production||[]),primary=all.filter(main);
+ const groups=new Map(primary.map(r=>[key(r),r]));
+ const names=new Map([...groups].map(([k,r])=>[k,[r.branch,r.product!==r.branch&&([...groups.values()].filter(x=>x.branch===r.branch&&(x.site||'')===(r.site||'')).length>1)?r.product:'',r.site].filter(Boolean).join(' · ')]));
+ const get=(y,k,metric,unit)=>y.production?.find(r=>main(r)&&key(r)===k&&r.metric===metric&&(!unit||r.unit===unit))?.value??null;
+ const ratios=[...groups].filter(([k])=>primary.some(r=>key(r)===k&&r.metric==='가동률')).map(([k])=>({name:names.get(k),unit:'%',values:years.map(y=>get(y,k,'가동률','%'))}));
+ const basis=esc(data.production_basis||'연간 공시 기준'),cards=[];
+ if(ratios.length)cards.push(v2Card('부문·사업소별 가동률 · 공시 기간',labels,ratios,'line',basis));
+ for(const [k,r] of groups){
+  if(r.total||r.branch==='합계')continue;
+  const metrics=[...new Map(primary.filter(x=>key(x)===k).map(x=>[JSON.stringify([x.metric,x.unit]),x])).values()];
+  if(!metrics.length)continue;
+  cards.push(v2Card(names.get(k)+' 가동률·생산능력',labels,metrics.map(m=>({name:m.metric,unit:m.unit,values:years.map(y=>get(y,k,m.metric,m.unit))})),'bar',basis));
+ }
+ const raw=years.flatMap(y=>(y.production||[]).map(r=>[esc(y.year),esc(r.branch),esc(r.product),esc(r.site||'—'),esc(r.metric),esc(v2Amount(r.value,r.unit)),r.calculated!=null&&r.metric==='가동률'?esc(v2Amount(r.calculated,'%')):'—',esc(r.method||'공시'),esc(r.report_scope==='CFS'?'연결':r.report_scope==='OFS'?'별도':'미명시'),esc(r.status||r.basis),v2Evidence(r,data)]));
+ return (cards.length?'<div class="v2-grid">'+cards.join('')+'</div>':empty('생산·가동률 공시 미확인',''))+
+ panel('생산 공시 데이터 · '+(data.production_basis||'연간'),table(['기준기간','사업부문','품목','사업소','지표','수치','검산 가동률','구분','공시 범위','확인 상태','근거'],raw,true));
+}
+
 const V2_FIELDS={
  employees:{fo_bbm:'사업부문',sexdstn:'성별',sm:'인원수',rgllbr_co:'정규직',cnttk_co:'기간제',avrg_cnwk_sdytrn:'평균근속',fyer_salary_totamt:'급여 총액',jan_salary_am:'평균 급여',rm:'비고'},
  executives:{nm:'성명',sexdstn:'성별',ofcps:'직위',rgist_exctv_at:'등기 여부',fte_at:'상근 여부',chrg_job:'담당업무'},
@@ -273,6 +292,7 @@ function v2PrepareKind(){
  const route=state.route,tab=v2State.tabs[route]||V2_TABS[route]?.[0];
  if(route==='v2-business'){
   if(tab==='업황')return ['industry'];
+  if(tab==='가동률')return ['production'];
   if(tab==='임직원')return ['staff'];
   if(tab==='자회사·출자')return ['investments'];
   if(tab==='사업의 내용')return ['narrative'];

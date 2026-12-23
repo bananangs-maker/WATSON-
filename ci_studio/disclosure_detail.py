@@ -676,6 +676,11 @@ def operations(notes, statements, reports, totals_evidence, evidence, scope='CFS
             if cell:
                 output.append({'branch': branch, 'product': product, 'metric': metric, 'basis': basis, 'unit': unit, 'item_kind': item_kind,
                                **register(evidence, product + ' ' + metric, cell)})
+        from .production import extract as extract_production, scope_of as production_scope
+        modern=extract_production(notes.get(year,[]),year,4,scope,evidence,statements.get(year,[]))
+        # Rather than allowing the old two-column key to collapse multiple sites,
+        # prefer site-aware production points from this year's original report.
+        if modern or production_scope(notes.get(year,[])) not in (None,scope):output=modern
         data.append({'year': year, 'rd': research, 'rd_ratio_verified': ratio_ok, 'rd_ratio_scope': ratio_basis, 'production': output,
                      'collected': bool(notes.get(year)), 'sources': sorted({note['document_id'] for note in notes.get(year, [])})})
     return data

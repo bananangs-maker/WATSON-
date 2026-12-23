@@ -119,7 +119,7 @@ def filing_blocks(analysis):
             rd_rows.append([str(item['year']),analysis['rd_labels'][key],quoted(point,scale),unit])
             rd_refs.extend(point['evidence_ids'])
         for point in item['production']:
-            production_rows.append([str(item['year']),point['branch']+' / '+point['product'],
+            production_rows.append([str(item['year']),' / '.join(dict.fromkeys(v for v in (point['branch'],point['product'],point.get('site')) if v)),
                                     point['metric'],quoted(point,1),point['unit'],point['basis']])
             production_refs.extend(point['evidence_ids'])
     production_headers=['연도','사업·품목','항목','수치','단위','측정 기준']

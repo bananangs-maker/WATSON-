@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto
+from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -140,6 +140,12 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
         result['business']=interim['business'];result['evidence']=(result['evidence'] or {})|interim['evidence']
         result['note']='사업별 매출: 누적·분기·TTM 재무 합계 및 분류 대조 통과값만 표시. 생산·연구개발은 검증된 연간 자료 기준.'
     else:result['note']='검증된 연간 공시 비교'
+    # Production uses the exact reporting period; it is not dependent on financial
+    # ratios, and cumulative interim reports must never be called single quarters.
+    if not demo:
+        prod=production.series(cid,as_of,year,quarter,period,scope,start_year,demo)
+        result['production_series']=prod['points'];result['production_basis']=prod['basis']
+        result['evidence']|=prod['evidence']
     return result
 
 async def collect_disclosures(ctx,c,kind):
@@ -364,7 +370,7 @@ async def prepare_filing_data(ctx,kind):
                     if result.get('basis')=='audit':continue
                 if not receipt or receipt[:8]>ctx.as_of.strftime('%Y%m%d'):continue
                 if kind in ('business','narrative'):
-                    headings=BUSINESS_SECTIONS if kind=='narrative' else ('주요제품및서비스','매출및수주상황','원재료및생산설비','주요계약및연구개발활동') if q==4 else ('주요제품및서비스','매출및수주상황')
+                    headings=BUSINESS_SECTIONS if kind=='narrative' else ('주요제품및서비스','매출및수주상황','원재료및생산설비','주요계약및연구개발활동') if q==4 else ('주요제품및서비스','매출및수주상황','원재료및생산설비')
                     section=await client.business_sections(ctx.company_id,y,receipt,ctx.scope,q,headings)
                     count+=len(section['document_ids'])
                     errors.extend(f'{y}.{q*3:02d} {x}' for x in section['gaps'])
@@ -380,6 +386,34 @@ async def prepare_filing_data(ctx,kind):
                 errors.append(f'{y}.{q*3:02d} {e}')
     return {'collected':count,'errors':errors}
 
+async def collect_production(ctx):
+    actual(ctx)
+    client=DartClient();count=0;errors=[]
+    logger=logging.getLogger('uvicorn.error')
+    # Direct periodic-report discovery; no need to re-collect the financial
+    # statements simply to access the manufacturing section.
+    c=store.company(ctx.company_id)
+    if not c.get('corp_code'):
+        await client.ensure_catalog();c=store.company(ctx.company_id)
+    if not c.get('corp_code'):return {'collected':0,'errors':['기업 고유번호 미확인']}
+    for y,q in prepare_periods(ctx,'production'):
+        if y<ctx.start_year:continue
+        if q==4 and date(y+1,1,1)>ctx.as_of:continue
+        try:
+            filing=await client.periodic_filing(c['corp_code'],y,q,ctx.as_of.strftime('%Y%m%d'))
+            if not filing:continue
+            receipt=str(filing.get('rcept_no',''))
+            if not re.fullmatch(r'\d{14}',receipt) or receipt[:8]>ctx.as_of.strftime('%Y%m%d'):continue
+            result=await client.business_sections(ctx.company_id,y,receipt,ctx.scope,q,(production.SECTION,))
+            count+=len(result['document_ids'])
+            errors.extend(f'{y}.{q*3:02d} {e}' for e in result['gaps'])
+            logger.info('ARGUS production %s %s Q%s source=%s',ctx.company_id,y,q,len(result['document_ids']))
+        except DartUnavailable as e:
+            errors.append(str(e));break
+        except (DartError,ValueError) as e:
+            errors.append(f'{y}.{q*3:02d} {e}')
+    return {'collected':count,'errors':errors}
+
 async def prepare_data(ctx,kind):
     if kind=='market':
         # Market prices and monetary denominators are independent; retain partial results.
@@ -390,6 +424,7 @@ async def prepare_data(ctx,kind):
         return {'collected':financial['collected']+market['collected'],
                 'errors':financial['errors']+market['errors']}
     if kind=='industry':return await collect_industry(ctx)
+    if kind=='production':return await collect_production(ctx)
     if kind=='narrative':
         async with PREPARE_LOCK:
             c=store.company(ctx.company_id)
@@ -405,10 +440,10 @@ async def prepare_data(ctx,kind):
     return await prepare_filing_data(ctx,kind)
 
 @router.post('/prepare/{kind}')
-async def prepare(kind:Literal['financial','market','business','narrative','staff','investments','industry'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
+async def prepare(kind:Literal['financial','market','business','narrative','staff','investments','industry','production'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry') else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,finished_at FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:
@@ -419,6 +454,29 @@ async def prepare(kind:Literal['financial','market','business','narrative','staf
             if datetime.now(timezone.utc)-finished<timedelta(hours=6):
                 return {'job_id':existing['id'],'status':existing['status']}
     return job_start(tasks,operation,prepare_data,ctx,kind)
+
+async def probe_production_services():
+    logger=logging.getLogger('uvicorn.error')
+    if db.setting('v2_production_probe_v1') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    remember('v2_production_probe_v1',True)
+    today=date.today();y=today.year-1 if today.month>=4 else today.year-2
+    try:
+        for year,q in [(y,4),(today.year,1),(today.year,2),(today.year,3)]:
+            if q==4 and date(year+1,1,1)>today or v2_analysis.period_end(year,q)>today:continue
+            ctx=Context(company_id='enchem',as_of=today,year=year,quarter=q,period='annual' if q==4 else 'quarter',scope='CFS',start_year=year)
+            c=store.company(ctx.company_id)
+            client=DartClient()
+            if not c.get('corp_code'):
+                await client.ensure_catalog();c=store.company(ctx.company_id)
+            filing=await client.periodic_filing(c['corp_code'],year,q,today.strftime('%Y%m%d'))
+            if not filing:continue
+            report=await client.business_sections(ctx.company_id,year,filing['rcept_no'],ctx.scope,q,(production.SECTION,))
+            data=await asyncio.to_thread(production.series,'enchem',today,year,q,ctx.period,'CFS',year,False)
+            point=next((p for p in data['points'] if p['date']==str(v2_analysis.period_end(year,q))),{})
+            rates=[(p['branch'],p['site'],p['value'],p['status']) for p in point.get('production',[]) if p['metric']=='가동률']
+            logger.info('ARGUS production probe enchem %s Q%s sections=%s rates=%s',year,q,len(report['document_ids']),rates)
+    except Exception as e:
+        logger.warning('ARGUS production probe failed (%s)',type(e).__name__)
 
 async def probe_detail_services():
     logger=logging.getLogger('uvicorn.error')

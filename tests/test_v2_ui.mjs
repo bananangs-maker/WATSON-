@@ -47,3 +47,10 @@ test('report preserves spans, tables, and escapes external content',()=>{
  const markup=js("v2ReportBlocks([{type:'paragraph',text:'<script>'},{type:'table',rows:[[{text:'품목',header:true,rowSpan:2,colSpan:1}],[{text:'전해액'}]]}])");
  assert.match(markup,/&lt;script&gt;/);assert.match(markup,/<th rowspan="2" colspan="1">품목/);assert.match(markup,/전해액/);assert.doesNotMatch(markup,/<script>/)
 });
+
+test('production series distinguishes sites and shows discrepancies with source references',()=>{
+ const markup=js("v2Production({production_basis:'각 정기보고서 공시 기간 기준',production_series:[{year:'2025',production:[{branch:'전해액',product:'전해액',site:'국내',metric:'가동률',unit:'%',value:3.47,method:'공시',status:'검산 일치',calculated:3.47,report_scope:'CFS',evidence_ids:['D1']},{branch:'전해액',product:'전해액',site:'해외',metric:'가동률',unit:'%',value:10.19,method:'공시',status:'원문 수치 불일치',calculated:10.02,report_scope:'CFS',evidence_ids:['D2']}]}],evidence:{D1:{document_id:1},D2:{document_id:2}}})");
+ assert.match(markup,/전해액 · 국내/);assert.match(markup,/전해액 · 해외/);assert.match(markup,/원문 수치 불일치/);assert.match(markup,/10.02/);assert.match(markup,/각 정기보고서 공시 기간 기준/);assert.match(markup,/source2/);
+ js("state.route='v2-business';v2State.tabs['v2-business']='가동률'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['production']);
+});
