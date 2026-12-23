@@ -228,7 +228,7 @@ async function v2Integrations(){const data=await api('/api/v2/integrations');ret
 function summaryRisk(r){
  const urgent=r.headline?.label||r.grade||'미확인';
  const events=(r.signals||[]).sort((a,b)=>b.severity-a.severity).slice(0,3);
- return panel('재무위험 현황','<div class="summary-risk"><div><span class="small muted">위험등급</span><div class="summary-risk-grade">'+gradeBadge(r.grade||'평가 유보')+'</div><strong>'+esc(urgent)+'</strong> '+(r.headline?.document_id?sourceBtn(r.headline.document_id):'')+'</div><div><span class="small muted">확인된 위험 신호</span>'+ (events.length?'<ul>'+events.map(e=>'<li>'+esc(e.title||e.label||e.code)+'</li>').join('')+'</ul>':'<p>확인된 신호 없음</p>')+'</div></div>','<button data-route="risk">재무위험 상세</button><button data-route="v2-debt">채무상환 위험</button>');
+ return panel('재무위험 현황','<div class="summary-risk"><div><span class="small muted">위험등급</span><div class="summary-risk-grade">'+debtGrade(r.integrated_grade||r.grade||'평가 유보')+'</div><strong>'+esc(urgent)+'</strong> '+(r.debt_intelligence?.bands?.[0]?.cash_gap!=null?'<p>30일 공시 확인분 부족액: '+esc(debtMoney(r.debt_intelligence.bands[0].cash_gap))+'</p>':'')+(r.headline?.document_id?sourceBtn(r.headline.document_id):'')+'</div><div><span class="small muted">확인된 위험 신호</span>'+ (events.length?'<ul>'+events.map(e=>'<li>'+esc(e.title||e.label||e.code)+'</li>').join('')+'</ul>':'<p>확인된 신호 없음</p>')+'</div></div>','<button data-route="risk">재무위험 상세</button>');
 }
 function summaryBusiness(data){
  const groups=['segment','geography'].map(key=>data.business?.find(g=>g.key===key)).filter(Boolean);
@@ -366,3 +366,4 @@ async function v2AutoPrepare(refresh=false,context=v2Context(),kinds=v2PrepareKi
  if(error)throw error.reason;
  return results.map(r=>r.value);
 }
+

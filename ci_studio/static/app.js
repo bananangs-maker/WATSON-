@@ -6,11 +6,11 @@ const colors=['#1557e8','#6c7a92','#8ba7dc','#222c3e','#aab4c5','#ced8eb'];
 const sections=[['overview','기업 개요'],['business','사업 현황'],['financial','재무 현황'],['rd','연구개발 역량'],
  ['technology','기술 경쟁력'],['quality','품질·분석 역량'],['trends','주요 사업동향'],['risks','잠재 위험요인'],
  ['comparison','경쟁력 비교'],['implications','재원산업 경영 시사점']];
-const menus=[['v2-summary','기업 요약','grid'],['v2-business','사업정보','building'],['v2-finance','재무정보','bars'],['v2-fundamental','펀더멘탈','bars'],['v2-valuation','밸류에이션','bars'],['notes','주석 탐색','book'],['compare','기업 비교','bars'],['risk','재무위험 탐지','shield'],['v2-debt','채무상환 위험','shield'],['reports','보고서·내보내기','file'],['settings','설정','settings']];
+const menus=[['v2-summary','기업 요약','grid'],['v2-business','사업정보','building'],['v2-finance','재무정보','bars'],['v2-fundamental','펀더멘탈','bars'],['v2-valuation','밸류에이션','bars'],['notes','주석 탐색','book'],['compare','기업 비교','bars'],['risk','재무위험·채무상환','shield'],['reports','보고서·내보내기','file'],['settings','설정','settings']];
 const icons={file:'M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8 M8 16h6',grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',building:'M5 21V3h14v18 M9 7h1 M14 7h1 M9 11h1 M14 11h1 M9 15h1 M14 15h1',book:'M12 5v16 M12 5C8 2 4 3 2 4v16c4-1 7-1 10 1 3-2 6-2 10-1V4c-4-1-7-1-10 1',people:'M16 21v-2c0-4-10-4-10 0v2 M11 13a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M20 21v-3c0-2-2-3-3-3',flask:'M9 3h6 M10 3v7L4 20h16l-6-10V3 M8 15h8',check:'M12 2 3 6v6c0 6 9 10 9 10s9-4 9-10V6z M8 12l3 3 5-6',clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 7v6l4 2',bars:'M4 21V10h4v11 M10 21V3h4v18 M16 21V7h4v14',shield:'M12 2 3 6v6c0 6 9 10 9 10s9-4 9-10V6z M12 7v6 M12 16v1',network:'M12 3v6 M5 20v-5h14v5 M12 9v6 M9 3h6v6H9z M2 20h6v3H2z M16 20h6v3h-6z',search:'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2'};
 function icon(k){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[k]||icons.file}"/></svg>`}
 function nav(){
- $('#nav').innerHTML=menus.map(([key,label,i],n)=>`${n===5?'<div class="nav-divider"></div>':''}<button class="nav-item ${state.route===key?'active':''}" data-route="${key}" aria-label="${esc(label)}" ${state.route===key?'aria-current="page"':''}><span class="nav-icon">${icon(i)}</span><span class="nav-label">${label}</span></button>`).join('');
+ $('#nav').innerHTML=menus.map(([key,label,i],n)=>`${n===5?'<div class="nav-divider"></div>':''}<button class="nav-item ${(state.route===key||(key==='risk'&&state.route==='v2-debt'))?'active':''}" data-route="${key}" aria-label="${esc(label)}" ${(state.route===key||(key==='risk'&&state.route==='v2-debt'))?'aria-current="page"':''}><span class="nav-icon">${icon(i)}</span><span class="nav-label">${label}</span></button>`).join('');
  $('#crumb').textContent=menus.find(x=>x[0]===state.route)?.[1]||'분석';
  $('#filing-years-control').classList.toggle('hidden',!['notes','compare'].includes(state.route)&&!state.route.startsWith('v2-'));
 }
@@ -259,8 +259,8 @@ async function riskPage(){
   <article><h2>확인된 신용사건</h2><div class="risk-value">${event?badge(event.title||'사건 공시','red'):'확인 자료 없음'}</div>
    <p>${event?.occurred_at?`발생일 ${esc(event.occurred_at)}`:event?'발생일 원문 확인 필요':'공시 갱신에서 최신 사건을 확인할 수 있습니다.'}</p>
    ${event?.document_id?sourceBtn(event.document_id):''}</article>
-  <article><h2>재무지표 기반 평가</h2><div class="risk-value">${gradeBadge(r.grade==='평가 유보'?'자료 부족':r.grade)}</div>
-   <p>${r.grade==='평가 유보'?'필수 재무지표 확보 범위가 부족합니다.':`위험점수 ${num(r.score,1)}점`}</p></article>
+  <article><h2>통합 위험등급</h2><div class="risk-value">${debtGrade(r.integrated_grade||r.grade)}</div>
+   <p>${r.grade==='평가 유보'?'필수 재무지표 확보 범위가 부족합니다.':`재무지표 점수 ${num(r.score,1)}점 · ${esc(r.grade)}`}</p></article>
   <article><h2>감지된 위험신호</h2><div class="risk-value">${triggered.length}건 ${r.urgent_codes.length?badge('긴급 검토 '+r.urgent_codes.length+'건','red'):''}</div>
    <p>${r.rules.length}개 규칙 중 ${checked}개 판정 가능</p></article>
  </div>`;
@@ -282,7 +282,7 @@ async function riskPage(){
    esc(event.published_on||'—'),esc(event.occurred_at||'—'),esc(event.title),
    esc((event.debt_rows||[]).filter(([label])=>label!=='공시 사유').map(([label,value])=>label+' '+value).join(' · ')||'—'),event.document_id?sourceBtn(event.document_id):'—'
   ]),true)):'';
- return heading('재무위험 탐지',dateLabel,actions)+syncNote+notice+summary+(r.debt_intelligence?debtRiskSummary(r.debt_intelligence):'')+panel('발견된 위험신호',signals)+timeline+
+ return heading('재무위험·채무상환',dateLabel,actions)+syncNote+notice+summary+(r.debt_intelligence?debtRiskSummary(r.debt_intelligence):'')+panel('발견된 위험신호',signals)+timeline+
   `<details class="panel filing-note"><summary>전체 판단 근거 · 재무지표 확보율 ${r.coverage}%</summary>`+
   table(['위험신호','판단 기준','관측값','판정','공시 근거'],r.rules.map(rule=>[
    esc(rule.title),esc(rule.criterion),esc(riskObservation(rule)),
@@ -505,7 +505,7 @@ for(const [key,title] of Object.entries(analysisActions)){const work=actions[key
 document.addEventListener('click',async e=>{const el=e.target.closest('button,[data-route]');if(!el||el.disabled)return;const wasDisabled=el.disabled;try{el.disabled=true;
  if(el.dataset.compareTab){compareState.tab=el.dataset.compareTab;await render();return}
  if(el.dataset.v2){await v2Action(el);return}
- if(el.dataset.route){if(!menus.some(m=>m[0]===el.dataset.route))return;if(state.dirty)await saveReport();state.route=el.dataset.route;await render();return}
+ if(el.dataset.route){if(!menus.some(m=>m[0]===el.dataset.route)&&el.dataset.route!=='v2-debt')return;if(state.dirty)await saveReport();state.route=el.dataset.route;await render();return}
  if(el.dataset.evidence){showFilingEvidence(el.dataset.evidence);return}
  if(el.dataset.riskEvidence){showRiskEvidence(el.dataset.riskEvidence);return}
  if(el.dataset.source){await window.CIProgress.run('공시 원문을 불러옵니다.',()=>sourceModal(el.dataset.source));return}
@@ -703,3 +703,4 @@ if([...filingYearsControl.options].some(option=>option.value===savedFilingYears)
 filingYearsControl.addEventListener('change',()=>{
  sessionStorage.setItem('ci-filing-years',filingYearsControl.value);
 });
+

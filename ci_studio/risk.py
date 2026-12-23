@@ -157,7 +157,7 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
     event_state=(events[-1]['payload']|{'document_id':events[-1].get('document_id'),
                  'debt_rows':credit_events.debt_rows(events[-1]['payload'])}) if events else None
     if event_state:
-        headline={'label':{'default':'채무불이행 공시 확인','rehabilitation':'회생절차 신청 공시 확인'}[event_state['event_type']],
+        headline={'label':{'default':'채무불이행 공시 확인','rehabilitation':'회생절차 신청 공시 확인','bankruptcy':'파산 신청 공시 확인'}[event_state['event_type']],
                   'kind':'event','document_id':event_state.get('document_id')}
     elif urgent:
         headline={'label':'긴급 검토 필요','kind':'urgent','document_id':None}
@@ -251,3 +251,4 @@ def backtest(samples):
     grades=counts(grade_rows)
     return grades|{'aggregate_grade':grades,'note_alerts':counts(note_rows),'details':details,'horizon_days':365,
         'note':'입력한 표본에서 기준일 이후 365일을 평가합니다. 주석 평가는 개별 주석 규칙을 검증할 근거가 있는 시점만 집계합니다.'}
+

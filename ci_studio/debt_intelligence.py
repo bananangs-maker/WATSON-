@@ -11,7 +11,7 @@ from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 from lxml import html
-from . import db, store, credit_events
+from . import db, store, credit_events, debt_stress
 from .finance import div
 from .models import BundleIn, timestamp
 from .parsing import expand_table, safe_zip_entries
@@ -119,6 +119,24 @@ def mandatory(text_):
             result.setdefault(d,set()).add(amount)
     return [{'date':d,'amount':next(iter(a)),'basis':'매입·소각 약정'} for d,a in sorted(result.items()) if len(a)==1]
 
+def contract_fields(table,raw):
+    """Only explicitly labelled values; raw text preserved for review."""
+    fields={k:None for k in ('issue_amount','coupon_rate','maturity_rate','call_option','redemption_premium','security','covenant')}
+    for tr in table.xpath('.//tr'):
+        c=[text(x) for x in tr.xpath('./td|./th|./te')]
+        for i,label in enumerate(c[:-1]):
+            label=compact(label)
+            if '표면이자율' in label or '만기이자율' in label:
+                val=c[i+1].strip().removesuffix('%').strip()
+                if re.fullmatch(r'\d+(?:\.\d+)?',val):
+                    fields['coupon_rate' if '표면' in label else 'maturity_rate']=float(val)
+            if '권면' in label and '총액' in label:
+                fields['issue_amount']=intwon(c[i+1])
+    for field,pattern in [('call_option',r'매도청구권|콜옵션|Call[- ]?Option'),('redemption_premium',r'상환할증금|조기상환수익률'),('security',r'담보제공|지급보증'),('covenant',r'재무약정|재무비율')]:
+        m=re.search(pattern,raw,re.I)
+        if m:fields[field]=raw[max(0,m.start()-25):m.end()+170].strip()
+    return fields
+
 def terms_from(body,kind):
     root=root_of(body); tree=root.getroottree()
     # Identify the final actual issuance table rather than the correction
@@ -177,7 +195,8 @@ def terms_from(body,kind):
     obligations=mandatory(raw)
     return {'round':round_,'kind':kind,'maturity':maturity,'put_status':'삭제' if deleted else '확인' if first_put else '미확인',
             'first_put':first_put,'repeat_months':repeat_months,'obligations':obligations,'locator':tree.getpath(anchor),
-            'terms_text':raw[:1500]}
+             'terms_text':raw[:1500], 'eod_clauses':debt_stress.clause_candidates(raw),
+            'contract_fields':contract_fields(table,raw)}
 
 def notice_info(title,body):
     t=plain_title(title)
@@ -226,7 +245,7 @@ def cash_snapshot(cid,cutoff,demo=False,scope='OFS'):
     v=fin.report(y,q,'ttm')['values']
     return {'date':str(date(y,q*3,[31,30,30,31][q-1])),'published_on':f['published_at'][:10],'cash':v['cash'],'available_cash':v['available_cash'],
             'current_ratio':v['current_ratio'],'working_capital':v['current_assets']-v['current_liabilities'] if v['current_assets'] is not None and v['current_liabilities'] is not None else None,
-            'cfo':v['cfo'],'fcf':v['fcf'],'source_ids':list(fin.used),'scope':scope}
+            'cfo':v['cfo'],'fcf':v['fcf'],'equity':v['equity'],'credit_line':v['credit_line'],'debt_due_12m':v['debt_due_12m'],'short_debt':v['short_debt'],'current_long_debt':v['current_long_debt'],'source_ids':list(fin.used),'scope':scope}
 
 def build(cid,cutoff,demo=False,replay=True,prepared=None):
     cutoff=date.fromisoformat(str(cutoff))
@@ -245,30 +264,44 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
     # quietly assume zero or revive a previously redeemed instrument.
     inventories=[d for d in docs if d['provider']==INVENTORY]
     inv=max(inventories,key=lambda d:(d['reference_date'],d['published_at'],d['id']),default=None)
-    instruments=[x|source(inv) for x in inv['parsed']] if inv else []
+    instruments=[x|source(inv) for x in (inv['parsed'] or [])] if inv else []
     terms={}
     notices=[]
-    for doc in docs:
+    for doc in sorted(docs,key=lambda d:(d['published_at'],d['id'])):
         if doc['provider']==TERMS:
             kind=KINDS.get(plain_title(doc['title']))
             if kind and (term:=doc['parsed']):
-                terms[(kind,term['round'])]=term|source(doc)
+                k=(kind,term['round'])
+                previous=terms.get(k)
+                terms[k]=term|source(doc)|{'history':((previous or {}).get('history',[])+[source(doc)])}
         if doc['provider']==NOTICE and (n:=doc['parsed']):
             notices.append(n|source(doc))
     # Use the confirmed current inventory as the issuer's balance. A missing
     # or older term filing must not invent a new bond balance.
-    credit=credit_events.confirmed(store.records(cid,str(cutoff),True,demo))
+    credit=credit_events.confirmed([r for r in store.records(cid,str(cutoff),True,demo) if r['published_at']<=timestamp(str(cutoff))])
     outcome=[r for r in credit if r['payload']['event_type'] in credit_events.OUTCOME_TYPES]
     eventlist=[r['payload']|{'source_id':r['document_id'],'published_on':r['payload'].get('published_on') or r['published_at'][:10]} for r in credit]
     accelerated={}
-    for e in eventlist:
+    # Default (actual unpaid principal+interest) supersedes acceleration's listed balance,
+    # regardless of order of filings. Keep the latest event of each type.
+    for e in sorted(eventlist,key=lambda e:(e['event_type']=='default',e['published_on'],e['source_id'])):
         if e['event_type'] not in ('default','acceleration'):continue
         details=e.get('debt_details',{})
+        items=[]
         for inst in details.get('instruments',[]):
             kind='CB' if '전환사채' in inst.get('instrument','') else 'BW' if '신주인수권부사채' in inst.get('instrument','') else 'EB' if '교환사채' in inst.get('instrument','') else None
-            if kind:accelerated[(kind,inst['round'])]={'source_id':e['source_id'],'amount':inst.get('unpaid_principal'),'date':e.get('occurred_at') or e['published_on']}
-        if details.get('bond_round') and details.get('instrument')=='전환사채(CB)':
-            accelerated[('CB',details['bond_round'])]={'source_id':e['source_id'],'amount':details.get('listed_balance'),'date':e.get('occurred_at') or e['published_on']}
+            if kind:items.append((kind,inst['round'],inst.get('unpaid_principal'),inst.get('unpaid_total')))
+        if details.get('bond_round'):
+            kind={'전환사채(CB)':'CB','신주인수권부사채(BW)':'BW','교환사채(EB)':'EB'}.get(details.get('instrument'))
+            if kind:items.append((kind,details['bond_round'],details.get('listed_balance'),None))
+        for kind,round_,principal,total in items:
+            if principal is None and total is None:continue
+            accelerated[(kind,round_)]={'kind':kind,'round':round_,'source_id':e['source_id'],
+                'amount':principal,'total':total if total is not None else principal,
+                'event_type':e['event_type'],'date':e.get('occurred_at') or e['published_on'],
+                'published_on':e['published_on'],'basis':'공시 미지급 원리금' if e['event_type']=='default' else '공시 기한이익 상실 원금',
+                'status':'사건 확인 · 이후 상환 여부 미확인'}
+    immediate=[v|{'amount':v['total']} for v in accelerated.values() if v['date']<=str(cutoff)]
     scheduled=[]; puts=[]; past=[]
     for x in instruments:
         term=terms.get((x['kind'],x['round']))
@@ -281,7 +314,7 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
         if entry:=accelerated.get((x['kind'],x['round'])):
             x['credit_status']='기한이익 상실 또는 원리금 미지급 공시'
             x['credit_source_id']=entry['source_id'];x['next_put']=None
-            past.append(base|entry|{'basis':'신용사건 공시','status':'기한이익 상실·미지급 확인'})
+            past.append(base|entry|{'basis':'신용사건 공시','status':'기한이익 상실·미지급 확인 · 잔존 여부 미확인'})
             continue
         for ob in (term or {}).get('obligations',[]):
             item=base|ob|{'source_id':term['source_id'],'published_on':term['published_on']}
@@ -301,25 +334,31 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
     own=cash_snapshot(cid,cutoff,demo)
     consolidated=cash_snapshot(cid,cutoff,demo,'CFS')
     cash=own.get('available_cash') if own.get('available_cash') is not None else own.get('cash')
-    bands=[]
-    for horizon in (30,90,180,365):
-        end=str(cutoff+timedelta(days=horizon))
-        rows=[v for v in scheduled if v['date']<=end]
-        due=sum(v['amount'] for v in rows) if rows else None
-        scenario=[v for v in puts if v['next_confirmed'] and str(cutoff)<=v['date']<=end]
-        scenario_keys={(v['kind'],v['round']) for v in scenario}
-        stress=(sum(v['amount'] for v in scenario)+sum(v['amount'] for v in rows if (v['kind'],v['round']) not in scenario_keys)) if scenario else due
-        bands.append({'days':horizon,'due':due,'put_exposure':sum(v['amount'] for v in scenario) if scenario else None,
-                      'stress_due':stress,'stress_gap':max(stress-cash,0) if stress is not None and cash is not None else None,
-                      'coverage':div(cash,due,100),'cash_gap':max(due-cash,0) if due is not None and cash is not None else None,
-                      'source_ids':sorted({v['source_id'] for v in rows})})
+    bands,clauses,cross_edges=debt_stress.stress(instruments,scheduled,puts,immediate,own,cutoff,bool(instruments),past=past)
+    for clause in clauses:
+        condition=clause['condition']
+        matching=[e for e in eventlist if e['event_type']==condition and condition in ('rehabilitation','bankruptcy')]
+        if matching:
+            clause['status']='관련 발생 사건 공시 확인 · 계약 발동 검토 필요'
+            clause['event_source_ids']=[e['source_id'] for e in matching]
+    for b in bands:
+        b['source_ids']=sorted(set(b['source_ids']+own.get('source_ids',[])+([inv['id']] if inv else [])))
+    schedule_groups={}
+    for freq in ('month','quarter','year'):
+        grouped=defaultdict(lambda:{'scheduled':0,'put':0,'immediate':0,'source_ids':set()})
+        for label,items in (('scheduled',scheduled),('put',[x for x in puts if x['next_confirmed']]),('immediate',immediate)):
+            for item in items:
+                d=date.fromisoformat(item['date'])
+                period=d.strftime('%Y-%m') if freq=='month' else f'{d.year} Q{(d.month-1)//3+1}' if freq=='quarter' else str(d.year)
+                g=grouped[period];g[label]+=item['amount'];g['source_ids'].add(item['source_id'])
+        schedule_groups[freq]=[{'period':period,**{k:sorted(v) if k=='source_ids' else v for k,v in g.items()}} for period,g in sorted(grouped.items())]
     signals=[]
-    if outcome:signals.append({'level':'사건 확인','title':'채무불이행·회생절차 신청 공식 공시','code':'D00','source_ids':[outcome[-1]['document_id']]})
+    if outcome:signals.append({'level':'사건 확인','title':'채무불이행·회생절차·파산 신청 공식 공시','code':'D00','source_ids':[outcome[-1]['document_id']]})
     if any(e['event_type'] in ('covenant_breach','acceleration') for e in eventlist):
         signals.append({'code':'D01','level':'심각','title':'채무약정 미이행·기한이익 상실','source_ids':[e['source_id'] for e in eventlist if e['event_type'] in ('covenant_breach','acceleration')]})
     for b in bands:
-        if b['coverage'] is not None and b['coverage']<100:
-            level='심각' if b['days']<=90 and b['coverage']<25 else '경계'
+        if b['coverage'] is not None and b['coverage']<debt_stress.THRESHOLDS['coverage_warning_pct']:
+            level='심각' if b['days']<=debt_stress.THRESHOLDS['near_term_days'] and b['coverage']<debt_stress.THRESHOLDS['coverage_critical_pct'] else '경계'
             signals.append({'code':'D02','level':level,'title':f"{b['days']}일 이내 공시 원금·매입액 대비 본사 현금 부족 ({b['coverage']:.2f}%)",'source_ids':b['source_ids']+own.get('source_ids',[])});break
     if own.get('current_ratio') is not None and own['current_ratio']<100:
         signals.append({'code':'D03','level':'심각' if own['current_ratio']<50 else '경계','title':f"별도 유동비율 {own['current_ratio']:.1f}%",'source_ids':own['source_ids']})
@@ -327,25 +366,49 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
     if puts and cash is not None:
         at_risk=[x for x in puts if str(cutoff)<=x['date']<=str(cutoff+timedelta(days=365)) and x['amount']>cash]
         if at_risk:signals.append({'code':'D05','level':'경계','title':'12개월 내 조기상환청구 가능액이 본사 현금 초과','source_ids':[x['source_id'] for x in at_risk]+own['source_ids']})
+    # Conditional concentration is an early-warning indicator, not a confirmed default.
+    if bands and cash is not None:
+        sensitivity=bands[0]['scenarios'][-1]
+        if sensitivity['gap'] is not None and sensitivity['gap']>0:
+            signals.append({'code':'DS06','level':'주의','title':f"최대 단일 사채 즉시상환 가정 시 현금 부족 {sensitivity['gap']/100_000_000:,.2f}억원 (발동 가능성 미판정)",'source_ids':sensitivity['source_ids']+own.get('source_ids',[])})
+        for h in bands:
+            scenario=h['scenarios'][1]
+            if scenario['gap'] is not None and scenario['gap']>0:
+                signals.append({'code':'DS07','level':'경계','title':f"{h['days']}일 풋옵션 전액 행사 가정 시 현금 부족 {scenario['gap']/100_000_000:,.2f}억원",'source_ids':scenario['source_ids']+own.get('source_ids',[])})
+                break
+    if bands:
+        for i,code in ((2,'DS08'),(3,'DS09'),(4,'DS10')):
+            sc=bands[0]['scenarios'][i]
+            if sc['gap'] is not None and sc['gap']>0:
+                signals.append({'code':code,'level':'경계','title':f"{sc['name']} 시 현금 부족 {sc['gap']/100_000_000:,.2f}억원 (조건부)",'source_ids':sc['source_ids']+own.get('source_ids',[])})
     order={'사건 확인':4,'심각':3,'경계':2,'주의':1}
     result={'as_of':str(cutoff),'grade':max((s['level'] for s in signals),key=order.get,default='미판정' if not instruments or not own else '탐지 신호 없음'),
             'cash':own,'consolidated':consolidated,'inventory_source':source(inv) if inv else None,'instruments':instruments,
-            'scheduled':scheduled,'past':past,'puts':puts,'bands':bands,'events':eventlist,'notices':notices,'signals':signals,
+            'scheduled':scheduled,'schedule_groups':schedule_groups,'past':past,'puts':puts,'immediate':immediate,'contract_clauses':clauses,'cross_edges':cross_edges,'bands':bands,'events':eventlist,'notices':notices,'signals':signals,
             'coverage':{'inventory':bool(instruments),'terms':sum(bool(x['terms']) for x in instruments),'put_known':sum(x['put_status']!='미확인' for x in instruments),'count':len(instruments)},
             'limitations':['회차별 공시 미상환 액면 원금 기준. 이자·상환할증·비공개 약정·일반 차입금은 별도 확인 필요.',
                            '공시일 기준 이전 자료만 사용. 보고일 이후의 현금 변동·사채 상환 및 전환은 별도 확인 필요. 풋옵션 반복 주기가 명시된 경우 계약상 다음 가능일을 산출(영업일 보정 제외).',
                            '선택 기준일 최근 공시 원금에서 미래 매입액을 동일 액면 감축으로 가정한 원금 일정. 매입단가 및 상환할증은 미반영. 스트레스는 동일 회차 원금 중복을 제외.',
-                           '현금 부족액은 최근 공시 현금만 비교한 값이며 실제 미래 자금부족 또는 부도확률이 아님.', '회생 신청 이후 기존 일정은 변동될 수 있습니다. 회차가 확인된 기한이익 상실·미지급 사채는 미래 일정에서 제외합니다.']}
+                           '현금 부족액은 확인된 사채 일정·신용사건 공시액과 최근 별도 현금만 비교한 값. 일반 차입금·현금흐름·미사용 한도 미포함이며 전체 부족액 또는 부도확률이 아님.',
+                           '사용제한액 미확인 시 현금성자산 전체를 상한으로 사용하므로 산출 부족액은 현금 기준 하한. 0원은 확인분에 한정되며 상환능력 확정이 아님.',
+                           '기한이익 상실·실제 미지급 공시액은 즉시 상환 부담으로 별도 계산하며, 이후 상환·회생계획 확정 여부 확인 필요. 조건 후보나 교차 연결은 검토 근거이며 연쇄 금액을 임의 산정하지 않음.',
+                           '영업현금흐름 민감도는 최신 공시 TTM × 일수/365 단순 가정. 영업현금흐름이나 신규 조달을 실제 확보된 재원으로 간주하지 않음.', '회생 신청 이후 기존 일정은 변동될 수 있습니다. 회차가 확인된 기한이익 상실·미지급 사채는 미래 일정에서 제외합니다.']}
     if replay:
         ds={d['published_at'][:10] for d in docs}
         ds|={o['published_on'] for o in eventlist}
         # UTC day is the same for normal KST end-of-day publication timestamps.
         ds|={f['published_at'][:10] for f in store.facts(cid,str(cutoff),'OFS',True,demo,True) if f['metric']=='cash'}
         replayed=[]
-        for d in sorted(ds)[-18:]:
+        anchors=set()
+        for y in range(max(2000,cutoff.year-1),cutoff.year+1):
+            anchors.update(str(date(y,m,last)) for m,last in ((3,31),(6,30),(9,30),(12,31)) if date(y,m,last)<=cutoff)
+        for e in eventlist:
+            if e['event_type'] in credit_events.OUTCOME_TYPES and e.get('occurred_at'):
+                anchors.add(str(date.fromisoformat(e['occurred_at'])-timedelta(days=1)))
+        for d in sorted(set(sorted(ds)[-18:])|anchors):
             r=build(cid,d,demo,replay=False,prepared=prepared)
-            if r['cash'] or r['signals']:
-                replayed.append({'date':d,'grade':r['grade'],'cash':r['cash'].get('cash'),'due_90':r['bands'][1]['due'],'coverage_90':r['bands'][1]['coverage'],'signals':r['signals']})
+            if r['cash'] or r['signals'] or d in anchors:
+                replayed.append({'date':d,'grade':r['grade'],'cash':r['cash'].get('cash'),'due_90':r['bands'][1]['due'],'coverage_90':r['bands'][1]['coverage'],'gap_30':r['bands'][0]['cash_gap'],'stress_gap_30':r['bands'][0]['scenarios'][-1]['gap'],'signals':r['signals']})
         result['replay']=replayed
     return result
 
@@ -375,7 +438,7 @@ async def collect(cid,cutoff):
         store.save_bundle(BundleIn(document={'company_id':cid,'provider':provider,'title':filing['report_nm'],'url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,'scope':'OFS','external_id':receipt,'published_at':published,'reference_date':reference,'source_type':'기업 공시','content':body}))
         existing.add((provider,receipt))
     end=cutoff.strftime('%Y%m%d')
-    filings=await client.disclosures(c['corp_code'],(cutoff-timedelta(days=365)).strftime('%Y%m%d'),end)
+    filings=await client.disclosures(c['corp_code'],(cutoff-timedelta(days=550)).strftime('%Y%m%d'),end)
     eligible=[f for f in filings if re.fullmatch(r'\d{14}',f.get('rcept_no','')) and f['rcept_no'][:8]<=end and '철' not in f.get('rm','')]
     periodic={}
     for f in eligible:
@@ -384,7 +447,7 @@ async def collect(cid,cutoff):
             y,month=map(int,m.groups());key=(y,month//3)
             if key not in periodic or periodic[key]['rcept_no']<f['rcept_no']:periodic[key]=f
     # Four latest public periods supply point-in-time financial history.
-    for (y,q),f in sorted(periodic.items(),reverse=True)[:4]:
+    for (y,q),f in sorted(periodic.items(),reverse=True)[:5]:
         receipt=f['rcept_no']; ref=f'{y}-{["03-31","06-30","09-30","12-31"][q-1]}'
         for scope in ('OFS','CFS'):
             try:
@@ -406,12 +469,26 @@ async def collect(cid,cutoff):
                 save(INVENTORY,f,body,ref);count+=1
                 LOG.info('ARGUS debt inventory %s %s rounds=%s',cid,ref,len(inventory_rows(body)))
             except (DartError,ValueError):errors.append(ref+' 미상환 사채 원문 미확보')
+    for f in eligible:
+        m=re.search(r'(?:사업|반기|분기)보고서\s*\((20\d{2})\.(03|06|09|12)\)',f.get('report_nm',''))
+        if not m or (INVENTORY,f['rcept_no']) in existing:continue
+        y,mo=map(int,m.groups());ref=f'{y}-{["03-31","06-30","09-30","12-31"][mo//3-1]}'
+        try:
+            body=None
+            for heading in SECTIONS:
+                try:
+                    body=await client.viewer_section(f['rcept_no'],heading)
+                    if inventory_rows(body):break
+                except (DartError,ValueError):continue
+            if body is not None and inventory_rows(body):
+                save(INVENTORY,f,body,ref);count+=1
+        except (DartError,ValueError):errors.append(ref+' 과거 공시 버전 미확보')
     # A current bond may have been issued before this year's disclosure window.
     # Query around each original issue date, then also process the latest
     # amendments from the one-year window. No news or synthetic contract dates.
     docs=stored(cid,cutoff)
     inventory=[d for d in docs if d['provider']==INVENTORY]
-    instruments=inventory_rows(max(inventory,key=lambda d:(d['reference_date'],d['published_at']))['content']) if inventory else []
+    instruments=[x for d in inventory for x in inventory_rows(d['content'])]
     months=sorted({x['issue_date'][:7] for x in instruments if x['issue_date']<str(cutoff-timedelta(days=365))})
     for m in months[:12]:
         base=date.fromisoformat(m+'-01')
@@ -437,3 +514,4 @@ async def collect(cid,cutoff):
     if final['coverage']['count']>final['coverage']['terms']:errors.append('일부 회차 조건 미확인')
     LOG.info('ARGUS debt collection %s sources=%s rounds=%s terms=%s errors=%s',cid,count,final['coverage']['count'],final['coverage']['terms'],len(errors))
     return {'collected':count or int(bool(existing)),'errors':errors}
+

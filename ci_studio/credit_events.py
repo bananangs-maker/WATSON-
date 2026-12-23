@@ -8,14 +8,17 @@ from lxml import html
 
 TITLES = {
     '회생절차개시신청': ('rehabilitation', '회생절차 개시 신청'),
+    '파산신청': ('bankruptcy', '파산 신청'),
+    '파산절차개시신청': ('bankruptcy', '파산 신청'),
     '사채원리금미지급발생': ('default', '사채 원리금 미지급 발생'),
     '대출원리금연체사실발생': ('default', '대출 원리금 연체 발생'),
     '부도발생': ('default', '부도 발생'),
     '상장채권기한의이익상실': ('acceleration', '상장채권 기한의 이익 상실'),
     '상장채권관련기타주요사항': ('bond_notice', '상장채권 관련 기타 주요사항'),
 }
-OUTCOME_TYPES = {'rehabilitation', 'default'}
+OUTCOME_TYPES = {'rehabilitation', 'default', 'bankruptcy'}
 ROW_LABELS = {
+    'bankruptcy': ('신청일자','신청일','파산신청일'),
     'rehabilitation': ('신청일자', '신청일', '회생절차개시신청일'),
     'default': ('미지급발생일자', '미지급발생일', '부도발생일자', '부도발생일', '연체발생일자', '연체발생일'),
     'acceleration': ('기한이익상실일', '기한의이익상실일'),
@@ -29,7 +32,7 @@ def classify(title):
     return TITLES.get(title)
 
 
-PARSER_VERSION=2
+PARSER_VERSION=3
 
 
 def row_heading(text):
@@ -65,7 +68,7 @@ def missed_payment(root):
             face,principal,interest,total=[won(row[i]) for i in (2,5,6,7)]
             if None in (face,principal,interest,total) or principal+interest!=total:
                 continue
-            instruments.append({'round':int(row[1]),'instrument':'전환사채(CB)' if '전환사채' in row[0] else '사채',
+            instruments.append({'round':int(row[1]),'instrument':'전환사채(CB)' if '전환사채' in row[0] else '신주인수권부사채(BW)' if '신주인수권부사채' in row[0] else '교환사채(EB)' if '교환사채' in row[0] else '사채',
                                 'face_value':face,'unpaid_principal':principal,'unpaid_interest':interest,'unpaid_total':total})
     if len(totals)==3 and totals['unpaid_principal']+totals['unpaid_interest']==totals['unpaid_total']:
         detail.update(totals)
@@ -86,9 +89,9 @@ def detail_for(kind,label,root,rows):
         return detail
     detail={}
     if kind in ('acceleration','bond_notice'):
-        bond=re.search(r'(\d{1,4})\s*CB\b',rows.get('상장채권명',''),re.I)
+        bond=re.search(r'(\d{1,4})\s*(CB|BW|EB)\b',rows.get('상장채권명',''),re.I)
         if bond:
-            detail.update(bond_round=int(bond[1]),instrument='전환사채(CB)')
+            detail.update(bond_round=int(bond[1]),instrument={'CB':'전환사채(CB)','BW':'신주인수권부사채(BW)','EB':'교환사채(EB)'}[bond[2].upper()])
     if kind=='acceleration':
         balance=won(rows.get('상장잔액(원)',rows.get('상장잔액','')))
         if balance is not None:
@@ -182,3 +185,4 @@ def confirmed(records):
             seen.add(key)
         current.append(record)
     return list(reversed(current))
+

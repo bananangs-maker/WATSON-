@@ -60,4 +60,52 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(post['scheduled'],[])
         self.assertEqual(post['past'][0]['amount'],238157518000)
         self.assertEqual(post['instruments'][0]['credit_source_id'],99)
+        self.assertEqual(post['bands'][0]['due'],238229291498)
+        self.assertEqual(post['bands'][0]['cash_gap'],238229291498-96000000)
 if __name__=='__main__':unittest.main()
+
+
+class StressTest(unittest.TestCase):
+    def test_30d_zero_is_only_known_scope(self):
+        from ci_studio.debt_stress import stress
+        rows,_,_=stress([],[],[],[],{'cash':100},date(2026,12,1),True)
+        self.assertEqual(rows[0]['cash_gap'],0)
+        self.assertEqual(rows[0]['cash_basis'],'현금성자산 상한')
+        rows,_,_=stress([],[],[],[],{'cash':100},date(2026,12,1),False)
+        self.assertIsNone(rows[0]['cash_gap'])
+    def test_realised_event_absorbs_schedule_and_restricted_cash(self):
+        from ci_studio.debt_stress import stress
+        instrument={'kind':'CB','round':14,'balance':238157518000,'source_id':1}
+        schedule=[dict(instrument,date='2026-12-24',amount=25000000000)]
+        immediate=[dict(instrument,amount=238229291498,source_id=99)]
+        r,_,_=stress([instrument],[],[],immediate,{'cash':10000000000,'available_cash':9000000000},date(2026,12,11),True)
+        self.assertEqual(r[0]['due'],238229291498)
+        self.assertEqual(r[0]['cash_gap'],229229291498)
+        self.assertEqual(r[0]['cash_used'],9000000000)
+    def test_concentration_and_put_no_double_count(self):
+        from ci_studio.debt_stress import stress
+        a={'kind':'CB','round':14,'balance':238157518000,'source_id':1}
+        scheduled=[dict(a,amount=25000000000,date='2026-12-25')]
+        puts=[dict(a,amount=a['balance'],date='2026-12-24',next_confirmed=True)]
+        r,_,_=stress([a],scheduled,puts,[],{'cash':10000000000,'cfo':-3650000000},date(2026,12,10),True)
+        self.assertEqual(r[0]['stress_due'],a['balance'])
+        self.assertEqual(r[0]['scenarios'][-1]['gap'],228157518000)
+        self.assertEqual(r[0]['expected_cfo'],-300000000)
+    def test_cross_requires_evidence_threshold_and_type_and_deduplicates(self):
+        from ci_studio.debt_stress import cascade
+        by_key={('CB',i):{'kind':'CB','round':i,'balance':100,'source_id':i} for i in (1,2,3)}
+        edge=lambda a,b,typ='cross_acceleration',v=True: {'from':('CB',a),'to':('CB',b),'threshold':90,'threshold_inclusive':True,'condition':typ,'activation':'자동','verified':v,'source_id':b}
+        seed=[dict(by_key[('CB',1)],amount=100,event_type='default')]
+        r,_=cascade(seed,[edge(1,2,'cross_default'),edge(2,3),edge(3,2)],by_key)
+        self.assertEqual(sum(x['amount'] for x in r),300)
+        r,_=cascade(seed,[edge(1,2,'cross_default',False)],by_key)
+        self.assertEqual(len(r),1)
+        r,_=cascade(seed,[edge(1,2)],by_key)
+        self.assertEqual(len(r),1)
+    def test_clause_requires_explicit_auto(self):
+        from ci_studio.debt_stress import clause_candidates
+        a=clause_candidates('회생절차 개시 신청 시 당연히 기한이익을 상실한다.')
+        self.assertEqual(a[0]['condition'],'rehabilitation')
+        self.assertEqual(a[0]['activation'],'자동')
+        a=clause_candidates('회생절차 개시 신청 시 기한이익을 상실한다.')
+        self.assertEqual(a[0]['activation'],'미확인')

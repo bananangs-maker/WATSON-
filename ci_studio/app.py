@@ -299,11 +299,11 @@ def risk_result(cid,as_of,year,quarter,scope,demo,with_review=False):
         # Preserve confirmed-event priority and avoid modifying calibrated scores.
         try:
             debt=debt_build(cid,as_of[:10],False,replay=False)
-            result['debt_intelligence']={k:debt[k] for k in ('grade','signals','bands','coverage','cash')}
+            result['debt_intelligence']={k:debt[k] for k in ('grade','signals','bands','coverage','cash','immediate')}
             new_rules=[]
             for s in debt['signals']:
                 if s['code'] in ('D00','D01'):continue  # already covered by confirmed credit events
-                new_rules.append({'code':s['code'],'group':'debt','title':s['title'],'evaluable':True,'triggered':True,
+                new_rules.append({'code':'DEBT-'+s['code'],'group':'debt','title':s['title'],'evaluable':True,'triggered':True,
                      'severity':95 if s['level']=='심각' else 70 if s['level']=='경계' else 45,'level':s['level'],
                      'observed':s['title'],'criterion':'발행회사 별도 재무와 공개 사채 계약·수시공시 대조','source_ids':s['source_ids'],'origin':'debt_intelligence'})
             result['rules']+=new_rules
@@ -315,6 +315,13 @@ def risk_result(cid,as_of,year,quarter,scope,demo,with_review=False):
             if severe and not result['event_state'] and result['headline']['kind']=='grade':
                 result['headline']={'label':'채무상환 위험 긴급 검토','kind':'urgent','document_id':next(iter(severe[0]['source_ids']),None)}
         except (ValueError,TypeError):pass
+    # A single display grade preserves the independently calibrated financial score.
+    underlying={'정상':'안정','관심':'주의','주의':'경계','경계':'위험','심각':'심각','평가 유보':'미판정'}
+    debt_mapping={'탐지 신호 없음':'안정','주의':'주의','경계':'위험','심각':'심각','사건 확인':'심각','미판정':'미판정'}
+    grades=[underlying.get(result['grade'],'미판정'),debt_mapping.get(result.get('debt_intelligence',{}).get('grade'),'미판정')]
+    order=['미판정','안정','주의','경계','위험','심각']
+    result['integrated_grade']='심각' if result.get('event_state') else max(grades,key=order.index)
+    if '미판정' in grades and result['integrated_grade']=='안정':result['integrated_grade']='미판정'
     if with_review:
         result['note_review']=[f for f in analysis['findings'] if f['tone']=='negative' and f['topic']!='financial']
     return result
@@ -485,7 +492,7 @@ def replay_risk_history(payload:ReplayRequest):
                    if (r['scope']==payload.scope or r['provider'] in ('DART 신용사건 원문','DART 공시 목록'))
                    and r['category']=='event' and r['state']=='확인'
                    and r['source_type'] in ('기업 공시','공공기관 공식 데이터')
-                   and r['payload'].get('event_type') in ('default','rehabilitation')]
+                   and r['payload'].get('event_type') in ('default','rehabilitation','bankruptcy')]
         events=[]
         for record in permitted:
             try:event=date.fromisoformat(record['payload'].get('occurred_at',''))
@@ -1029,3 +1036,4 @@ def favicon():return FileResponse(STATIC/'favicon.ico',media_type='image/x-icon'
 
 
 app.mount('/static',StaticFiles(directory=str(STATIC)),name='static')
+

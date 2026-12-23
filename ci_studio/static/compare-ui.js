@@ -115,7 +115,7 @@ function compareMetricView(all,tab){
  '<details class="panel v2-proof"><summary>기업별 재무 공시 근거</summary><div class="panel-body">'+all.map(item=>'<h3>'+esc(item.company.name)+'</h3>'+[...new Set((item.financial?.rows||[]).flatMap(r=>r.source_ids||[]))].map(sourceBtn).join(' ')).join('')+'</div></details>';
 }
 function compareRisk(all){
- return panel('재무위험 비교',table(['기업','위험등급','우선 확인','확인 범위','근거'],all.map(({company,risk})=>[esc(company.name),risk?gradeBadge(risk.grade):'—',esc(risk?.headline?.label||'미확인'),risk?.coverage==null?'—':num(risk.coverage)+'%',risk?.headline?.document_id?sourceBtn(risk.headline.document_id):'—']),true));
+ return panel('재무위험 및 채무상환 비교',table(['기업','통합 위험등급','우선 확인','30일 현금 충당률','30일 확인분 부족액','단일 사채 즉시상환 가정 부족액','근거'],all.map(({company,risk})=>{const b=risk?.debt_intelligence?.bands?.[0]||{};return [esc(company.name),risk?badge(risk.integrated_grade||risk.grade):'—',esc(risk?.headline?.label||'미확인'),b.coverage==null?'미확인':num(b.coverage,2)+'%',b.cash_gap==null?'미확인':num(b.cash_gap/1e8,2)+'억원',b.scenarios?.at(-1)?.gap==null?'미확인':num(b.scenarios.at(-1).gap/1e8,2)+'억원',[...new Set([...(b.source_ids||[]),...(risk?.headline?.document_id?[risk.headline.document_id]:[])])].map(sourceBtn).join(' ')]}),true));
 }
 function compareValuationSources(all){
  return panel('시세 기준일',table(['기업','기준기간','실제 거래일','시세 출처','확인 상태'],all.flatMap(({company,financial})=>(financial?.rows||[]).slice(-5).map(row=>[company.name,row.label,row.market?.date||'—',row.market?.provider==='FSC'?'금융위원회':row.market?'KRX':'—',row.market?'확인':row.market_error||row.period_status||'미확인']))));
@@ -240,3 +240,4 @@ document.addEventListener('change',event=>{
  }
  if(id==='compare-period')$('#compare-metric-table').innerHTML=compareFinancialTable(d.all,COMPARE_METRICS[d.tab].filter(key=>d.all.some(i=>i.financial?.metrics?.[key])),event.target.value);
 });
+
