@@ -26,6 +26,13 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(new['put_status'],'삭제')
         self.assertIsNone(new['first_put'])
         self.assertEqual([(r['date'],r['amount']) for r in new['obligations']],[(f'{y}-11-29',25000000000) for y in (2026,2027,2028)])
+    def test_recurring_put_terms(self):
+        contract=OLD.replace('24개월(2026년 11월 29일)이 경과하는 날 및 그 이후 3개월에 해당하는 날','24개월이 되는 2025년 05월 11일 및 이후 매 3개월에 해당되는 날')
+        t=di.terms_from(contract,'CB')
+        self.assertEqual(t['first_put'],'2025-05-11')
+        self.assertEqual(t['repeat_months'],3)
+        self.assertEqual(di.next_exercise(t['first_put'],3,date(2026,11,16),'2028-05-11'),'2027-02-11')
+        self.assertIsNone(di.next_exercise(t['first_put'],None,date(2026,11,16),'2028-05-11'))
     def test_no_invented_dates_or_amount(self):
         self.assertEqual(di.mandatory('매년 250억 원씩 매입 소각 예정'),[])
         self.assertEqual(di.mandatory('2026년 11월 29일에 금 250억 원 매입·소각 제안 예정'),[])
@@ -46,4 +53,11 @@ class ParserTest(unittest.TestCase):
         self.assertFalse(after['puts'])
         self.assertEqual(after['grade'],'심각')
         self.assertEqual(after['events'],[])
+        default={'category':'event','state':'확인','source_type':'기업 공시','document_id':99,'published_at':'2026-12-10T14:59:59+00:00','payload':{'event_type':'default','title':'사채 원리금 미지급 발생','occurred_at':'2026-12-10','published_on':'2026-12-10','debt_details':{'instruments':[{'round':14,'instrument':'전환사채(CB)','face_value':250000000000,'unpaid_principal':238157518000,'unpaid_interest':71773498,'unpaid_total':238229291498}]}}}
+        with patch.object(di,'stored',stored),patch.object(di,'cash_snapshot',return_value=cash),patch.object(di.store,'records',return_value=[default]):
+            post=di.build('test','2026-12-11',replay=False)
+        self.assertEqual(post['grade'],'사건 확인')
+        self.assertEqual(post['scheduled'],[])
+        self.assertEqual(post['past'][0]['amount'],238157518000)
+        self.assertEqual(post['instruments'][0]['credit_source_id'],99)
 if __name__=='__main__':unittest.main()

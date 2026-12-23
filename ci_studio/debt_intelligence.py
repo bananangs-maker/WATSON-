@@ -7,6 +7,7 @@ in historical replays; missing terms or settlement confirmation stay unknown.
 import re
 import logging
 from collections import defaultdict
+from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 from lxml import html
@@ -145,7 +146,7 @@ def terms_from(body,kind):
     deleted=bool(re.search(r'조기\s*상환\s*청구권\s*(?:\(Put[-\s]*Option\))?\s*(?:에\s*관한\s*사항|의)?\s*[:：]?\s*(?:삭제|해당\s*사항\s*없)',raw,re.I))
     # A non-conditional first exercise date must be identified as the
     # redemption date, not the notice-request period or conversion window.
-    first_put=None
+    first_put=None; repeat_months=None
     if not deleted:
         candidates=[]
         for m in re.finditer(r'(?:발행일로부터[^.。]{0,45}?(?:되는\s*날인|해당하는)\s*|조기\s*상환\s*(?:일|기일)\s*[:：]?\s*)('+DATE+r')',raw):
@@ -157,10 +158,25 @@ def terms_from(body,kind):
             c=[text(v) for v in tr.xpath('./td|./th|./te')]
             if c and compact(c[0]) in ('조기상환일','조기상환기일','최초조기상환일'):
                 candidates.extend(v for x in c[1:] if (v:=day(x)))
+        # DART often states the date directly after '12개월이 되는' rather
+        # than enclosing it in parentheses. Only match a holder's put clause.
+        recurring=[]
+        for m in re.finditer(r'발행일로부터\s*\d+\s*(?:개월|년)\s*(?:이|가)?\s*(?:되는\s*(?:날인\s*)?|경과하는\s*(?:날인\s*)?|\()('+DATE+r')\)?[^.。]{0,120}?(?:조기\s*상환\s*(?:기일|일|을\s*청구))',raw):
+            d=day(m[1])
+            if d:
+                candidates.append(d)
+                rep=re.search(r'(?:그\s*)?이후\s*(?:매\s*)?(\d{1,2})\s*개월에\s*해당',m[0])
+                if rep and 1<=int(rep[1])<=12:recurring.append((d,int(rep[1])))
+        # Another standard wording states the date in parentheses.
+        for m in re.finditer(r'발행일로부터\s*\d+\s*(?:개월|년)\s*\(('+DATE+r')\)[^.。]{0,120}?(?:조기상환기일|조기상환을\s*청구)',raw):
+            d=day(m[1]);rep=re.search(r'(?:그\s*)?이후\s*(?:매\s*)?(\d{1,2})\s*개월에\s*해당',m[0])
+            if d and rep and 1<=int(rep[1])<=12:recurring.append((d,int(rep[1])))
         first_put=min(candidates,default=None)
+        intervals={n for d,n in recurring if d==first_put}
+        if len(intervals)==1:repeat_months=next(iter(intervals))
     obligations=mandatory(raw)
     return {'round':round_,'kind':kind,'maturity':maturity,'put_status':'삭제' if deleted else '확인' if first_put else '미확인',
-            'first_put':first_put,'obligations':obligations,'locator':tree.getpath(anchor),
+            'first_put':first_put,'repeat_months':repeat_months,'obligations':obligations,'locator':tree.getpath(anchor),
             'terms_text':raw[:1500]}
 
 def notice_info(title,body):
@@ -177,6 +193,20 @@ def notice_info(title,body):
     breach=bool(re.search(r'매입\s*의무를\s*이행하지\s*못',s))
     label='채권 매입 의무 미이행' if breach else '사채권자집회 소집' if t=='사채권자집회소집' else '사채권자집회 결의' if t=='사채권자집회결의' else '사채 조건 변경 관련 공시'
     return {'round':round_,'kind':kind,'title':label,'breach':breach,'summary':s[:1000]}
+
+def next_exercise(first,repeat,cutoff,maturity):
+    if not first:return None
+    d=date.fromisoformat(first)
+    if d>=cutoff:return first if first<maturity else None
+    if not repeat:return None
+    elapsed=(cutoff.year-d.year)*12+cutoff.month-d.month
+    n=max(1,elapsed//repeat)
+    for i in range(n,n+3):
+        months=d.year*12+d.month-1+i*repeat; y,m=divmod(months,12); m+=1
+        candidate=date(y,m,min(d.day,monthrange(y,m)[1]))
+        if candidate>=cutoff:
+            return str(candidate) if str(candidate)<maturity else None
+    return None
 
 def source(doc):
     return {'source_id':doc['id'],'url':doc['url'],'receipt':doc['external_id'].split(':')[0],
@@ -227,13 +257,32 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
             notices.append(n|source(doc))
     # Use the confirmed current inventory as the issuer's balance. A missing
     # or older term filing must not invent a new bond balance.
+    credit=credit_events.confirmed(store.records(cid,str(cutoff),True,demo))
+    outcome=[r for r in credit if r['payload']['event_type'] in credit_events.OUTCOME_TYPES]
+    eventlist=[r['payload']|{'source_id':r['document_id'],'published_on':r['payload'].get('published_on') or r['published_at'][:10]} for r in credit]
+    accelerated={}
+    for e in eventlist:
+        if e['event_type'] not in ('default','acceleration'):continue
+        details=e.get('debt_details',{})
+        for inst in details.get('instruments',[]):
+            kind='CB' if '전환사채' in inst.get('instrument','') else 'BW' if '신주인수권부사채' in inst.get('instrument','') else 'EB' if '교환사채' in inst.get('instrument','') else None
+            if kind:accelerated[(kind,inst['round'])]={'source_id':e['source_id'],'amount':inst.get('unpaid_principal'),'date':e.get('occurred_at') or e['published_on']}
+        if details.get('bond_round') and details.get('instrument')=='전환사채(CB)':
+            accelerated[('CB',details['bond_round'])]={'source_id':e['source_id'],'amount':details.get('listed_balance'),'date':e.get('occurred_at') or e['published_on']}
     scheduled=[]; puts=[]; past=[]
     for x in instruments:
         term=terms.get((x['kind'],x['round']))
         x['terms']=term
         x['put_status']=term['put_status'] if term else '미확인'
         x['first_put']=term['first_put'] if term else None
+        x['repeat_months']=(term or {}).get('repeat_months')
+        x['next_put']=next_exercise(x['first_put'],x['repeat_months'],cutoff,x['maturity'])
         amount=x['balance']; base={'round':x['round'],'kind':x['kind']}
+        if entry:=accelerated.get((x['kind'],x['round'])):
+            x['credit_status']='기한이익 상실 또는 원리금 미지급 공시'
+            x['credit_source_id']=entry['source_id'];x['next_put']=None
+            past.append(base|entry|{'basis':'신용사건 공시','status':'기한이익 상실·미지급 확인'})
+            continue
         for ob in (term or {}).get('obligations',[]):
             item=base|ob|{'source_id':term['source_id'],'published_on':term['published_on']}
             if ob['date']<str(cutoff):past.append(item|{'status':'이행 여부 별도 확인'});continue
@@ -247,7 +296,7 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
         # This is the full outstanding exposure as an alternative, not to be
         # added to mandatory principal or future scheduled repurchases.
         if x['first_put'] and x['put_status']=='확인' and x['maturity']>=str(cutoff):
-            puts.append(base|{'date':x['first_put'],'amount':x['balance'],'source_id':term['source_id'],'status':'청구 가능 시나리오' if x['first_put']>=str(cutoff) else '최초 청구일 경과 · 다음 일정 미확인'})
+            puts.append(base|{'date':x['next_put'] or x['first_put'],'first_date':x['first_put'],'amount':x['balance'],'source_id':term['source_id'],'status':'계약상 다음 청구 가능일 · 조건부' if x['next_put'] else '최초 청구일 경과 · 다음 일정 미확인','next_confirmed':bool(x['next_put'])})
     scheduled.sort(key=lambda v:v['date']); past.sort(key=lambda v:v['date'])
     own=cash_snapshot(cid,cutoff,demo)
     consolidated=cash_snapshot(cid,cutoff,demo,'CFS')
@@ -257,16 +306,13 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
         end=str(cutoff+timedelta(days=horizon))
         rows=[v for v in scheduled if v['date']<=end]
         due=sum(v['amount'] for v in rows) if rows else None
-        scenario=[v for v in puts if str(cutoff)<=v['date']<=end]
+        scenario=[v for v in puts if v['next_confirmed'] and str(cutoff)<=v['date']<=end]
         scenario_keys={(v['kind'],v['round']) for v in scenario}
         stress=(sum(v['amount'] for v in scenario)+sum(v['amount'] for v in rows if (v['kind'],v['round']) not in scenario_keys)) if scenario else due
         bands.append({'days':horizon,'due':due,'put_exposure':sum(v['amount'] for v in scenario) if scenario else None,
                       'stress_due':stress,'stress_gap':max(stress-cash,0) if stress is not None and cash is not None else None,
                       'coverage':div(cash,due,100),'cash_gap':max(due-cash,0) if due is not None and cash is not None else None,
                       'source_ids':sorted({v['source_id'] for v in rows})})
-    credit=credit_events.confirmed(store.records(cid,str(cutoff),True,demo))
-    outcome=[r for r in credit if r['payload']['event_type'] in credit_events.OUTCOME_TYPES]
-    eventlist=[r['payload']|{'source_id':r['document_id'],'published_on':r['payload'].get('published_on') or r['published_at'][:10]} for r in credit]
     signals=[]
     if outcome:signals.append({'level':'사건 확인','title':'채무불이행·회생절차 신청 공식 공시','code':'D00','source_ids':[outcome[-1]['document_id']]})
     if any(e['event_type'] in ('covenant_breach','acceleration') for e in eventlist):
@@ -280,16 +326,16 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None):
     if notices:signals.append({'code':'D04','level':'주의','title':'사채 조건 변경·채권자집회 공시','source_ids':[notices[-1]['source_id']]})
     if puts and cash is not None:
         at_risk=[x for x in puts if str(cutoff)<=x['date']<=str(cutoff+timedelta(days=365)) and x['amount']>cash]
-        if at_risk:signals.append({'code':'D05','level':'경계','title':'12개월 내 최초 조기상환청구 가능액이 본사 현금 초과','source_ids':[x['source_id'] for x in at_risk]+own['source_ids']})
+        if at_risk:signals.append({'code':'D05','level':'경계','title':'12개월 내 조기상환청구 가능액이 본사 현금 초과','source_ids':[x['source_id'] for x in at_risk]+own['source_ids']})
     order={'사건 확인':4,'심각':3,'경계':2,'주의':1}
     result={'as_of':str(cutoff),'grade':max((s['level'] for s in signals),key=order.get,default='미판정' if not instruments or not own else '탐지 신호 없음'),
             'cash':own,'consolidated':consolidated,'inventory_source':source(inv) if inv else None,'instruments':instruments,
             'scheduled':scheduled,'past':past,'puts':puts,'bands':bands,'events':eventlist,'notices':notices,'signals':signals,
             'coverage':{'inventory':bool(instruments),'terms':sum(bool(x['terms']) for x in instruments),'put_known':sum(x['put_status']!='미확인' for x in instruments),'count':len(instruments)},
             'limitations':['회차별 공시 미상환 액면 원금 기준. 이자·상환할증·비공개 약정·일반 차입금은 별도 확인 필요.',
-                           '공시일 기준 이전 자료만 사용. 보고일 이후의 현금 변동·사채 상환 및 전환은 별도 확인 필요. 1년 내 최초 풋옵션만 표시하며 반복 가능일은 미확인.',
+                           '공시일 기준 이전 자료만 사용. 보고일 이후의 현금 변동·사채 상환 및 전환은 별도 확인 필요. 풋옵션 반복 주기가 명시된 경우 계약상 다음 가능일을 산출(영업일 보정 제외).',
                            '선택 기준일 최근 공시 원금에서 미래 매입액을 동일 액면 감축으로 가정한 원금 일정. 매입단가 및 상환할증은 미반영. 스트레스는 동일 회차 원금 중복을 제외.',
-                           '현금 부족액은 최근 공시 현금만 비교한 값이며 실제 미래 자금부족 또는 부도확률이 아님.']}
+                           '현금 부족액은 최근 공시 현금만 비교한 값이며 실제 미래 자금부족 또는 부도확률이 아님.', '회생 신청 이후 기존 일정은 변동될 수 있습니다. 회차가 확인된 기한이익 상실·미지급 사채는 미래 일정에서 제외합니다.']}
     if replay:
         ds={d['published_at'][:10] for d in docs}
         ds|={o['published_on'] for o in eventlist}
