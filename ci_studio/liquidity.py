@@ -17,8 +17,8 @@ LIMITS=(30,90,180,365,730,1095,1825)
 DURATION=r'(\d+)(일|개월|년)'
 CURRENT=re.compile(r'당(?:분기|반기|기)(?:말|현재)?|당기말')
 PRIOR=re.compile(r'전(?:분기|반기|기)(?:말|현재)?|전년말')
-CONTRACT=re.compile(r'계약상(?:의)?(?:할인되지않은|할인전|미할인)?현금흐름|미할인(?:된)?(?:현금흐름|금액)|할인되지않은(?:계약상)?현금흐름|계약상만기')
-CONTEXT=re.compile(r'유동성위험|금융부채.*만기|만기.*금융부채|차입금.*상환일정|리스부채.*만기')
+CONTRACT=re.compile(r'계약상(?:의)?(?:할인되지않은|할인전|미할인)?현금흐름|미할인(?:된)?(?:현금흐름|금액)|할인되지않은(?:계약상)?현금흐름|계약상만기|계약상(?:의)?(?:현금유출|상환금액)|할인전현금흐름')
+CONTEXT=re.compile(r'유동성위험|금융위험관리|재무위험관리|금융부채.*만기|만기.*금융부채|차입금.*상환일정|리스부채.*만기')
 LIABILITY=re.compile(r'차입금|사채|매입채무|미지급금|미지급비용|기타(?:금융)?부채|리스부채|금융부채|지급채무|예수금|파생상품부채')
 TOTAL=re.compile(r'^(?:합계|총계|계|금융부채(?:합계|총계)?|비파생금융부채(?:합계|총계)?)$')
 
@@ -67,19 +67,23 @@ def maturity_tables(notes,origin):
             # Prefer explicit contract cash flow wording, not carrying value.
             contract=bool(CONTRACT.search(clean(context+' '+header)))
             principal=bool(re.search(r'원금(?:의)?(?:만기별)?상환일정|차입원금',clean(context+' '+header)))
-            if not (contract or principal):continue
+            # Even when the amount basis isn't explicit, retain original
+            # labelled maturity tables for review; do not use them in totals.
             units=MONEY_UNIT.findall(context+' '+header)
             if not units:continue
             unit=units[-1]
             # Header marker wins; otherwise use nearest explicit context label.
             fallback=next((v for line in reversed(context.splitlines()) if (v:=current_marker(line,origin)) is not None),None)
-            bands=[];totals=[]
+            header_marker=next((v for r in reversed(grid[:h]) if r and (v:=current_marker(r[0],origin)) is not None),None)
+            if header_marker is not None:fallback=header_marker
+            bands=[];totals=[];period_unknown=False
             for col in range(1,len(grid[0])):
                 labels=list(dict.fromkeys(row[col] for row in grid[:h] if col<len(row) and row[col]))
                 marker=next((v for label in reversed(labels) if (v:=current_marker(label,origin)) is not None),fallback)
-                if marker is not True:continue
+                if marker is False:continue
                 bounds=next(((label,iv) for label in reversed(labels) if (iv:=interval(label,origin)) is not None),None)
-                if bounds:bands.append((col,*bounds))
+                if bounds:
+                    bands.append((col,*bounds));period_unknown|=marker is None
                 elif any(re.fullmatch(r'합계|총계|계|계약상(?:의)?현금흐름(?:합계)?|미할인현금흐름',clean(label)) for label in labels) and not any('장부' in label for label in labels):totals.append(col)
             if not bands:continue
             bands.sort(key=lambda x:x[2][0])
@@ -89,9 +93,15 @@ def maturity_tables(notes,origin):
             complete=bands[0][2][0]==origin and bands[-1][2][1] is None and all(
                 a[2][1] is not None and 0<=(b[2][0]-a[2][1]).days<=1 for a,b in zip(bands,bands[1:]))
             rows=[]
+            row_marker=True
             for i in range(h,len(grid)):
                 if not grid[i]:continue
                 name=account(grid[i][0])
+                # Vertically stacked comparisons sometimes repeat a period
+                # heading inside a table. Never interpret prior rows as current.
+                if re.fullmatch(r'(?:<|\[|\()?'+CURRENT.pattern+r'(?:>|\]|\))?',name):row_marker=True;continue
+                if re.fullmatch(r'(?:<|\[|\()?'+PRIOR.pattern+r'(?:>|\]|\))?',name):row_marker=False;continue
+                if not row_marker:continue
                 if not (LIABILITY.search(name) or TOTAL.fullmatch(name)):continue
                 if re.search(r'금융자산|매출채권|유동자산',name):continue
                 cells=[note_cell(note,t,grid,i,col,origin.year,unit,nil=True) if col<len(grid[i]) else None for col,_,_ in bands]
@@ -101,20 +111,27 @@ def maturity_tables(notes,origin):
                 valid_total=bool(checks) and any(close_amount(sum(c['value'] for c in cells),c['value'],cells+[c]) for c in checks)
                 if checks and not valid_total:continue
                 rows.append({'name':name,'is_total':bool(TOTAL.fullmatch(name)),'reconciled':valid_total,'bands':[
-                    {'label':label,'start':str(iv[0]),'end':str(iv[1]) if iv[1] else None,'amount':cell['value'],'source_id':cell['document_id'],'locator':cell['locator'],'raw':cell['raw'],'unit':unit}
+                    {'label':label,'start':str(iv[0]) if not period_unknown else None,'end':str(iv[1]) if iv[1] and not period_unknown else None,'amount':cell['value'],'source_id':cell['document_id'],'locator':cell['locator'],'raw':cell['raw'],'unit':unit}
                     for (_,label,iv),cell in zip(bands,cells)]})
             if not rows:continue
+            detail_rows=[r for r in rows if not r['is_total']]
+            for r in rows:
+                if r['is_total'] and not r['reconciled'] and detail_rows:
+                    # Missing total column is acceptable only when every
+                    # original time-band total reconciles to displayed details.
+                    r['reconciled']=all(close_amount(b['amount'],sum(x['bands'][i]['amount'] for x in detail_rows),
+                        [{'original_unit':unit}]*(len(detail_rows)+1)) for i,b in enumerate(r['bands']))
             aggregate=[r for r in rows if r['is_total'] and r['reconciled']]
             # Require explicit single total and a full time partition, never sum
             # overlapping subtotals or infer that listed rows cover all liabilities.
-            whole=aggregate[0] if contract and len(aggregate)==1 and complete and any(not r['is_total'] for r in rows) else None
-            found.append({'title':note['title'],'basis':'계약상 현금흐름' if contract else '원금 일정','source_id':note['document_id'],'url':note['url'],'locator':t['locator'],'rows':rows,'aggregate':whole,'complete':bool(whole)})
+            whole=aggregate[0] if contract and not period_unknown and len(aggregate)==1 and complete and any(not r['is_total'] for r in rows) else None
+            found.append({'title':note['title'],'basis':('계약상 현금흐름' if contract else '원금 일정' if principal else '현금흐름/장부 기준 미확인')+(' · 기준일 미확인' if period_unknown else ''),'source_id':note['document_id'],'url':note['url'],'locator':t['locator'],'rows':rows,'aggregate':whole,'complete':bool(whole)})
     return found
 
 def note_view(cid,cutoff,cash,inventory,demo=False):
     origin=cash.get('date')
     if not origin or demo:return {'reference_date':origin,'tables':[],'horizons':[],'status':'재무 기준일 또는 공시 원문 미확인'}
-    all_docs=store.documents(cid,str(cutoff),True,demo)
+    all_docs=[d for d in store.documents(cid,str(cutoff),True,demo) if d.get('source_type','기업 공시') in ('기업 공시','공공기관 공식 데이터')]
     docs=[d for d in all_docs if d['scope']=='OFS' and d['provider']=='OpenDART 원문']
     anchors=[d for d in all_docs if d['scope']=='OFS' and d['reference_date']==origin and d['provider'] in ('OpenDART','DART 공시 버전','DART 미상환 사채 원문')]
     receipt=inventory.get('receipt') if inventory and inventory.get('reference_date')==origin else None
@@ -227,6 +244,19 @@ def project(debt,cutoff,settings=None):
         chain,used=debt_stress.cascade([e|{'amount':e.get('principal') if e.get('principal') is not None else e['amount']}],debt.get('cross_edges',[]),by_key)
         if used:eods.append([r|{'date':str(cutoff)} for r in chain if debt_stress.key(r) not in active])
     eod=max(eods,key=lambda group:sum(r['amount'] for r in group),default=[])
+    # A past scheduled obligation cannot be treated as paid. Model its
+    # original face as a conditional remaining amount; never add to total
+    # bond principal. An already accelerated/defaulted instrument is excluded.
+    overdue=[]
+    for r in debt.get('past',[]):
+        if r.get('status')!='이행 여부 별도 확인' or debt_stress.key(r) in active:continue
+        matches=[e for e in debt.get('events',[]) if e.get('event_type')=='covenant_breach'
+            and e.get('debt_details',{}).get('bond_round')==r['round']
+            and e.get('debt_details',{}).get('instrument','').startswith({'CB':'전환사채','BW':'신주인수권부사채','EB':'교환사채'}.get(r['kind'],'???'))
+            and e.get('debt_details',{}).get('purchase_obligation')==r['amount']
+            and str(r['date'])<=e['published_on']]
+        overdue.append(r|{'date':str(cutoff),'status':'미이행 사건 공시 · 잔여 금액 미확인' if matches else '기한 경과 · 실제 잔액 미확인',
+                          'event_source_ids':[e['source_id'] for e in matches]})
     cfo=cash.get('cfo');decline=s['cfo_decline']/100
     stressed=cfo*(1-decline if cfo>=0 else 1+decline) if cfo is not None else None
     ar=cash.get('receivables');ar_amount=ar*s['receivable_recovery_pct']/100 if ar is not None and s['receivable_recovery_pct']>0 else None
@@ -240,7 +270,11 @@ def project(debt,cutoff,settings=None):
     add('차환 실패',rows,'차환율 0% · 기본부터 0%인 경우 동일',flow=cfo)
     add('조기상환',replace_schedule(rows,puts,cutoff),f'확인된 풋옵션 일정에 잔존 원금의 설정 비율({s["put_pct"]}%) 가정 · 미래 원금 대체',flow=cfo,refinance=s['refinance_pct'],applicable=bool(puts))
     add('기한이익 상실',replace_schedule(rows,eod,cutoff),'확인된 자동 발동 조항/교차 연결의 단일 사건 최댓값 가정 · 실제 사건과 구별',flow=cfo,applicable=bool(eod))
-    add('복합 위기',replace_schedule(rows,eod+puts,cutoff),'영업 악화 + 차환 실패 + 확인 가능한 EOD·풋옵션 대체 · 회수 가정은 CFO와 중복되어 제외',flow=stressed,applicable=bool(eod or puts or cfo is not None or s['refinance_pct']))
+    add('복합 위기',replace_schedule(rows,eod+overdue+puts,cutoff),'영업 악화 + 차환 실패 + 확인 가능한 EOD·풋옵션 및 기한 경과 미확인 약정액 상환 가정 · 회수 가정은 CFO와 중복되어 제외',flow=stressed,applicable=bool(eod or puts or overdue or cfo is not None or s['refinance_pct']))
+    # Separate overdue sensitivity. No count if the current principal is
+    # absent; a matured instrument without remaining schedule is still an
+    # unresolved exposure and is already identified in the underlying report.
+    overdue_result=scenario_timeline(replace_schedule(rows,overdue,cutoff),cutoff,opening,known) if overdue else None
     partial=scenario_timeline(rows,cutoff,opening,known)
     bins=[{'label':label,'normal':0,'actual':0,'put':0,'source_ids':[]} for label in LABELS]
     calendar_limits=(*HORIZONS,*((end_date(cutoff,n,'년')-cutoff).days for n in (2,3,5)))
@@ -251,12 +285,13 @@ def project(debt,cutoff,settings=None):
     for r in debt.get('puts',[]):
         if r.get('next_confirmed'):
             b=bins[index(day(r,cutoff))];b['put']+=r['amount'];b['source_ids'].append(r.get('source_id'))
-    ids=sorted({r['source_id'] for r in rows+puts+eod if r.get('source_id') is not None}|set(cash.get('source_ids',[])))
+    ids=sorted({r['source_id'] for r in rows+puts+eod+overdue if r.get('source_id') is not None}|set(cash.get('source_ids',[])))
+    ids=sorted(set(ids)|{i for r in overdue for i in r.get('event_source_ids',[])})
     first=scenarios[0]
     total_dated=sum(r['amount'] for r in rows)
     concentration={str(h):sum(r['amount'] for r in rows if day(r,cutoff)<=h)/total_dated*100 if total_dated else None for h in HORIZONS}
     return {'status':'부분 분석' if partial['horizons'] else '미확인','settings':s,'cash_basis':'보고일 사용가능현금' if cash.get('available_cash') is not None else '보고일 현금성자산 상한 · 제한액 미확인',
-            'cash_date':cash.get('date'),'opening_cash':opening,'concentration':concentration,'as_of':str(cutoff),'bins':bins if known else [],'partial':partial,'scenarios':scenarios,'source_ids':ids,
+            'cash_date':cash.get('date'),'opening_cash':opening,'concentration':concentration,'as_of':str(cutoff),'bins':bins if known else [],'partial':partial,'scenarios':scenarios,'overdue':overdue,'overdue_sensitivity':overdue_result,'source_ids':ids,
             'full_horizons':[{'days':h,'balance':None,'gap':None,'reason':'전체 채무의 분석일 기준 잔존 만기와 실제 현금 유입·유출 일정 미확인'} for h in HORIZONS],
             'summary':{'first_gap':first['first_gap'],'max_gap':first['max_gap'],'partial_gap_30':next((r['gap'] for r in partial['horizons'] if r['days']==30),None),'status':first['status'],'source_ids':ids},
             'assets':[{'label':'현금및현금성자산','amount':cash.get('cash'),'status':'공시 잔액','basis':'보고일 기준'},

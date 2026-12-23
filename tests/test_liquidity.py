@@ -34,7 +34,8 @@ class FinancialLiquidityTests(unittest.TestCase):
     def test_no_unreconciled_total_or_carrying_value(self):
         grid=[['구분','1년 이내','1년 초과','합계'],['차입금','1','2','3'],['합계','1','2','800']]
         self.assertFalse(L.maturity_tables([note(grid)],D)[0]['complete'])
-        self.assertEqual(L.maturity_tables([note(grid,'당분기말\n(단위 : 백만원)\n장부금액')],D),[])
+        review=L.maturity_tables([note(grid,'당분기말\n(단위 : 백만원)\n장부금액')],D)
+        self.assertFalse(review[0]['complete']);self.assertIn('기준 미확인',review[0]['basis'])
     def test_calendar_and_explicit_boundaries(self):
         self.assertEqual(L.interval('1개월 초과~3개월 이내',D),(date(2026,10,31),date(2026,12,30)))
         self.assertEqual(L.interval('1~2년',D),(date(2027,9,30),date(2028,9,30)))
@@ -85,6 +86,20 @@ class FinancialLiquidityTests(unittest.TestCase):
         a=L.project(x,D)
         self.assertEqual(a['scenarios'][5]['horizons'][0]['due'],190)
         self.assertEqual(a['partial']['horizons'][0]['due'],100)
+    def test_ambiguous_period_is_review_only(self):
+        grid=[['구분','1년 이내','1년 초과','합계'],['차입금','1','2','3'],['합계','1','2','3']]
+        review=L.maturity_tables([note(grid,'(단위 : 백만원)\n계약상 현금흐름')],D)[0]
+        self.assertFalse(review['complete'])
+        self.assertIsNone(review['rows'][0]['bands'][0]['start'])
+    def test_overdue_replaces_bond_principal_and_does_not_claim_payment(self):
+        x=debt(cash=5,rows=[bond(1,100,'2027-06-01')],cfo=0)
+        x['past']=[bond(1,40,'2026-09-01')|{'status':'이행 여부 별도 확인'}]
+        x['events']=[{'event_type':'covenant_breach','published_on':'2026-09-20','source_id':8,'debt_details':{'bond_round':1,'instrument':'전환사채(CB)','purchase_obligation':40}}]
+        a=L.project(x,D)
+        self.assertEqual(a['partial']['horizons'][1]['due'],0)
+        self.assertEqual(a['overdue_sensitivity']['horizons'][0]['due'],40)
+        self.assertEqual(a['overdue_sensitivity']['horizons'][-1]['due'],100)
+        self.assertEqual(a['overdue'][0]['event_source_ids'],[8])
     def test_note_selection_never_loads_future_receipt(self):
         def docs(cid,cutoff,*args):
             self.assertEqual(cutoff,'2026-11-16')
