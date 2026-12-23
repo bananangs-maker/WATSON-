@@ -6,7 +6,7 @@ const colors=['#1557e8','#6c7a92','#8ba7dc','#222c3e','#aab4c5','#ced8eb'];
 const sections=[['overview','기업 개요'],['business','사업 현황'],['financial','재무 현황'],['rd','연구개발 역량'],
  ['technology','기술 경쟁력'],['quality','품질·분석 역량'],['trends','주요 사업동향'],['risks','잠재 위험요인'],
  ['comparison','경쟁력 비교'],['implications','재원산업 경영 시사점']];
-const menus=[['v2-summary','기업 요약','grid'],['v2-business','사업정보','building'],['v2-finance','재무정보','bars'],['v2-fundamental','펀더멘탈','bars'],['v2-valuation','밸류에이션','bars'],['notes','공시 자동분석','book'],['compare','기업 간 재무 비교','bars'],['risk','재무위험 탐지','shield'],['reports','보고서·내보내기','file'],['settings','설정','settings']];
+const menus=[['v2-summary','기업 요약','grid'],['v2-business','사업정보','building'],['v2-finance','재무정보','bars'],['v2-fundamental','펀더멘탈','bars'],['v2-valuation','밸류에이션','bars'],['notes','공시 자동분석','book'],['compare','기업 간 재무 비교','bars'],['risk','재무위험 탐지','shield'],['v2-debt','채무상환 위험','shield'],['reports','보고서·내보내기','file'],['settings','설정','settings']];
 const icons={file:'M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8 M8 16h6',grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',building:'M5 21V3h14v18 M9 7h1 M14 7h1 M9 11h1 M14 11h1 M9 15h1 M14 15h1',book:'M12 5v16 M12 5C8 2 4 3 2 4v16c4-1 7-1 10 1 3-2 6-2 10-1V4c-4-1-7-1-10 1',people:'M16 21v-2c0-4-10-4-10 0v2 M11 13a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M20 21v-3c0-2-2-3-3-3',flask:'M9 3h6 M10 3v7L4 20h16l-6-10V3 M8 15h8',check:'M12 2 3 6v6c0 6 9 10 9 10s9-4 9-10V6z M8 12l3 3 5-6',clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 7v6l4 2',bars:'M4 21V10h4v11 M10 21V3h4v18 M16 21V7h4v14',shield:'M12 2 3 6v6c0 6 9 10 9 10s9-4 9-10V6z M12 7v6 M12 16v1',network:'M12 3v6 M5 20v-5h14v5 M12 9v6 M9 3h6v6H9z M2 20h6v3H2z M16 20h6v3h-6z',search:'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2'};
 function icon(k){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[k]||icons.file}"/></svg>`}
 function nav(){
@@ -112,7 +112,7 @@ async function render({refresh=false}={}){
   let html;
   if(!company&&route!=='settings')html=await companyLanding();
   else switch(route){
-   case 'v2-summary':case 'v2-business':case 'v2-finance':case 'v2-fundamental':case 'v2-valuation':
+   case 'v2-summary':case 'v2-business':case 'v2-finance':case 'v2-fundamental':case 'v2-valuation':case 'v2-debt':
     html=await v2Page(auto?v2PreparationStatus(jobs):'');break;
    case 'reports':html=state.report?await reportEditor():await reportHome();break;
    case 'dashboard':html=await dashboard();break;
@@ -282,7 +282,7 @@ async function riskPage(){
    esc(event.published_on||'—'),esc(event.occurred_at||'—'),esc(event.title),
    esc((event.debt_rows||[]).filter(([label])=>label!=='공시 사유').map(([label,value])=>label+' '+value).join(' · ')||'—'),event.document_id?sourceBtn(event.document_id):'—'
   ]),true)):'';
- return heading('재무위험 탐지',dateLabel,actions)+syncNote+notice+summary+panel('발견된 위험신호',signals)+timeline+
+ return heading('재무위험 탐지',dateLabel,actions)+syncNote+notice+summary+(r.debt_intelligence?debtRiskSummary(r.debt_intelligence):'')+panel('발견된 위험신호',signals)+timeline+
   `<details class="panel filing-note"><summary>전체 판단 근거 · 재무지표 확보율 ${r.coverage}%</summary>`+
   table(['위험신호','판단 기준','관측값','판정','공시 근거'],r.rules.map(rule=>[
    esc(rule.title),esc(rule.criterion),esc(riskObservation(rule)),

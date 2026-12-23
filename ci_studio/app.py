@@ -36,20 +36,21 @@ async def lifespan(app):
     if require_auth() and not os.getenv('CI_APP_PASSWORD'):raise RuntimeError('CI_APP_PASSWORD is required')
     if require_auth() and not os.getenv('CI_APP_SECRET'):raise RuntimeError('CI_APP_SECRET is required')
     db.init();seed()
-    task=None;market_probe=None;detail_probe=None;production_probe=None;ownership_probe=None
+    task=None;market_probe=None;detail_probe=None;production_probe=None;ownership_probe=None;debt_probe=None
     if os.getenv('RENDER')=='true':
         from .external_data import probe_market_services
         market_probe=asyncio.create_task(probe_market_services())
-        from .v2_routes import probe_detail_services, probe_production_services, probe_ownership_services
+        from .v2_routes import probe_detail_services, probe_production_services, probe_ownership_services, probe_debt_services
         detail_probe=asyncio.create_task(probe_detail_services())
         production_probe=asyncio.create_task(probe_production_services())
         ownership_probe=asyncio.create_task(probe_ownership_services())
+        debt_probe=asyncio.create_task(probe_debt_services())
     if os.getenv('CI_POLL_ENABLED','false').lower()=='true':
         from .scheduler import polling_loop
         task=asyncio.create_task(polling_loop())
     try:yield
     finally:
-        for background in (task,market_probe,detail_probe,production_probe,ownership_probe):
+        for background in (task,market_probe,detail_probe,production_probe,ownership_probe,debt_probe):
             if background:
                 background.cancel()
                 try:await background
@@ -292,6 +293,28 @@ def risk_result(cid,as_of,year,quarter,scope,demo,with_review=False):
     recs+=note_analysis.risk_signals(datasets,fin,year,quarter)
     analysis=filing_analysis.build(cid,as_of,year,quarter,'annual' if quarter==4 else 'ytd',scope,demo,start_year=year)
     result=evaluate(fin,year,quarter,recs,db.setting('risk_config',DEFAULT),analysis=analysis)
+    if not demo:
+        from .debt_intelligence import build as debt_build
+        # Debt intelligence is independent from the selected CFS/OFS score.
+        # Preserve confirmed-event priority and avoid modifying calibrated scores.
+        try:
+            debt=debt_build(cid,as_of[:10],False,replay=False)
+            result['debt_intelligence']={k:debt[k] for k in ('grade','signals','bands','coverage','cash')}
+            new_rules=[]
+            for s in debt['signals']:
+                if s['code'] in ('D00','D01'):continue  # already covered by confirmed credit events
+                new_rules.append({'code':s['code'],'group':'debt','title':s['title'],'evaluable':True,'triggered':True,
+                     'severity':95 if s['level']=='심각' else 70 if s['level']=='경계' else 45,'level':s['level'],
+                     'observed':s['title'],'criterion':'발행회사 별도 재무와 공개 사채 계약·수시공시 대조','source_ids':s['source_ids'],'origin':'debt_intelligence'})
+            result['rules']+=new_rules
+            result['signals']+=new_rules
+            result['urgent_codes']+= [s['code'] for s in new_rules if s['level']=='심각']
+            if new_rules:
+                result['fingerprint']=hashlib.sha256(json.dumps([result['fingerprint'],new_rules],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+            severe=[s for s in debt['signals'] if s['level']=='심각']
+            if severe and not result['event_state'] and result['headline']['kind']=='grade':
+                result['headline']={'label':'채무상환 위험 긴급 검토','kind':'urgent','document_id':next(iter(severe[0]['source_ids']),None)}
+        except (ValueError,TypeError):pass
     if with_review:
         result['note_review']=[f for f in analysis['findings'] if f['tone']=='negative' and f['topic']!='financial']
     return result
@@ -324,6 +347,13 @@ async def sync_credit_disclosures(cid:str,payload:CreditSync):
     client=DartClient()
     result=await client.credit_disclosures(cid,'OFS',payload.as_of)
     latest=result['latest_period']
+    if payload.sync_financials and not payload.as_of>datetime.now(KST).date():
+        from .debt_intelligence import collect as collect_debt
+        try:
+            debt=await collect_debt(cid,payload.as_of)
+            result['gaps']+=debt['errors']
+        except (DartError,ValueError):
+            result['gaps'].append('채무조건 추가 수집 미확인')
     if payload.sync_financials and latest:
         try:
             financial=await client.sync(cid,latest['year'],latest['quarter'],payload.scope,as_of=result['as_of'])

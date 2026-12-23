@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership
+from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -465,6 +465,9 @@ async def prepare_data(ctx,kind):
         financial,market=await asyncio.gather(safe(prepare_filing_data(ctx,'financial')),safe(collect_market(ctx,store.company(ctx.company_id))))
         return {'collected':financial['collected']+market['collected'],
                 'errors':financial['errors']+market['errors']}
+    if kind=='debt':
+        async with PREPARE_LOCK:
+            return await debt_intelligence.collect(ctx.company_id,ctx.as_of)
     if kind=='industry':return await collect_industry(ctx)
     if kind=='production':return await collect_production(ctx)
     if kind=='narrative':
@@ -482,10 +485,10 @@ async def prepare_data(ctx,kind):
     return await prepare_filing_data(ctx,kind)
 
 @router.post('/prepare/{kind}')
-async def prepare(kind:Literal['financial','market','business','narrative','staff','investments','industry','production','ownership'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
+async def prepare(kind:Literal['financial','market','business','narrative','staff','investments','industry','production','ownership','debt'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v2' if kind=='ownership' else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v2' if kind=='ownership' else ' debt-v1' if kind=='debt' else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,finished_at FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:
@@ -566,3 +569,27 @@ async def probe_detail_services():
             logger.info('ARGUS industry probe data=%s errors=%s',sum(len(d['series']) for d in result['data']),'; '.join(result['errors']))
         except external_data.SourceError as e:logger.warning('ARGUS industry probe %s',e)
         except Exception as e:logger.warning('ARGUS industry probe failed (%s)',type(e).__name__)
+
+@router.get('/debt/{cid}')
+def debt_report(cid:str,as_of:date,demo:bool=False):
+    company(cid,demo)
+    return debt_intelligence.build(cid,as_of,demo)
+
+async def probe_debt_services():
+    logger=logging.getLogger('uvicorn.error')
+    if db.setting('v2_debt_probe_v1') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    remember('v2_debt_probe_v1',True)
+    try:
+        today=date.today()
+        result=await debt_intelligence.collect('enchem',today)
+        for cutoff in [date(2026,11,16),date(2026,12,1),today]:
+            if cutoff>today:continue
+            d=await asyncio.to_thread(debt_intelligence.build,'enchem',cutoff,False,False)
+            logger.info('ARGUS debt probe enchem %s grade=%s rounds=%s terms=%s cash=%s 30d=%s coverage=%s events=%s errors=%s',
+                        cutoff,d['grade'],d['coverage']['count'],d['coverage']['terms'],d['cash'].get('cash'),d['bands'][0]['due'],d['bands'][0]['coverage'],
+                        [e['event_type'] for e in d['events']],len(result['errors']))
+            logger.info('ARGUS debt probe enchem %s instruments=%s schedule=%s',cutoff,
+                        [(x['round'],x['kind'],x['balance'],x['put_status']) for x in d['instruments']],
+                        [(x['round'],x['date'],x['amount']) for x in d['scheduled']][:12])
+    except Exception as e:
+        logger.warning('ARGUS debt probe failed (%s)',type(e).__name__)

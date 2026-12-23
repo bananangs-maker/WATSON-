@@ -1,0 +1,12 @@
+.debt-context{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;padding:14px 18px;background:var(--surface);color:var(--navy);border:1px solid var(--line)}
+.debt-context small{display:block;margin-top:5px;font-size:11px}
+.debt-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:20px}
+.debt-kpi{display:flex;flex-direction:column;gap:8px;border:1px solid var(--line);padding:17px 20px;background:var(--surface);color:var(--navy);min-width:0}
+.debt-kpi span{font-size:12px;color:var(--muted)}.debt-kpi strong{font-size:clamp(18px,2vw,27px);font-weight:650;letter-spacing:-.045em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.debt-kpi small{font-size:11px}.debt-danger{color:var(--red)}
+.debt-signal{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding:10px 0;color:var(--navy)}
+.debt-signal:last-child{border-bottom:0}.debt-signal strong{font-size:13px}.debt-signal>span:last-child{margin-left:auto;text-align:right}
+.debt-risk-brief>button{margin-top:12px}.debt-limits>summary{cursor:pointer;padding:14px 20px;color:var(--muted)}
+.debt-limits p{font-size:12px;margin:7px 0}
+@media(max-width:950px){.debt-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.debt-signal>span:last-child{margin-left:0}}
+@media(max-width:500px){.debt-kpis{grid-template-columns:1fr}}

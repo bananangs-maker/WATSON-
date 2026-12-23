@@ -26,7 +26,7 @@ test('empty employee and dividend results render honest empty state',()=>{
  assert.match(js("v2Shareholder({})"),/수치 미확인/);
 });
 test('dashboard navigation excludes retired pages but preserves analysis tabs',()=>{
- assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-finance','v2-fundamental','v2-valuation']);
+ assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-finance','v2-fundamental','v2-valuation','v2-debt']);
  assert.equal(js('V2_TABS["v2-business"].length'),9);
  const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
  const html=fs.readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
@@ -41,6 +41,7 @@ test('prepare target follows menu, not provider configuration',()=>{
  assert.deepEqual(Array.from(js('v2PrepareKind()')),['industry']);
  js("state.route='v2-valuation'");
  assert.deepEqual(Array.from(js('v2PrepareKind()')),['market']);
+ js("state.route='v2-debt'");assert.deepEqual(Array.from(js('v2PrepareKind()')),['debt']);
 });
 
 test('report preserves spans, tables, and escapes external content',()=>{
@@ -184,4 +185,11 @@ test('ownership diagram does not attach a dated or aggregate reference to the co
  assert.equal(result.nodes.length,5);
  assert.match(result.svg,/별도 기준일 · 소액주주 집계/);assert.match(result.svg,/67%/);
  assert.match(result.svg,/stroke-dasharray/);
+});
+
+test('debt dashboard renders missing data honestly and escapes disclosures',()=>{
+ vm.runInContext(fs.readFileSync(new URL('../ci_studio/static/debt-ui.js',import.meta.url),'utf8'),ctx);
+ ctx.badge=(label,cls)=>esc(label);
+ const markup=js(`debtPanel({as_of:'2026-11-16',grade:'심각',cash:{cash:96000000,current_ratio:26.4},bands:[{days:30,due:25000000000,coverage:.384,cash_gap:24904000000}],instruments:[],scheduled:[],signals:[{level:'심각',title:'<script>',source_ids:[1]}],coverage:{count:0,terms:0,put_known:0},limitations:[]})`);
+ assert.match(markup,/250억 원/);assert.match(markup,/0.384%/);assert.match(markup,/&lt;script&gt;/);assert.doesNotMatch(markup,/<script>|NaN/);
 });
