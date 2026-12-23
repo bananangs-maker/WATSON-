@@ -36,7 +36,7 @@ function gradeBadge(g){return badge(g,['심각','경계'].includes(g)?'red':['�
 function chart(categories,series,title='추이',unit='억원',kind='line',options={}){
  const all=series.flatMap(s=>s.values).filter(v=>v!==null&&v!==undefined&&Number.isFinite(+v)).map(Number);
  if(!all.length)return empty('차트에 필요한 수치가 없습니다.','공식 자료를 수집하거나 확인된 데이터를 등록하십시오.');
- if(kind==='heatmap')return `<div class="heatmap">${table(['항목',...categories],series.map(s=>[esc(s.name),...s.values.map(v=>`<span style="color:${v===null?'#93a1ae':v>=0?'#b14747':'#237c70'}">${num(v)}${v===null?'':'%p'}</span>`)]),true)}</div>`;
+ if(kind==='heatmap')return `<div class="heatmap">${table(['항목',...categories],series.map(s=>[esc(s.name),...s.values.map(v=>`<span style="color:${v===null?'var(--argus-heat-null)':v>=0?'var(--argus-heat-positive)':'var(--argus-heat-negative)'}">${num(v)}${v===null?'':'%p'}</span>`)]),true)}</div>`;
  if(kind==='pie'){
   const vs=series[0]?.values||[];let at=0;const total=vs.reduce((a,v)=>a+(v||0),0);if(total<=0)return empty('구성비 산출 유보','전체 구성 및 음수 여부 확인이 필요합니다.');
   let pieces=vs.map((v,i)=>{if(v===null||v<0)return '';const angle=v/total*Math.PI*2;const a=at,b=at+angle;at=b;if(angle>=Math.PI*2-.0001)return `<circle cx="145" cy="120" r="85" fill="${colors[i%colors.length]}"><title>${esc(categories[i])}: ${num(v)}%</title></circle>`;return `<path d="M145 120 L${145+85*Math.cos(a)} ${120+85*Math.sin(a)} A85 85 0 ${angle>Math.PI?1:0} 1 ${145+85*Math.cos(b)} ${120+85*Math.sin(b)} Z" fill="${colors[i%colors.length]}"><title>${esc(categories[i])}: ${num(v)}%</title></path>`}).join('');

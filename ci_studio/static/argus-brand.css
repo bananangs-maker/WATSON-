@@ -12,3 +12,51 @@
 [data-theme=dark] .argus-wordmark .argus-description{color:#e6edff}
 @media(max-width:1150px){.brand.argus-brand{padding:17px 12px 22px}.argus-brand .argus-name{font-size:21px}.argus-brand .argus-description{font-size:7px}}
 @media(max-width:760px){.brand.argus-brand{padding:19px 13px 22px}.brand .argus-wordmark{display:none}.brand .argus-compact{display:block}.login .argus-name{font-size:28px}}
+
+/* Shared reading and inspection surfaces follow the root theme, including native dialogs. */
+:root{
+  --argus-reading-bg:#ffffff;
+  --argus-dialog-bg:#ffffff;
+  --argus-reading-text:#222b35;
+  --argus-reading-muted:#586474;
+  --argus-reading-border:#dedfdf;
+  --argus-table-head:#f3f5f7;
+  --argus-table-hover:#f5f7fa;
+  --argus-selection-bg:#1247de;
+  --argus-selection-text:#ffffff;
+  --argus-chart-text:#586474;
+  --argus-chart-grid:#dce4ec;
+  --argus-heat-null:#586474;
+  --argus-heat-positive:#a43b3b;
+  --argus-heat-negative:#176b60;
+}
+:root[data-theme=dark]{
+  --argus-reading-bg:#191f29;
+  --argus-dialog-bg:#1a2230;
+  --argus-reading-text:#e3eaf7;
+  --argus-reading-muted:#b6c6dc;
+  --argus-reading-border:#364153;
+  --argus-table-head:#232c39;
+  --argus-table-hover:#202c3e;
+  --argus-selection-bg:#8bb1ff;
+  --argus-selection-text:#0b1931;
+  --argus-chart-text:#b6c6dc;
+  --argus-chart-grid:#3a4659;
+  --argus-heat-null:#a1adbe;
+  --argus-heat-positive:#efaba3;
+  --argus-heat-negative:#8cbba6;
+}
+/* Table surfaces matter in the report and in cloned chart value tables. */
+.v2-report-content th,.chart-zoom-dialog th{
+  background:var(--argus-table-head);
+  color:var(--argus-reading-muted);
+  border-color:var(--argus-reading-border);
+}
+.v2-report-content td,.chart-zoom-dialog td{
+  background:transparent;
+  color:var(--argus-reading-text);
+  border-color:var(--argus-reading-border);
+}
+.v2-report-content tbody tr:hover,.chart-zoom-dialog tbody tr:hover{
+  background:var(--argus-table-hover);
+}
