@@ -97,7 +97,7 @@ test('filing analysis and collection use the same selected year range',async()=>
  for(const script of ['filing-ui.js','app.js']){
   vm.runInContext(readFileSync(new URL('../ci_studio/static/'+script,import.meta.url),'utf8'),context);
  }
- vm.runInContext("state.filingTab='statements'; filingStatements=()=>''; render=async()=>{}; pollCollection=()=>{}",context);
+ vm.runInContext("state.filingTab='notes'; filingNotes=()=>''; render=async()=>{}; pollCollection=()=>{}",context);
  fields.year.value='2025';
  assert.equal(years.value,'3');
  assert.match(await vm.runInContext('filingPage()',context),/2023~2025년 · 3개년/);

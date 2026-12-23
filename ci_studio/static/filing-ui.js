@@ -202,22 +202,26 @@ function filingStatements(data) {
  }).join('');
 }
 
-async function filingPage() {
- if (state.filingTab === 'review') return '<button data-action="filing-summary">← 자동분석 결과</button>' + await notesPage();
- const data = await api(`/api/filing-analysis/${state.company}?${qs({start_year: filingStartYear(ctx().year)})}`);
- state.filing = data;
- const active = state.filingTab || 'summary';
- const tabs = [['summary','핵심 분석'],['business','사업구조'],['cash','현금·투자'],['statements','재무제표'],['notes','주석 탐색'],['review','원문·추출 검토']];
- const controls = '<button class="primary" data-action="analyse-filings">재무·주석 수집 후 자동분석</button><button data-route="reports">보고서·내보내기</button>';
- const period = data.period === 'annual' ? '연간' : `${data.quarter}분기 · ${filingPeriods[data.period]}`;
- const years = data.start_year === data.year ? `${data.year}년` : `${data.start_year}~${data.year}년`;
- const html = heading(data.company + ' 공시 분석', `${years} · ${data.year - data.start_year + 1}개년 · ${period} · ${data.scope === 'CFS' ? '연결' : '별도'} · 공개 기준 ${data.as_of}`, controls) +
-  `<nav class="analysis-tabs" aria-label="공시 분석 보기">${tabs.map(([id, label]) => `<button class="${id === active ? 'primary' : ''}" aria-pressed="${id === active}" data-action="filing-${id}">${label}</button>`).join('')}</nav>`;
- if (active === 'statements') return html + filingStatements(data);
- if (active === 'notes') return html + filingNotes(data);
- if (active === 'business') return html + filingBusiness(data);
- if (active === 'cash') return html + filingCash(data);
+async function loadFilingAnalysis(){
+ const company=state.company,query=qs({start_year:filingStartYear(ctx().year)});
+ const data=await api('/api/filing-analysis/'+encodeURIComponent(company)+'?'+query);
+ if(company===state.company&&query===qs({start_year:filingStartYear(ctx().year)}))state.filing=data;
+ return data;
+}
 
+async function filingPage(preparation='') {
+ const active=state.filingTab==='review'?'review':'notes';
+ const tabs=[['notes','주석 탐색'],['review','원문·추출 검토']];
+ const controls='<button data-action="analyse-filings">공시 수집</button><button data-route="reports">보고서·내보내기</button>';
+ const data=await loadFilingAnalysis();
+ const period=data.period==='annual'?'연간':`${data.quarter}분기 · ${filingPeriods[data.period]}`;
+ const years=data.start_year===data.year?`${data.year}년`:`${data.start_year}~${data.year}년`;
+ const html=heading('주석 탐색',data.company+' · '+years+' · '+(data.year-data.start_year+1)+'개년 · '+period+' · '+(data.scope==='CFS'?'연결':'별도'),controls)+
+  '<nav class="analysis-tabs" aria-label="주석 탐색">'+tabs.map(([id,label])=>`<button class="${id===active?'primary':''}" aria-pressed="${id===active}" data-action="filing-${id}">${label}</button>`).join('')+'</nav>'+preparation;
+ return html+(active==='review'?await notesPage():filingNotes(data));
+}
+
+function filingCore(data) {
  const riskCount = data.findings.filter(row => row.tone === 'negative').length;
  const improvements = data.findings.filter(row => row.tone === 'positive').length;
  const checks = panel('주요 변화와 확인 사항', `<div class="panel-body filing-filters"><label>보기
@@ -232,7 +236,7 @@ async function filingPage() {
  </details>`;
  const narrative = data.narratives.length ? panel('함께 확인할 공시 문장', data.narratives.slice(0, 5).map(note =>
   `<details class="filing-finding"><summary><span class="finding-title">${esc(note.title)}</span></summary><div class="finding-detail"><p>${esc(note.excerpt)}</p><p class="small muted">${esc(note.status)}</p>${sourceBtn(note.document_id)}</div></details>`).join('')) : '';
- return html + filingScorecard(data) + trend + filingBridge(data) + filingInvestment(data) + checks + narrative + coverage;
+ return filingScorecard(data) + checks + filingBridge(data) + trend + narrative + coverage;
 }
 
 function filingEvidencePeriod(cell) {

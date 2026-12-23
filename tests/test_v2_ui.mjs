@@ -27,7 +27,7 @@ test('empty employee and dividend results render honest empty state',()=>{
 });
 test('dashboard navigation excludes retired pages but preserves analysis tabs',()=>{
  assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-finance','v2-fundamental','v2-valuation','v2-debt']);
- assert.equal(js('V2_TABS["v2-business"].length'),9);
+ assert.equal(js('V2_TABS["v2-business"].length'),10);
  const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
  const html=fs.readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
  assert.doesNotMatch(app.match(/const menus=.*?;/s)[0],/v2-shareholder|v2-stock|v2-integrations/);

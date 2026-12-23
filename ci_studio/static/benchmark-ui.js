@@ -11,33 +11,14 @@ function selectedBenchmarkCompanies(){
 }
 
 function benchmarkForm(){
- const selected=new Set(selectedBenchmarkCompanies().map(c=>c.id));
- const checklist=state.companies.map(c=>
-  `<label class="section-option"><input name="benchmark-company" type="checkbox" value="${esc(c.id)}" ${selected.has(c.id)?'checked':''}>${esc(c.name)}</label>`
- ).join('');
- return panel('연간 공시 비교',`<div class="panel-body">
-  <div class="filing-filters">
-   <label>분석 범위<select id="benchmark-length"><option value="3">3개년</option><option value="5" selected>5개년</option><option value="10">10개년</option></select></label>
-   <button class="primary" data-action="benchmark-run">선택 기업 비교</button>
-   ${state.demo?'':'<button data-action="benchmark-fill">미확보 공시 수집</button><button data-action="benchmark-recheck">정정공시 확인</button>'}
-  </div>
-  <p class="small muted">관심기업 2~5개를 선택합니다. 위의 기준연도·공개 기준일·연결/별도 범위로 연간 실적을 비교합니다.</p>
-  <div class="section-list">${checklist}</div>
-  <div id="benchmark-output" aria-live="polite"></div>
- </div>`);
+ return panel('연간 공시 정밀 비교','<div class="panel-body"><div class="filing-filters"><button class="primary" data-action="benchmark-run">공시 근거 비교</button><button data-action="benchmark-fill">미확보 공시 수집</button><button data-action="benchmark-recheck">정정공시 확인</button></div><div id="benchmark-output" aria-live="polite"></div></div>');
 }
-
 function benchmarkRequest(){
  const {year,as_of,scope,demo}=ctx();
- const company_ids=$$('input[name="benchmark-company"]:checked').map(el=>el.value);
+ const company_ids=compareCompanies().map(c=>c.id);
  if(company_ids.length<2||company_ids.length>5)throw Error('비교 기업을 2~5개 선택하십시오.');
- const length=Number($('#benchmark-length').value);
- const start_year=year-length+1;
- if(start_year<2015)throw Error('2015년 이후의 비교 기간을 선택하십시오.');
- localStorage.setItem('ci-benchmark-companies-'+demo,JSON.stringify(company_ids));
- return {company_ids,as_of,scope,demo,end_year:year,start_year};
+ return {company_ids,as_of,scope,demo,end_year:year,start_year:filingStartYear(year)};
 }
-
 function benchmarkValue(value,unit){
  if(value==null)return '—';
  return num(unit==='원'?value/1e8:value,2)+({원:'억원','%':'%',일:'일',톤:'톤'}[unit]||' '+unit);
@@ -135,7 +116,7 @@ async function runBenchmark(request=benchmarkRequest()){
  const result=await api('/api/benchmark',request);
  const output=$('#benchmark-output');
  if(!output||state.route!=='compare')return;
- if(ctx().scope!==request.scope||ctx().as_of!==request.as_of||ctx().year!==request.end_year)return;
+ if(ctx().scope!==request.scope||ctx().as_of!==request.as_of||ctx().year!==request.end_year||filingStartYear(ctx().year)!==request.start_year||JSON.stringify(compareCompanies().map(c=>c.id))!==JSON.stringify(request.company_ids))return;
  state.benchmarkData=result;
  output.innerHTML=`<div class="filing-filters form-line">
    <label>지표<select id="benchmark-metric">${Object.entries(result.indicators).map(([key,value])=>`<option value="${esc(key)}">${esc(value.label)}</option>`).join('')}</select></label>
