@@ -20,7 +20,7 @@ function filingStartYear(endYear){
  return Math.max(Number($('#year').min),endYear-Number($('#filing-years').value)+1);
 }
 function companyName(){return state.companies.find(c=>c.id===state.company)?.name||''}
-async function api(path,body,method){const opt={method:method||(body?'POST':'GET'),headers:{}};if(body!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body)}const r=await fetch(path,opt);if(r.status===401){window.CIProgress.suspend();$('#login').classList.remove('hidden');throw Error('로그인이 필요합니다.')}if(!r.ok){let x;try{x=await r.json()}catch{x={detail:'서버 응답을 확인하지 못했습니다.'}}const error=Error(typeof x.detail==='string'?x.detail:JSON.stringify(x.detail));error.status=r.status;throw error}return r.json()}
+async function api(path,body,method){const opt={method:method||(body?'POST':'GET'),headers:{}};if(body!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body)}const r=await fetch(path,opt);const generation=r.headers?.get('X-ARGUS-Generation');if(generation&&state.serverGeneration&&generation!==state.serverGeneration&&['/api/v2/','/api/filing-analysis/','/api/risk/','/api/jobs/'].some(prefix=>path.startsWith(prefix))&&r.status!==401){const error=Error('서버가 다시 시작되어 자료를 연결합니다.');error.code='server_changed';throw error}if(r.status===401){window.CIProgress.suspend();$('#login').classList.remove('hidden');const error=Error('로그인이 필요합니다.');error.status=401;throw error}if(!r.ok){let x;try{x=await r.json()}catch{x={detail:'서버 응답을 확인하지 못했습니다.'}}const error=Error(typeof x.detail==='string'?x.detail:JSON.stringify(x.detail));error.status=r.status;error.code=x.code;throw error}return r.json()}
 function toast(text){$('#toast').textContent=text;$('#toast').classList.remove('hidden');clearTimeout(state.toastTimer);state.toastTimer=setTimeout(()=>$('#toast').classList.add('hidden'),4500)}
 function heading(title,sub,buttons=''){return `<div class="heading"><div><h1>${esc(title)}</h1>${sub?'<p class="heading-context">'+esc(sub)+'</p>':''}</div><div class="heading-actions">${buttons}</div></div>`}
 function panel(title,body,action=''){return `<section class="panel"><div class="panel-header"><h2>${esc(title)}</h2>${action}</div>${body}</section>`}
@@ -68,7 +68,47 @@ function chart(categories,series,title='추이',unit='억원',kind='line',option
 }
 function showModal(title,body,submitText,fn){state.pending=fn;$('#modal').innerHTML=`<h2>${esc(title)}</h2>${body}<div class="modal-actions"><button data-action="close-modal">닫기</button>${submitText?`<button class="primary" data-action="modal-submit">${esc(submitText)}</button>`:''}</div>`;$('#overlay').classList.remove('hidden')}
 function closeModal(){$('#overlay').classList.add('hidden');state.pending=null}
-async function loadCompanies(){state.companies=await api('/api/companies?demo='+state.demo);if(!state.companies.some(c=>c.id===state.company))state.company=state.demo?state.companies[0]?.id:'';$('#company').innerHTML='<option value="">기업을 검색해 지정하십시오</option>'+state.companies.map(c=>`<option value="${esc(c.id)}" ${c.id===state.company?'selected':''}>${esc(c.name)}${c.stock_code?' ('+esc(c.stock_code)+')':''}</option>`).join('');$('#company').value=state.company||'';$('#notice').className=state.demo?'notice demo':'notice hidden';$('#notice').textContent=state.demo?'가상 자료 · 실제 공시 아님':''}
+function rememberCompanyScope(company=state.company){const scope=$('#scope')?.value;if(company&&['CFS','OFS'].includes(scope))sessionStorage.setItem('ci-scope:'+company,scope)}
+function applyCompanyScope(company=state.company){const scope=company&&sessionStorage.getItem('ci-scope:'+company);if($('#scope'))$('#scope').value=['CFS','OFS'].includes(scope)?scope:'CFS'}
+function updateCompanySelect(){const selection=$('#company');if(!selection)return;selection.innerHTML='<option value="">기업을 검색해 지정하십시오</option>'+state.companies.map(c=>`<option value="${esc(c.id)}" ${c.id===state.company?'selected':''}>${esc(c.name)}${c.stock_code?' ('+esc(c.stock_code)+')':''}</option>`).join('');selection.value=state.company||'';$('#notice').className=state.demo?'notice demo':'notice hidden';$('#notice').textContent=state.demo?'가상 자료 · 실제 공시 아님':''}
+// Restore the selected company rather than silently removing it when a free
+// instance is replaced. Only official identity metadata comes from DART.
+const restoringCompanies=new Map();
+async function ensureCompanyReady(cid){
+ if(!cid||state.demo)return null;
+ let pending=restoringCompanies.get(cid);
+ if(!pending){
+  pending=api('/api/companies/'+encodeURIComponent(cid)+'/restore',{});restoringCompanies.set(cid,pending);
+ }
+ let result;
+ try{result=await pending}finally{if(restoringCompanies.get(cid)===pending)restoringCompanies.delete(cid)}
+ if(result.generation&&result.generation!==state.serverGeneration){
+  if(typeof v2State!=='undefined')v2State.prepared.clear();
+  state.serverGeneration=result.generation;
+ }
+ const c=result.company;
+ if(!c||!c.id)throw Error('기업 식별정보를 확인하지 못했습니다.');
+ state.companies=[...(state.companies||[]).filter(x=>x.id!==cid&&x.id!==c.id),c].sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+ if(state.company===cid){
+  if(c.id!==cid){const prev=sessionStorage.getItem('ci-scope:'+cid);if(prev)sessionStorage.setItem('ci-scope:'+c.id,prev);state.company=c.id}
+  sessionStorage.setItem('ci-company',c.id);
+  updateCompanySelect();
+ }
+ return c;
+}
+async function loadCompanies(){
+ // The first request after a restart can itself see a new generation. A selected
+ // company is recovered first; without one, clear the outdated generation.
+ if(state.company&&!state.demo){
+  try{await ensureCompanyReady(state.company)}catch(e){
+   if(e.status===401)throw e;
+   state.companyRecoveryError=e.message;applyCompanyScope();updateCompanySelect();return;
+  }
+ }else state.serverGeneration=null;
+ state.companies=await api('/api/companies?demo='+state.demo);
+ if(!state.companies.some(c=>c.id===state.company))state.company=state.demo?state.companies[0]?.id:'';
+ applyCompanyScope();updateCompanySelect();
+}
 let renderId=0,renderProgressId=null;
 function loadingView(text='자료 확인 중'){
  return '<div class="argus-inline-loading" role="status"><span class="argus-eye-loader" aria-hidden="true"><span class="argus-orbit"></span><img src="/static/favicon.svg" alt=""><span class="argus-scan"></span></span><span>'+esc(text)+'</span></div>';
@@ -76,7 +116,7 @@ function loadingView(text='자료 확인 중'){
 function setPageLoading(html){
  const main=$('#main');main.setAttribute('aria-busy','true');main.innerHTML=html;
 }
-async function render({refresh=false}={}){
+async function render({refresh=false,recovery=0}={}){
  const token=++renderId,route=state.route,company=state.company;
  const main=$('#main'),isCurrent=()=>token===renderId;
  if(renderProgressId){window.CIProgress.end(renderProgressId);renderProgressId=null}
@@ -102,6 +142,12 @@ async function render({refresh=false}={}){
  renderProgressId=progressId;
  try{
   let jobs=[];
+  if(company&&!state.demo&&(auto||route==='risk')){
+   const restored=await ensureCompanyReady(company);
+   if(!isCurrent())return;
+   if(restored?.id!==company)return await render({refresh,recovery});
+   if(auto&&JSON.stringify(context)!==JSON.stringify(v2Context()))return await render({refresh,recovery});
+  }
   if(auto){
    jobs=await v2AutoPrepare(refresh,context,kinds);
    if(!isCurrent())return;
@@ -113,7 +159,7 @@ async function render({refresh=false}={}){
    // selector changes with the data; the user can still select either scope.
    const periods=jobs.flatMap(j=>j.detail?.results||[]);
    if(context.scope==='CFS'&&!scopeFallbackCompanies.has(company)&&periods.some(r=>r.status==='scope_mismatch'&&r.available_scope==='OFS')&&!periods.some(r=>['collected','reused'].includes(r.status))){
-    scopeFallbackCompanies.add(company);$('#scope').value='OFS';toast('연결재무제표 미공시 · 별도재무제표로 조회합니다.');return await render();
+    scopeFallbackCompanies.add(company);$('#scope').value='OFS';rememberCompanyScope(company);toast('연결재무제표 미공시 · 별도재무제표로 조회합니다.');return await render();
    }
   }
   let html;
@@ -140,6 +186,9 @@ async function render({refresh=false}={}){
    main.innerHTML=html;
   }
  }catch(e){
+  if(isCurrent()&&company&&!state.demo&&recovery<1&&['server_changed','company_not_found'].includes(e.code)){
+   return await render({refresh:false,recovery:recovery+1});
+  }
   if(isCurrent())main.innerHTML=shell+panel('자료 확인 실패',empty('요청을 완료하지 못했습니다.',e.message,'<button '+(auto?'data-v2="retry"':'data-action="reload"')+'>다시 확인</button>'));
  }finally{
   if(progressId)window.CIProgress.end(progressId);
@@ -543,12 +592,12 @@ document.addEventListener('click',async e=>{const el=e.target.closest('button,[d
   showModal('재분석 비교 · '+section.title,`<p class="small">현재 ${esc(section.generated_as_of||'기존 기준일')} · 재분석 ${esc(proposal.generated_as_of||r.context.as_of)}</p>`+details+truncated,null);return;
  }
  if(el.dataset.stress){const preset={optimistic:[0,0,0,80],base:[10,2,15,50],pessimistic:[25,5,45,10]}[el.dataset.stress];['sales','margin','dso','refinance'].forEach((k,i)=>$('#stress-'+k).value=preset[i]);return}
- if(el.dataset.watch){if(state.dirty)await saveReport();await api('/api/companies/'+el.dataset.watch+'/watch',{watched:true});if(state.route==='compare'){await loadCompanies();addCompareCompany(el.dataset.watch);closeModal();await render();return}state.company=el.dataset.watch;state.demo=false;state.report=null;state.route='v2-summary';state.filingTab='notes';sessionStorage.setItem('ci-company',state.company);await loadCompanies();closeModal();await render();toast('조사 기업을 지정했습니다.');return}
+ if(el.dataset.watch){if(state.dirty)await saveReport();await api('/api/companies/'+el.dataset.watch+'/watch',{watched:true});if(state.route==='compare'){await loadCompanies();addCompareCompany(el.dataset.watch);closeModal();await render();return}rememberCompanyScope();state.company=el.dataset.watch;state.demo=false;state.report=null;state.route='v2-summary';state.filingTab='notes';sessionStorage.setItem('ci-company',state.company);await loadCompanies();closeModal();await render();toast('조사 기업을 지정했습니다.');return}
  if(el.dataset.metric){const f=await api(`/api/financials/${state.company}?${qs()}`);const k=el.dataset.metric;showModal(f.labels[k],`<p>${esc(f.formulas[k]||'공시 원문 관측값')}</p><p>현재 값 ${metric(f.values[k],k)}</p>`+table(['기간','범위','값 (원)','기준','원문 위치','출처'],f.facts.filter(x=>x.metric===k).slice(-10).map(x=>[esc(x.fiscal_year+' Q'+x.quarter),esc(x.scope),num(x.value,0),esc(x.basis),esc(x.locator),sourceBtn(x.document_id)]),true)+`<div class="form-line">${f.source_ids.map(sourceBtn).join(' ')}</div>`,null)}
  }catch(err){toast(err.message)}finally{if(el.isConnected)el.disabled=wasDisabled}});
 document.addEventListener('input',e=>{const el=e.target;if(el.dataset.edit&&state.report){const si=+el.dataset.si,bi=+el.dataset.bi,b=state.report.sections[si].blocks[bi];const text=el.textContent;if(el.dataset.edit==='paragraph')b.text=text;else if(el.dataset.edit==='header')b.headers[+el.dataset.ci]=text;else if(el.dataset.edit==='cell')b.rows[+el.dataset.ri][+el.dataset.ci]=text;b.classification='user_edit';state.report.sections[si].edited=true;markDirty()}});
 document.addEventListener('change',async e=>{try{if(e.target.classList.contains('report-section'))reportSectionCount();
- if(e.target.id==='report-template'){$('#report-section-options').innerHTML=reportSectionOptions();reportSectionCount()}if(e.target.id==='company'){if(state.dirty)await saveReport();state.company=e.target.value;sessionStorage.setItem('ci-company',state.company);state.report=null;await render()}if(e.target.id==='dataset-select'){state.activeDataset=+e.target.value;await render()}if(e.target.id==='record-cat')$('#record-fields').innerHTML=recordFields(e.target.value);if(['asof','year','scope','period','quarter','filing-years','news'].includes(e.target.id))scheduleConditionUpdate()}catch(err){toast(err.message)}});
+ if(e.target.id==='report-template'){$('#report-section-options').innerHTML=reportSectionOptions();reportSectionCount()}if(e.target.id==='company'){if(state.dirty)await saveReport();rememberCompanyScope();state.company=e.target.value;sessionStorage.setItem('ci-company',state.company);applyCompanyScope();state.report=null;await render()}if(e.target.id==='dataset-select'){state.activeDataset=+e.target.value;await render()}if(e.target.id==='record-cat')$('#record-fields').innerHTML=recordFields(e.target.value);if(e.target.id==='scope')rememberCompanyScope();if(['asof','year','scope','period','quarter','filing-years','news'].includes(e.target.id))scheduleConditionUpdate()}catch(err){toast(err.message)}});
 $('#login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/auth/login',{password:$('#password').value});$('#password').value='';$('#login').classList.add('hidden');await loadCompanies();await render()}catch(err){$('#login-error').textContent=err.message}});
 window.addEventListener('beforeunload',e=>{if(state.dirty){e.preventDefault();e.returnValue=''}});
 const todayParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(p=>[p.type,p.value]));$('#asof').value=`${todayParts.year}-${todayParts.month}-${todayParts.day}`;$('#year').value=+todayParts.year-1;

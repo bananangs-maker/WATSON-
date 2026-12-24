@@ -57,24 +57,26 @@ test('production series distinguishes sites and shows discrepancies with source 
 });
 
 function preparationHarness(){
- const calls=[],waiters=[],timers=[];
+ const calls=[],waiters=[],timers=[],restores=[],saved=new Map();
+ let generation='server-one';
+ const scope={value:'CFS'};
  const main={innerHTML:'',attrs:{},setAttribute(k,v){this.attrs[k]=v}};
- const state={route:'v2-business',company:'enchem',demo:false};
+ const state={route:'v2-business',company:'enchem',demo:false,companies:[]};
  const progress={active:new Set(),seq:0,hasJob(){return false},begin(){this.active.add(++this.seq);return this.seq},end(id){this.active.delete(id)}};
- const vmContext=vm.createContext({state,window:{CIProgress:progress},$:(s)=>s==='#main'?main:null,
-  nav(){},companyName:()=>state.company,heading:(t)=>t,panel:(t,b)=>t+b,empty:(t,b,btn)=>t+b+btn,esc,
-  ctx:()=>({year:2025,quarter:4,period:'annual',scope:'CFS',as_of:'2026-12-23',demo:state.demo}),
+ const vmContext=vm.createContext({state,window:{CIProgress:progress},$:(s)=>s==='#main'?main:s==='#scope'?scope:null,
+  nav(){},updateCompanySelect(){},sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)},companyName:()=>state.company,heading:(t)=>t,panel:(t,b)=>t+b,empty:(t,b,btn)=>t+b+btn,esc,
+  ctx:()=>({year:2025,quarter:4,period:'annual',scope:scope.value,as_of:'2026-12-23',demo:state.demo}),
   filingStartYear:()=>2021,qs:()=>'',setTimeout:fn=>{timers.push(fn)},
-  api:(path,body)=>{calls.push({path,body});return new Promise((resolve,reject)=>waiters.push({path,resolve,reject}))},
+  api:(path,body)=>{if(path.endsWith('/restore')){const id=path.split('/').at(-2);restores.push({id,generation});return Promise.resolve({company:{id,name:id},generation})}calls.push({path,body});return new Promise((resolve,reject)=>waiters.push({path,resolve,reject}))},
  });
  vm.runInContext(code,vmContext);
  const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
- vm.runInContext(app.slice(app.indexOf('let renderId=0,'),app.indexOf('function reportSectionOptions()')),vmContext);
+ vm.runInContext(app.slice(app.indexOf('function rememberCompanyScope('),app.indexOf('function updateCompanySelect(')) + app.slice(app.indexOf('const restoringCompanies='),app.indexOf('function reportSectionOptions()')),vmContext);
  vm.runInContext("v2State.tabs['v2-business']='업황'; v2Shell=()=>'<nav>tabs</nav>';v2Page=async(status)=>'<nav>tabs</nav>'+status+'<section>결과 미확인</section>'",vmContext);
  const run=(src)=>vm.runInContext(src,vmContext);
  const tick=()=>new Promise(resolve=>setImmediate(resolve));
- const answer=async(path,result,fail=false)=>{const i=waiters.findIndex(w=>w.path===path);assert.ok(i>=0,'pending '+path);const w=waiters.splice(i,1)[0];fail?w.reject(result instanceof Error?result:Error(result)):w.resolve(result);await tick()};
- return {state,main,progress,calls,run,tick,answer,async pulse(){const timer=timers.shift();assert.ok(timer);timer();await tick()}};
+ const answer=async(path,result,fail=false)=>{await tick();const i=waiters.findIndex(w=>w.path===path);assert.ok(i>=0,'pending '+path);const w=waiters.splice(i,1)[0];fail?w.reject(result instanceof Error?result:Error(result)):w.resolve(result);await tick()};
+ return {state,main,progress,calls,restores,scope,saved,setGeneration:v=>generation=v,run,tick,answer,async pulse(){const timer=timers.shift();assert.ok(timer);timer();await tick()}};
 }
 test('industry renders no result or unconfirmed panel before the actual collection completes',async()=>{
  const h=preparationHarness(),render=h.run('render()');
@@ -96,7 +98,7 @@ test('summary waits for all sources and cached jobs do not duplicate',async()=>{
  await h.answer('/api/v2/prepare/market',{status:'running',job_id:6});
  await h.answer('/api/v2/prepare/debt',{status:'completed'});
  assert.doesNotMatch(h.main.innerHTML,/미확인/);
- const second=h.run('render()');
+ const second=h.run('render()');await h.tick();
  assert.equal(h.calls.filter(c=>c.path.startsWith('/api/v2/prepare/')).length,3);
  await h.pulse();await h.answer('/api/jobs/6',{status:'partial'});
  await Promise.all([first,second]);assert.match(h.main.innerHTML,/일부 자료 미확인/);assert.equal(h.progress.active.size,0);
@@ -247,4 +249,56 @@ test('missing job after redeploy is reconnected using its original context',asyn
  await render;
  assert.match(h.main.innerHTML,/결과 미확인/);assert.equal(h.progress.active.size,0);
  assert.deepEqual(h.calls.filter(c=>c.path==='/api/v2/prepare/industry').map(c=>c.body),[h.calls[0].body,h.calls[0].body,h.calls[0].body]);
+});
+
+test('separate-scope selection survives menu navigation and server replacement; preparation is recollected only once',async()=>{
+ const h=preparationHarness();
+ h.state.company='dart-01027828';h.scope.value='OFS';
+ h.run('rememberCompanyScope()');
+ const first=h.run('render()');
+ await h.answer('/api/v2/prepare/industry',{status:'completed'});
+ await first;
+ assert.equal(h.saved.get('ci-scope:dart-01027828'),'OFS');
+ assert.equal(h.calls[0].body.scope,'OFS');
+ h.scope.value='CFS';h.run('applyCompanyScope()');assert.equal(h.scope.value,'OFS');
+ h.state.route='v2-summary';h.setGeneration('server-two');
+ const second=h.run('render()');
+ await h.answer('/api/v2/prepare/business',{status:'completed'});
+ await h.answer('/api/v2/prepare/market',{status:'completed'});
+ await h.answer('/api/v2/prepare/debt',{status:'completed'});
+ await second;
+ h.state.route='v2-business';
+ const third=h.run('render()');
+ await h.answer('/api/v2/prepare/industry',{status:'completed'});
+ await third;
+ const before=h.calls.length;
+ await h.run('render()');
+ assert.equal(h.calls.length,before);
+ assert.ok(h.calls.filter(c=>c.path.startsWith('/api/v2/prepare/')).every(c=>c.body.scope==='OFS'));
+ assert.doesNotMatch(h.main.innerHTML,/자료 확인 실패/);
+});
+test('server change during reading causes exactly one fresh preflight and collection',async()=>{
+ const h=preparationHarness();h.scope.value='OFS';h.state.company='dart-01027828';
+ let reads=0;h.run("v2Page=async()=>api('/api/fixture/result')");
+ const render=h.run('render()');
+ await h.answer('/api/v2/prepare/industry',{status:'completed'});
+ h.setGeneration('server-two');
+ const error=Error('서버가 다시 시작되었습니다');error.code='server_changed';
+ await h.answer('/api/fixture/result',error,true);
+ await h.answer('/api/v2/prepare/industry',{status:'completed'});
+ await h.answer('/api/fixture/result','<section>정상 실적</section>');
+ await render;
+ assert.match(h.main.innerHTML,/정상 실적/);assert.equal(h.restores.length,2);
+ assert.equal(h.calls.filter(c=>c.path==='/api/v2/prepare/industry').length,2);
+});
+test('summary retains confirmed financial data when one independent source rejects',async()=>{
+ const h=preparationHarness();h.state.route='v2-summary';
+ const render=h.run('render()');
+ await h.answer('/api/v2/prepare/business',{status:'completed'});
+ await h.answer('/api/v2/prepare/market',{status:'completed'});
+ await h.answer('/api/v2/prepare/debt','일시 오류',true);
+ await render;
+ assert.match(h.main.innerHTML,/채무상환·공시 위험 수집 확인 실패/);
+ assert.match(h.main.innerHTML,/결과 미확인/);
+ assert.doesNotMatch(h.main.innerHTML,/요청을 완료하지 못했습니다/);
 });

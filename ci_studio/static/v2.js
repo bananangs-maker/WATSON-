@@ -264,10 +264,15 @@ async function v2Page(preparation=""){
  if(route==='v2-finance'&&tab==='공시 원문')return html+filingStatements(await loadFilingAnalysis());
  if(route==='v2-summary'){
   const cid=encodeURIComponent(state.company),query=v2Query();
-  const [d,f,b,r]=await Promise.all([
+  const results=await Promise.allSettled([
    api('/api/v2/financial/'+cid+'?'+query),loadFilingAnalysis(),api('/api/v2/business/'+cid+'?'+query),api('/api/risk/'+cid+'?'+query)
   ]);
-  return html+summaryRisk(r)+filingCore(f)+v2FinancialCards(d,V2_GROUPS['v2-summary'])+summaryBusiness(b)+v2Proof(d);
+  const failed=results.filter(r=>r.status==='rejected');
+  const fatal=failed.find(r=>r.reason.status===401||['server_changed','company_not_found'].includes(r.reason.code));
+  if(fatal)throw fatal.reason;
+  if(failed.length===results.length)throw failed[0].reason;
+  const part=(index,title,display)=>results[index].status==='fulfilled'?display(results[index].value):panel(title,empty('자료 확인 실패',results[index].reason.message,'<button data-v2="retry">다시 확인</button>'));
+  return html+part(3,'재무위험 현황',summaryRisk)+part(1,'핵심 분석',filingCore)+part(0,'재무정보',d=>v2FinancialCards(d,V2_GROUPS['v2-summary']))+part(2,'사업별 매출 구성',summaryBusiness)+(results[0].status==='fulfilled'?v2Proof(results[0].value):'');
  }
  let d=await api('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+v2Query());let groups=V2_GROUPS[tab||route]||[];
 
@@ -303,7 +308,7 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(a
  else if(action==='reset')v2State.hidden.clear();
  else if(action==='feed')v2State.feed=!v2State.feed;
  else if(action==='forecast')v2State.forecast=!v2State.forecast;
- else if(action==='scope'&&['CFS','OFS'].includes(key)){$('#scope').value=key;await render();return}
+ else if(action==='scope'&&['CFS','OFS'].includes(key)){$('#scope').value=key;rememberCompanyScope();await render();return}
  else if(action==='retry'){await render({refresh:true});return}
  else if(action==='category')v2State.category=$('#v2-category').value;
  else if(action==='verify'){let d=await api('/api/v2/integrations/check',{});$('#v2-verify-result').innerHTML=table(['기관','연결 결과','사유'],d.map(r=>[r.provider,r.status,r.reason||r.verified_at||'—']));return}
@@ -335,7 +340,7 @@ function v2PrepareKey(kind,context=v2Context()){return kind+':'+JSON.stringify(c
 function v2Shell(){return heading(V2_NAMES[state.route],companyName(),v2Tools())+v2Subtabs(state.route)}
 const V2_PREPARE_LABELS={business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원',investments:'자회사·출자',ownership:'지분구조',narrative:'사업의 내용',debt:'채무상환·공시 위험'};
 function v2PreparationStatus(jobs){
- const failed=jobs.some(j=>['failed','partial','partial_or_pending'].includes(j.status));
+ const failed=jobs.some(j=>['failed','partial','partial_or_pending','unverified'].includes(j.status));
  if(!failed)return '';
  const details=jobs.flatMap(j=>j.detail?.errors||[]),results=jobs.flatMap(j=>j.detail?.results||[]);
  const scope=results.find(r=>r.status==='scope_mismatch'&&['OFS','CFS'].includes(r.available_scope))?.available_scope;
@@ -386,8 +391,10 @@ async function v2AutoPrepare(refresh=false,context=v2Context(),kinds=v2PrepareKi
  if(context.demo||!context.company_id||!kinds.length)return [];
  // Wait for every required source, including multi-source summary pages.
  const results=await Promise.allSettled(kinds.map(k=>v2PrepareRequest(k,context,refresh)));
- const error=results.find(r=>r.status==='rejected');
- if(error)throw error.reason;
- return results.map(r=>r.value);
+ const rejected=results.filter(r=>r.status==='rejected');
+ const fatal=rejected.find(r=>r.reason.status===401||['server_changed','company_not_found'].includes(r.reason.code));
+ if(fatal)throw fatal.reason;
+ if(rejected.length===results.length)throw rejected[0].reason;
+ return results.map((r,i)=>r.status==='fulfilled'?r.value:{kind:kinds[i],status:'unverified',detail:{errors:[(V2_PREPARE_LABELS[kinds[i]]||kinds[i])+' 수집 확인 실패: '+r.reason.message]}});
 }
 

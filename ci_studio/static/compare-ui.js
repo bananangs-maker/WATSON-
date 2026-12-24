@@ -45,6 +45,7 @@ function compareQuery(context){const {company_id,...rest}=context;return new URL
 function compareKey(companies,tab,context=v2Context()){return JSON.stringify([companies.map(c=>c.id),tab,context])}
 function compareTypes(tab){return tab==='business'?['business','staff']:tab==='valuation'?['market']:tab==='summary'?['financial','debt']:['financial']}
 async function compareLoad(company,tab,context,refresh){
+ if(!context.demo&&typeof ensureCompanyReady==='function'){const restored=await ensureCompanyReady(company.id);if(restored?.id&&restored.id!==company.id){company=restored;context={...context,company_id:restored.id}}}
  const tasks=compareTypes(tab);
  const errors=[],unverified=new Set();
  const names={financial:'재무정보',debt:'채무상환',market:'시세',business:'사업정보',staff:'임직원','staff-financial':'별도 재무정보'};

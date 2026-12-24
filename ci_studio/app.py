@@ -18,6 +18,7 @@ from .seed import seed
 STATIC=Path(__file__).parent/'static'
 SECRET=os.getenv('CI_APP_SECRET') or secrets.token_hex(32)
 LOGIN_ATTEMPTS={}
+SERVER_GENERATION=uuid.uuid4().hex
 KST=timezone(timedelta(hours=9))
 
 
@@ -82,7 +83,12 @@ async def protection(request:Request,call_next):
     response.headers['Referrer-Policy']='same-origin'
     response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     response.headers['Cache-Control']='no-store' if path.startswith('/api/') else 'no-cache'
+    if path.startswith('/api/'):response.headers['X-ARGUS-Generation']=SERVER_GENERATION
     return response
+
+
+@app.exception_handler(store.CompanyNotFound)
+async def company_not_found(request,exc):return JSONResponse({'detail':str(exc),'code':'company_not_found'},status_code=422)
 
 
 @app.exception_handler(ValueError)
@@ -208,6 +214,25 @@ def watch(cid:str,payload:dict):
     store.company(cid)
     with db.connection() as conn:conn.execute('UPDATE companies SET watched=? WHERE id=?',(int(bool(payload.get('watched',True))),cid))
     return {'status':'updated'}
+
+
+@app.post('/api/companies/{cid}/restore')
+async def restore_company(cid:str):
+    # Recover only an existing real company or an exact official DART identity.
+    # Do not recreate arbitrary names, private records, or financial facts.
+    try:c=store.company(cid)
+    except store.CompanyNotFound:
+        match=re.fullmatch(r'dart-(\d{8})',cid)
+        if not match:raise
+        code=match.group(1)
+        await DartClient().ensure_catalog()
+        with db.connection() as conn:
+            row=conn.execute("SELECT * FROM companies WHERE corp_code=? AND demo=0",(code,)).fetchone()
+        if row is None:raise store.CompanyNotFound('공식 기업 목록에서 해당 고유번호를 확인하지 못했습니다.')
+        c=dict(row)
+    if c['demo']:raise ValueError('실제 기업만 복구할 수 있습니다.')
+    with db.connection() as conn:conn.execute('UPDATE companies SET watched=1 WHERE id=?',(c['id'],))
+    return {'company':store.company(c['id']),'generation':SERVER_GENERATION}
 
 
 @app.get('/api/company/{cid}')

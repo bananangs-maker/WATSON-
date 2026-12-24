@@ -100,8 +100,12 @@ def financials(company_id,as_of,scope='CFS',exclude_news=True,demo=False,strict=
     return Financials(facts(company_id,as_of,scope,exclude_news,demo,strict))
 
 
+class CompanyNotFound(ValueError):
+    """A selection may outlive an ephemeral server database."""
+
+
 def company(company_id):
     with connection() as db:
         c=db.execute('SELECT * FROM companies WHERE id=?',(company_id,)).fetchone()
-    if not c: raise ValueError('기업을 찾을 수 없습니다.')
+    if not c: raise CompanyNotFound('등록 기업을 찾을 수 없습니다. 공식 고유번호를 다시 확인합니다.')
     return dict(c)

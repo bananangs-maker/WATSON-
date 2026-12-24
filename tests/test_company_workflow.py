@@ -35,6 +35,35 @@ class CompanyWorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/companies/search',params={'q':'기업_'}).json()['results'][0]['id'],'lookup-c')
         self.assertEqual(self.client.get('/api/companies/search',params={'q':'%'}).json()['results'],[])
         self.assertEqual(self.client.get('/api/companies/search',params={'q':'가상 소재'}).json()['results'],[])
+    def test_restore_official_company_after_ephemeral_database_reset(self):
+        cid='dart-01027828'
+        # Reproduce the exact missing-identity response observed after deploy.
+        params={'as_of':'2026-12-24','year':2025,'quarter':4,'period':'annual','scope':'OFS','start_year':2021,'demo':False}
+        missing=self.client.get('/api/v2/financial/'+cid,params=params)
+        self.assertEqual(missing.status_code,422)
+        self.assertEqual(missing.json()['code'],'company_not_found')
+        async def rebuild_catalog():
+            with connection() as conn:
+                conn.execute("INSERT INTO companies(id,name,corp_code,stock_code,watched) VALUES(?,?,?,?,0)",(cid,'퓨릿','01027828','445180'))
+        with patch.object(DartClient,'ensure_catalog',side_effect=rebuild_catalog) as sync:
+            recovered=self.client.post('/api/companies/'+cid+'/restore',json={})
+            self.assertEqual(recovered.status_code,200)
+            self.assertEqual(recovered.json()['company']['corp_code'],'01027828')
+            self.assertEqual(recovered.json()['company']['watched'],1)
+            self.assertEqual(recovered.json()['generation'],recovered.headers['X-ARGUS-Generation'])
+            self.assertEqual(self.client.post('/api/companies/'+cid+'/restore',json={}).status_code,200)
+            self.assertEqual(sync.await_count,1)
+        self.assertEqual(self.client.get('/api/v2/financial/'+cid,params=params).status_code,200)
+        self.assertEqual(self.client.get('/api/v2/business/'+cid,params=params).status_code,200)
+        self.assertIn(cid,[c['id'] for c in self.client.get('/api/companies').json()])
+    def test_restore_refuses_unverified_identity(self):
+        with patch.object(DartClient,'ensure_catalog',new=AsyncMock()) as sync:
+            invalid=self.client.post('/api/companies/custom-nonexistent/restore',json={})
+            self.assertEqual(invalid.status_code,422);sync.assert_not_called()
+            absent=self.client.post('/api/companies/dart-99999999/restore',json={})
+            self.assertEqual(absent.status_code,422)
+            with connection() as conn:
+                self.assertIsNone(conn.execute("SELECT id FROM companies WHERE corp_code='99999999'").fetchone())
     def test_whitespace_does_not_trigger_catalog_download(self):
         with patch.object(DartClient,'companies') as sync:
             self.assertEqual(self.client.get('/api/companies/search',params={'q':'  '}).status_code,422);sync.assert_not_called()
