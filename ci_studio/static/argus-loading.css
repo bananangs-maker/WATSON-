@@ -32,7 +32,6 @@
 .argus-eye-loader::before{content:"";position:absolute;inset:10px;border:1px solid var(--argus-loader-ring);border-radius:50%}
 .argus-eye-loader::after{content:"";position:absolute;inset:0;border:1px solid var(--argus-loader-ring);border-radius:50%;opacity:.55}
 .argus-orbit{position:absolute;inset:0;border-radius:50%;border:2px solid transparent;border-top-color:var(--argus-loader-accent);border-right-color:var(--argus-loader-accent);animation:argus-orbit 1.9s linear infinite}
-.argus-orbit::after{content:"";position:absolute;right:10px;top:13px;width:6px;height:6px;border-radius:50%;background:var(--argus-loader-accent);box-shadow:0 0 8px var(--argus-loader-accent)}
 .argus-scan{position:absolute;z-index:2;width:54px;height:2px;border-radius:100%;background:#c8e0ff;box-shadow:0 0 9px 2px #9fd1ffb3;opacity:.65;animation:argus-scan 2.4s ease-in-out infinite}
 @keyframes argus-orbit{to{transform:rotate(360deg)}}
 @keyframes argus-scan{0%,100%{transform:translateY(-16px);opacity:.15}50%{transform:translateY(16px);opacity:.85}}
