@@ -17,7 +17,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.10-argus-production'
+VERSION='filings-2.11-argus-collection'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -199,7 +199,7 @@ def load_evidence(facts,docs,years,quarter,scope):
         receipt=d['external_id'].split(':')[0]
         if not re.fullmatch(r'\d{14}',receipt):continue
         # A comparative column in a newer audit is not a filing for that year.
-        if d['provider'] in ('DART 감사보고서','OpenDART') and not d['reference_date'].startswith(str(f['fiscal_year'])+'-'):continue
+        if d['provider'] in ('DART 감사보고서','DART 정기보고서 재무제표','OpenDART') and not d['reference_date'].startswith(str(f['fiscal_year'])+'-'):continue
         key=(f['fiscal_year'],f['quarter'])
         anchors[receipt]=key
         if key not in latest or (d['published_at'],d['id'])>(latest[key]['published_at'],latest[key]['id']):latest[key]=d
@@ -237,7 +237,7 @@ def load_evidence(facts,docs,years,quarter,scope):
 def read_receipt(conn, note_docs, receipt, year, scope):
     notes=[];statements=[]
     for d in note_docs:
-        if d['provider'] in ('OpenDART','DART 감사보고서'):
+        if d['provider'] in ('OpenDART','DART 감사보고서','DART 정기보고서 재무제표'):
             content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]
         if d['provider']=='OpenDART':
             try:
@@ -247,8 +247,8 @@ def read_receipt(conn, note_docs, receipt, year, scope):
                     statements.append({k:row.get(k,'') for k in ('sj_div','sj_nm','account_id','account_nm','account_detail','currency','thstrm_nm','frmtrm_nm','bfefrmtrm_nm','thstrm_amount','frmtrm_amount','bfefrmtrm_amount','thstrm_add_amount','frmtrm_add_amount')}|{'document_id':d['id'],'locator':f'list[{i}]','receipt':receipt})
             except (ValueError,AttributeError):pass
             continue
-        if d['provider']=='DART 감사보고서':
-            audit_rows,_=audit_statements(content,year,scope)
+        if d['provider'] in ('DART 감사보고서','DART 정기보고서 재무제표'):
+            audit_rows,_=audit_statements(content,year,scope,int(d['reference_date'][5:7]))
             statements.extend(row|{'document_id':d['id'],'receipt':receipt} for row in audit_rows)
         saved=db.rows(conn,'SELECT * FROM notes WHERE document_id=? AND scope=?',(d['id'],scope))
         for note in saved:note['tables']=json.loads(note.pop('tables_json'))
@@ -504,7 +504,7 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         for row in detail['benchmark_series']:
             ref=f"{row['year']}-12-31"
             candidates=[doc for doc in docs if doc['reference_date']==ref and
-                        doc['provider'] in ('OpenDART','DART 감사보고서','DART 공시 버전')]
+                        doc['provider'] in ('OpenDART','DART 감사보고서','DART 정기보고서 재무제표','DART 공시 버전')]
             filing=max(candidates,key=lambda doc:(doc['published_at'],doc['external_id'],
                                                   doc['provider']!='DART 공시 버전'),default=None)
             if filing and filing['provider']=='DART 공시 버전':

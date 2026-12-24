@@ -1,5 +1,7 @@
 """Extract known financial sections from the official DART public viewer."""
 import math
+import calendar
+from datetime import date, timedelta
 import re
 from collections import defaultdict
 
@@ -53,14 +55,14 @@ AUDIT_ACCOUNTS = {
     'BS': {
         '자산총계': 'assets', '부채총계': 'liabilities', '자본총계': 'equity',
         '유동자산': 'current_assets', '유동부채': 'current_liabilities',
-        '재고자산': 'inventory', '현금및현금성자산': 'cash',
+        '재고자산': 'inventory', '현금및현금성자산': 'cash', '현금및현금성자산(주석)': 'cash',
         '매출채권': 'receivables', '매입채무': 'payables',
         '단기차입금': 'short_debt', '장기차입금': 'long_debt', '유동성장기차입금': 'current_long_debt',
     },
     'IS': {
-        '매출액': 'revenue', '영업수익': 'revenue', '영업이익': 'operating_profit',
-        '영업이익(손실)': 'operating_profit', '영업손실': 'operating_profit',
-        '당기순이익': 'net_income', '당기순이익(손실)': 'net_income', '당기순손실': 'net_income',
+        '매출액': 'revenue', '수익(매출액)': 'revenue', '매출액(수익)': 'revenue', '영업수익': 'revenue', '영업이익': 'operating_profit',
+        '영업이익(손실)': 'operating_profit', '영업이익(영업손실)': 'operating_profit', '영업손익': 'operating_profit', '영업손실(이익)': 'operating_profit', '영업손실': 'operating_profit',
+        '당기순이익': 'net_income', '당기순이익(손실)': 'net_income', '당기순손익': 'net_income', '당기순손실(이익)': 'net_income', '당기순손실': 'net_income',
         '매출원가': 'cogs', '판매비와관리비': 'sga', '판매비및관리비': 'sga', '법인세비용': 'tax',
     },
     'CF': {
@@ -122,7 +124,7 @@ def annual_cash_flow(content, year, scope):
     return add_capex_total(facts)
 
 
-def audit_statements(content, year, scope):
+def audit_statements(content, year, scope, fiscal_month=12):
     """Extract validated annual values and raw statement rows from an audit attachment.
 
     A merged period header may cover multiple display cells. Each period must
@@ -135,20 +137,32 @@ def audit_statements(content, year, scope):
     header = None
     context = []
     scope_prefix = '연결' if scope == 'CFS' else ''
+    # Fiscal years are named by their actual ending year, not their starting year.
+    ends=[date(y,fiscal_month,calendar.monthrange(y,fiscal_month)[1]) for y in (year,year-1)]
+    def dates(text):
+        return [date(int(y),int(m),int(d)) for y,m,d in re.findall(r'(20\d{2})(?:년|[./-])(\d{1,2})(?:월|[./-])(\d{1,2})(?:일)?',text)
+                if 1<=int(m)<=12 and 1<=int(d)<=calendar.monthrange(int(y),int(m))[1]]
+    def account_name(label):
+        label=compact(label)
+        label=re.sub(r'^(?:[IVXLCDMⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+[.．]|\(?\d+[.)])+','',label)
+        return re.sub(r'\((?:주석?|Note)[^)]*\)$','',label,flags=re.I)
+
     for element in root.xpath('//body/*[self::table or self::p or self::h1 or self::h2]'):
         text = table_text(element)
-        if compact(text) == '주석':
+        if compact(text) in ('주석','연결재무제표주석','재무제표주석'):
             break
-        if element.tag == 'table' and element.xpath('.//th'):
+        if element.tag == 'table' and header and (element.xpath('.//th') or len(element.xpath('.//tr'))>2):
             if not header:
                 continue
             statement_title, kind = header
-            header = None
             metadata = ''.join(context)
-            years = set(YEAR_IN_DATE.findall(metadata))
+            date_values=dates(metadata)
             units = set(AMOUNT_UNIT.findall(metadata))
-            if years != {str(year), str(year - 1)} or len(units) != 1:
+            if not all(end in date_values for end in ends) or len(units) != 1:
+                # A layout table can contain the period/unit rather than values.
+                context.append(compact(text))
                 continue
+            header = None
             amount_unit = units.pop()
             multiplier = UNITS[amount_unit]
             grid, paths = expand_table(element)
@@ -156,6 +170,12 @@ def audit_statements(content, year, scope):
                 continue
             curr = [i for i, cell in enumerate(grid[0]) if re.search(r'당\)?기', compact(cell))]
             prev = [i for i, cell in enumerate(grid[0]) if re.search(r'전\)?기', compact(cell))]
+            if not curr or not prev:
+                # XBRL-viewer financial tables use numbered fiscal terms.
+                terms=[int(m) for m in re.findall(r'제(\d+)(?:\(당\)|\(전\))?기',metadata)]
+                if len(terms)>=2 and terms[0]==terms[1]+1:
+                    curr=[i for i, cell in enumerate(grid[0]) if re.fullmatch(rf'제{terms[0]}기',compact(cell))]
+                    prev=[i for i, cell in enumerate(grid[0]) if re.fullmatch(rf'제{terms[1]}기',compact(cell))]
             if not curr or not prev or set(curr) & set(prev):
                 continue
             mapping = AUDIT_ACCOUNTS['IS' if kind == 'CIS' else kind]
@@ -163,7 +183,7 @@ def audit_statements(content, year, scope):
             for row_index, row in enumerate(grid[1:], 1):
                 if not row[0]:
                     continue
-                name = compact(HEADING_PREFIX.sub('', row[0]).strip())
+                name = account_name(row[0])
                 metric = mapping.get(name)
                 if kind == 'CF':
                     if metric in ('cfo', 'cfi', 'cff'):
@@ -200,6 +220,8 @@ def audit_statements(content, year, scope):
                         method = f'DART 감사보고서 현금흐름표 취득 지출. 공시 표시값 {raw} {amount_unit}'
                     if value is None:
                         continue
+                    if metric in ('cogs','sga') and value<0:
+                        value=abs(value);method+=' · 비용 지출액 양수 표시 (원문 부호 보존)'
                     if name in ('영업손실', '당기순손실'):
                         value = -abs(value)
                     observations[metric, year - index].append((value, locator, method))

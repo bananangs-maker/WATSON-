@@ -36,21 +36,22 @@ async def lifespan(app):
     if require_auth() and not os.getenv('CI_APP_PASSWORD'):raise RuntimeError('CI_APP_PASSWORD is required')
     if require_auth() and not os.getenv('CI_APP_SECRET'):raise RuntimeError('CI_APP_SECRET is required')
     db.init();seed()
-    task=None;market_probe=None;detail_probe=None;production_probe=None;ownership_probe=None;debt_probe=None
+    task=None;market_probe=None;detail_probe=None;production_probe=None;ownership_probe=None;debt_probe=None;collection_probe=None
     if os.getenv('RENDER')=='true':
         from .external_data import probe_market_services
         market_probe=asyncio.create_task(probe_market_services())
-        from .v2_routes import probe_detail_services, probe_production_services, probe_ownership_services, probe_debt_services
+        from .v2_routes import probe_detail_services, probe_production_services, probe_ownership_services, probe_debt_services, probe_collection_regression
         detail_probe=asyncio.create_task(probe_detail_services())
         production_probe=asyncio.create_task(probe_production_services())
         ownership_probe=asyncio.create_task(probe_ownership_services())
         debt_probe=asyncio.create_task(probe_debt_services())
+        collection_probe=asyncio.create_task(probe_collection_regression())
     if os.getenv('CI_POLL_ENABLED','false').lower()=='true':
         from .scheduler import polling_loop
         task=asyncio.create_task(polling_loop())
     try:yield
     finally:
-        for background in (task,market_probe,detail_probe,production_probe,ownership_probe,debt_probe):
+        for background in (task,market_probe,detail_probe,production_probe,ownership_probe,debt_probe,collection_probe):
             if background:
                 background.cancel()
                 try:await background
@@ -144,7 +145,7 @@ def add_company(payload:CompanyIn):
 async def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_length=100)):
     term=q.strip()
     if not term:raise ValueError('기업명 또는 종목코드를 입력하십시오.')
-    if not db.setting('dart_catalog_synced_at'):
+    def queue_catalog():
         if not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):raise DartError('실행 서버에 DART_API_KEY가 없습니다. Render에서 저장 후 재배포하십시오.')
         with db.connection() as conn:
             old=conn.execute("SELECT id FROM jobs WHERE operation='OpenDART 기업 목록' AND status='running'").fetchone()
@@ -152,6 +153,7 @@ async def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_le
                 (db.now(),'OpenDART 기업 목록','running',json.dumps({'phase':'공식 기업 목록 다운로드 중','results':[]}))).lastrowid
         if not old:tasks.add_task(catalog_job,job_id)
         return {'status':'indexing','job_id':job_id,'results':[],'source':'OpenDART 공식 기업 고유번호 목록'}
+    if not db.setting('dart_catalog_synced_at'):return queue_catalog()
     escaped=term.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
     with db.connection() as conn:
         found=db.rows(conn,"""SELECT * FROM companies WHERE demo=0 AND corp_code IS NOT NULL
@@ -159,6 +161,11 @@ async def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_le
             ORDER BY CASE WHEN name=? OR stock_code=? THEN 0 WHEN name LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END,
             CASE WHEN stock_code<>'' THEN 0 ELSE 1 END,name LIMIT 50""",
             ('%'+escaped+'%',term,term,term,term,escaped+'%'))
+    if not found:
+        synced=db.setting('dart_catalog_synced_at')
+        try:stale=datetime.now(timezone.utc)-datetime.fromisoformat(synced)>timedelta(hours=24)
+        except (TypeError,ValueError):stale=True
+        if stale and (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return queue_catalog()
     return {'results':found,'catalog_synced_at':db.setting('dart_catalog_synced_at'),'source':'OpenDART 공식 기업 고유번호 목록'}
 
 

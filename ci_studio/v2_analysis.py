@@ -134,6 +134,17 @@ def build(cid,as_of,year,quarter,period,scope,demo,start_year):
     cutoff=date.fromisoformat(as_of)
     fin=store.financials(cid,as_of,scope,True,demo,strict=not demo)
     extra=extra_facts(cid,as_of,scope,demo)
+    fiscal_ends={}
+    if not demo:
+        for doc in store.documents(cid,as_of,True,demo):
+            if doc['scope']==scope and doc['provider']=='DART 감사보고서':
+                end=date.fromisoformat(doc['reference_date'])
+                fiscal_ends[end.year]=end
+        for end in list(fiscal_ends.values()):
+            # The audit parser verifies both current and comparative closing dates.
+            prior=end.year-1
+            fiscal_ends.setdefault(prior,date(prior,end.month,calendar.monthrange(prior,end.month)[1]))
+    non_calendar=any(d.month!=12 for d in fiscal_ends.values())
     periods=[(y,4) for y in range(start_year,year+1)] if period=='annual' else [(y,q) for y in range(start_year,year+1) for q in range(1,5) if (y,q)<=(year,quarter)]
     def raw(y,q,mode):
         r=fin.report(y,q,mode)
@@ -146,7 +157,7 @@ def build(cid,as_of,year,quarter,period,scope,demo,start_year):
         return r,v
     rows=[]
     for y,q in periods:
-        end=period_end(y,q)
+        end=fiscal_ends.get(y,period_end(y,q)) if period=='annual' else period_end(y,q)
         r,v=raw(y,q,period)
         _,prev=raw(y-1,q,period)
         def average(k):return div(plus(v.get(k),prev.get(k)),2)
@@ -180,17 +191,17 @@ def build(cid,as_of,year,quarter,period,scope,demo,start_year):
             if c is not None and p is not None:
                 if p<0<=c:transitions[k]='흑자/양수 전환'
                 elif p>=0>c:transitions[k]='적자/음수 전환'
-        if end>cutoff:v={k:None for k in v};transitions={}
+        if end>cutoff or (non_calendar and period!='annual'):v={k:None for k in v};transitions={}
         er={k:sorted({a[1] for (m,yy,qq,b),a in extra.items() if m==k and yy in (y,y-1)}) for k in EXTRA}
         sources=sorted(set(r['source_ids'])|{x for ids in er.values() for x in ids})
         # Financials from public information only; market price as of report period end.
         tv=v if period in ('annual','ttm') else raw(y,q,'ttm')[1]
-        valuation={k:tv.get(k) if end<=cutoff else None for k in ('parent_income','revenue','cfo','ebitda')}
-        rows.append({'year':y,'quarter':q,'label':str(y) if period=='annual' else f'{y}.{q*3:02d}','valuation_inputs':valuation,
+        valuation={k:tv.get(k) if end<=cutoff and not(non_calendar and period!='annual') else None for k in ('parent_income','revenue','cfo','ebitda')}
+        rows.append({'year':y,'quarter':q,'label':(f'{y}.{end.month:02d}' if end.month!=12 else str(y)) if period=='annual' else f'{y}.{q*3:02d}','valuation_inputs':valuation,
                      'date':end.isoformat(),'values':v,'source_ids':sources,'transitions':transitions,
-                     'market':None,'period_status':'기준일 이후' if end>cutoff else '확인' if any(x is not None for x in v.values()) else '미수집'})
+                     'market':None,'period_status':'비12월 결산 · 연간 조회 필요' if non_calendar and period!='annual' else '기준일 이후' if end>cutoff else '확인' if any(x is not None for x in v.values()) else '미수집'})
     return {'rows':rows,'metrics':METADATA,'period':period,'scope':scope,'as_of':as_of,
-            'year':year,'quarter':quarter,'start_year':start_year,'demo':demo}
+            'year':year,'quarter':quarter,'start_year':start_year,'demo':demo,'non_calendar_fiscal_year':non_calendar}
 
 def merge_market(data,quotes):
     old={}

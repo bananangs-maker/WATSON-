@@ -108,6 +108,13 @@ async function render({refresh=false}={}){
    // Filters may change while a minimized job is running. Only show the
    // snapshot we collected, or begin preparation for the newly selected context.
    if(JSON.stringify(context)!==JSON.stringify(v2Context()))return await render();
+   // Once per company, switch only when the original filing explicitly has no
+   // consolidated statement and a separate statement exists. The visible scope
+   // selector changes with the data; the user can still select either scope.
+   const periods=jobs.flatMap(j=>j.detail?.results||[]);
+   if(context.scope==='CFS'&&!scopeFallbackCompanies.has(company)&&periods.some(r=>r.status==='scope_mismatch'&&r.available_scope==='OFS')&&!periods.some(r=>['collected','reused'].includes(r.status))){
+    scopeFallbackCompanies.add(company);$('#scope').value='OFS';toast('연결재무제표 미공시 · 별도재무제표로 조회합니다.');return await render();
+   }
   }
   let html;
   if(!company&&!['settings','compare'].includes(route))html=await companyLanding();

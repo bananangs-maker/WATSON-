@@ -187,7 +187,8 @@ class BenchmarkAPI(unittest.TestCase):
         response={'list':[{'rcept_no':old}]}
         filings=[{'rcept_no':new,'report_nm':'[기재정정] 사업보고서 (2025.12)'}]
         with patch.object(DartClient,'request',new=AsyncMock(return_value=response)), \
-             patch.object(DartClient,'disclosures',new=AsyncMock(return_value=filings)):
+             patch.object(DartClient,'disclosures',new=AsyncMock(return_value=filings)), \
+             patch.object(DartClient,'viewer_section',new=AsyncMock(return_value='<html><body>원문 미확인</body></html>')):
             result=self.client.post('/api/dart/collect',json={'company_id':'dongjin','start_year':2025,
                 'end_year':2025,'as_of':'2026-12-18','recheck':True,'include_notes':False})
         result.raise_for_status()

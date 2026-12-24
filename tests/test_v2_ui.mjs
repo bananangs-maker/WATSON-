@@ -224,3 +224,10 @@ test('financial risk and debt repayment are independent sidebar destinations',()
  assert.match(app,/heading\('재무위험',dateLabel,actions\)/);
  assert.equal(js("V2_NAMES['v2-debt']"),'채무상환');
 });
+
+test('real business and geography pie charts render legends without undefined variable',()=>{
+ const svg=js("v2Chart(['제품 A','제품 B'],[{name:'매출 비중',unit:'%',values:[75,25]}],'사업부문','pie')");
+ assert.match(svg,/제품 A/);assert.match(svg,/75%/);assert.match(svg,/제품 B/);assert.match(svg,/25%/);
+ const markup=js("v2BusinessGroup({business:[{key:'geography',label:'지역별 매출',years:[{year:2025,rows:[{name:'국내',revenue:{value:750000000},share:75},{name:'해외',revenue:{value:250000000},share:25}],joined:false,total:{value:1000000000}}]}],evidence:{}},'geography')");
+ assert.match(markup,/지역별 매출 매출액 비중/);assert.match(markup,/국내/);assert.match(markup,/해외/);
+});

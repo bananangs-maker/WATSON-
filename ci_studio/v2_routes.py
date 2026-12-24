@@ -75,7 +75,9 @@ async def job_run(jid,func,*args):
     try:
         detail=await func(*args);status='completed' if not detail.get('errors') else ('partial' if detail.get('collected') else 'failed')
     except (ValueError,DartError,external_data.SourceError) as e:detail={'errors':[str(e)]};status='failed'
-    except Exception:detail={'errors':['수집 처리 실패 · 서버 상태 확인 필요']};status='failed'
+    except Exception as exc:
+        logging.getLogger(__name__).error('ARGUS job %s failed: %s',jid,type(exc).__name__)
+        detail={'errors':['시스템 처리 오류 · '+type(exc).__name__]};status='failed'
     with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',(status,db.now(),json.dumps(detail,ensure_ascii=False),jid))
 
 async def collect_market(ctx,c):
@@ -94,7 +96,7 @@ async def collect_market(ctx,c):
         if cached.get('date','')<=str(ctx.as_of) and (cached.get('market_cap') or 0)>0:
             failures.pop(day,None);continue
         reason=None
-        if not c.get('stock_code'):reason='상장 종목코드 미확인'
+        if not c.get('stock_code'):reason='비상장 또는 종목코드 미부여 · 거래시세 해당 없음'
         elif global_error:reason=global_error
         else:
             try:
@@ -127,7 +129,7 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
     company(cid,demo)
     if not 0<=year-start_year<=9:raise ValueError('분석 범위는 최대 10년입니다.')
     # Operations remain annual until interim capacity denominators are validated.
-    last=min(year,as_of.year-1 if as_of.month<4 else as_of.year)
+    last=min(year,as_of.year)
     if period!='annual' and quarter<4:last=min(last,year-1)
     data=filing_analysis.build(cid,str(as_of),last,4,'annual',scope,demo,start_year) if last>=start_year else {}
     result={k:data.get(k) for k in ('business','operations','rd_labels','business_metrics','evidence','cash_details','cash_labels','note_tables','financials','year','scope')}
@@ -143,9 +145,13 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
     # Production uses the exact reporting period; it is not dependent on financial
     # ratios, and cumulative interim reports must never be called single quarters.
     if not demo:
-        prod=production.series(cid,as_of,year,quarter,period,scope,start_year,demo)
-        result['production_series']=prod['points'];result['production_basis']=prod['basis']
-        result['evidence']|=prod['evidence']
+        try:
+            prod=production.series(cid,as_of,year,quarter,period,scope,start_year,demo)
+            result['production_series']=prod['points'];result['production_basis']=prod['basis']
+            result['evidence']|=prod['evidence']
+        except (ValueError,TypeError,KeyError,IndexError) as exc:
+            logging.getLogger(__name__).error('ARGUS production analysis: %s',type(exc).__name__)
+            result['production_series']=[];result['production_basis']='가동률 분석 처리 오류 · '+type(exc).__name__
     return result
 
 async def collect_disclosures(ctx,c,kind):
@@ -386,12 +392,12 @@ def prepare_periods(ctx,kind):
     first=max(2015,ctx.start_year-(1 if ctx.period in ('ttm','quarter','ytd') else 0))
     periods=[(y,q) for y in range(first,ctx.year+1)
              for q in ([4] if ctx.period=='annual' else range(1,5))
-             if (y,q)<=(ctx.year,endq) and v2_analysis.period_end(y,q)<=min(ctx.as_of,date.today())]
+             if (y,q)<=(ctx.year,endq) and (date(y,1,1) if ctx.period=='annual' else v2_analysis.period_end(y,q))<=min(ctx.as_of,date.today())]
     if kind=='narrative':return [(ctx.year,endq)] if (ctx.year,endq) in periods else []
     return list(reversed(periods))
 
 async def prepare_filing_data(ctx,kind):
-    client=DartClient();errors=[];count=0
+    client=DartClient();errors=[];count=0;results=[]
     # Prevent simultaneous duplicate syncs while switching views.
     async with PREPARE_LOCK:
         c=store.company(ctx.company_id)
@@ -408,8 +414,14 @@ async def prepare_filing_data(ctx,kind):
                 if not receipt or coverage['gaps']:
                     result=await client.sync(ctx.company_id,y,q,ctx.scope,as_of=str(ctx.as_of))
                     receipt=result.get('receipt')
-                    if result.get('status')=='collected':count+=1
-                    if result.get('basis')=='audit':continue
+                    status=result.get('status','source_error')
+                    results.append({'year':y,'quarter':q,'status':status,'message':result.get('message',''),
+                                    'available_scope':result.get('available_scope'),'receipt':receipt})
+                    if status=='collected':count+=1
+                    else:errors.append(f'{y}.{q*3:02d} {result.get("message",status)}')
+                    if result.get('basis')=='audit' or status=='scope_mismatch':continue
+                else:
+                    results.append({'year':y,'quarter':q,'status':'reused','receipt':receipt})
                 if not receipt or receipt[:8]>ctx.as_of.strftime('%Y%m%d'):continue
                 if kind in ('business','narrative'):
                     headings=BUSINESS_SECTIONS if kind=='narrative' else ('주요제품및서비스','매출및수주상황','원재료및생산설비','주요계약및연구개발활동') if q==4 else ('주요제품및서비스','매출및수주상황','원재료및생산설비')
@@ -426,7 +438,12 @@ async def prepare_filing_data(ctx,kind):
                 errors.append(str(e));break
             except (DartError,ValueError) as e:
                 errors.append(f'{y}.{q*3:02d} {e}')
-    return {'collected':count,'errors':errors}
+                results.append({'year':y,'quarter':q,'status':'source_error','message':str(e)})
+            except Exception as exc:
+                logging.getLogger(__name__).error('ARGUS period %s/%s %s %s',y,q,kind,type(exc).__name__)
+                errors.append(f'{y}.{q*3:02d} 시스템 처리 오류 · {type(exc).__name__}')
+                results.append({'year':y,'quarter':q,'status':'system_error','message':type(exc).__name__})
+    return {'collected':count,'errors':errors,'results':results}
 
 async def collect_production(ctx):
     actual(ctx)
@@ -464,7 +481,7 @@ async def prepare_data(ctx,kind):
             except (DartError,external_data.SourceError,ValueError) as e:return {'collected':0,'errors':[str(e)]}
         financial,market=await asyncio.gather(safe(prepare_filing_data(ctx,'financial')),safe(collect_market(ctx,store.company(ctx.company_id))))
         return {'collected':financial['collected']+market['collected'],
-                'errors':financial['errors']+market['errors']}
+                'errors':financial['errors']+market['errors'],'results':financial.get('results',[])}
     if kind=='debt':
         async with PREPARE_LOCK:
             return await debt_intelligence.collect(ctx.company_id,ctx.as_of)
@@ -488,17 +505,57 @@ async def prepare_data(ctx,kind):
 async def prepare(kind:Literal['financial','market','business','narrative','staff','investments','industry','production','ownership','debt'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v2' if kind=='ownership' else ' debt-v3' if kind=='debt' else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v2' if kind=='ownership' else ' debt-v3' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
     with db.connection() as conn:
-        existing=conn.execute("SELECT id,status,finished_at FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
+        existing=conn.execute("SELECT id,status,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:
         if existing['status']=='running':return {'job_id':existing['id'],'status':'running'}
         if not refresh and existing['finished_at']:
             finished=datetime.fromisoformat(existing['finished_at'].replace('Z','+00:00'))
             if finished.tzinfo is None:finished=finished.replace(tzinfo=timezone.utc)
             if datetime.now(timezone.utc)-finished<timedelta(hours=6):
-                return {'job_id':existing['id'],'status':existing['status']}
+                return {'job_id':existing['id'],'status':existing['status'],'detail':json.loads(existing['detail'] or '{}')}
     return job_start(tasks,operation,prepare_data,ctx,kind)
+
+async def probe_collection_regression():
+    """Bounded deployment smoke test; test targets are not parser exceptions."""
+    logger=logging.getLogger('uvicorn.error')
+    if db.setting('v2_collection_probe_v7') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    remember('v2_collection_probe_v7',True)
+    today=date.today()
+    # Use the most recently available annual filings; for non-December audits
+    # test the current ending year as well as the prior year if not yet filed.
+    annual=today.year-1
+    def legal_name(n):return re.sub(r'주식회사|\(주\)|㈜|\s','',n)
+    targets=[(('엔켐',),annual), (('한국알콜','한국알콜산업'),annual), (('퓨릿',),annual),
+             (('동우화인켐',),today.year), (('삼성전자',),annual)]
+    try:
+        await DartClient().ensure_catalog()
+        with db.connection() as conn:
+            catalog=db.rows(conn,"SELECT id,name,corp_code,stock_code FROM companies WHERE demo=0 AND corp_code IS NOT NULL AND (name LIKE '%엔켐%' OR name LIKE '%한국알콜%' OR name LIKE '%퓨릿%' OR name LIKE '%동우화인켐%' OR name LIKE '%삼성전자%')")
+        for names,year in targets:
+            candidates=[c for c in catalog if legal_name(c['name']) in names]
+            if len(candidates)!=1:
+                logger.warning('ARGUS collection probe %s identity matches=%s',names[0],len(candidates));continue
+            c=candidates[0]
+            try:
+                ctx=Context(company_id=c['id'],as_of=today,year=year,quarter=4,period='annual',scope='CFS',start_year=year)
+                result=await prepare_filing_data(ctx,'business')
+                if any(x.get('available_scope')=='OFS' for x in result.get('results',[])):
+                    ctx=ctx.model_copy(update={'scope':'OFS'})
+                    result=await prepare_filing_data(ctx,'business')
+                data=await asyncio.to_thread(v2_analysis.build,c['id'],str(today),year,4,'annual',ctx.scope,False,year)
+                row=data['rows'][0]
+                if c.get('stock_code'):
+                    breakdown=await asyncio.to_thread(business,c['id'],today,year,4,'annual',ctx.scope,year,False)
+                    counts={g['key']:sum(len(y['rows']) for y in g['years']) for g in breakdown['business']}
+                else:counts={}
+                logger.info('ARGUS collection probe %s corp=%s scope=%s date=%s revenue=%s OP=%s breakdown=%s status=%s',names[0],c['corp_code'],ctx.scope,row['date'],row['values']['revenue'],row['values']['operating_profit'],counts,[x.get('status') for x in result.get('results',[])])
+            except Exception as exc:
+                logger.warning('ARGUS collection probe %s failed (%s)',names[0],type(exc).__name__)
+    except Exception as exc:
+        logger.warning('ARGUS collection probe unavailable (%s)',type(exc).__name__)
+
 
 async def probe_production_services():
     logger=logging.getLogger('uvicorn.error')

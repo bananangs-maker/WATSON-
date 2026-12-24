@@ -1,3 +1,4 @@
+const scopeFallbackCompanies=new Set();
 'use strict';
 // V2 dashboard: explicit units, null gaps, period-aligned financial and market series.
 const V2_ROUTES=['v2-summary','v2-business','v2-finance','v2-fundamental','v2-valuation','v2-debt'];
@@ -45,7 +46,7 @@ function v2Chart(labels,series,title,kind='line'){
    const values=series[0]?.values||[],total=values.reduce((a,b)=>a+(b??0),0);if(total<=0)return empty('구성비 미확인','');
    let angle=-Math.PI/2;
    const pieces=values.map((v,i)=>{if(v==null||v<=0)return '';const start=angle;angle+=2*Math.PI*v/total;const c=colors[i%colors.length];const tip='<title>'+esc(labels[i]+': '+num(v,2)+'%')+'</title>';return v/total>.999999?'<circle cx="350" cy="155" r="127" fill="'+c+'">'+tip+'</circle>':'<path d="M350 155 L'+(350+127*Math.cos(start))+' '+(155+127*Math.sin(start))+' A127 127 0 '+(angle-start>Math.PI?1:0)+' 1 '+(350+127*Math.cos(angle))+' '+(155+127*Math.sin(angle))+' Z" fill="'+c+'">'+tip+'</path>'}).join('');
-   return '<svg class="chart" viewBox="0 0 700 310" role="img" aria-label="'+esc(title)+'">'+pieces+'</svg><div class="legend">'+labels.map((n,i)=>'<span><i class="legend-dot" style="background:'+(s.color||colors[i%colors.length])+'"></i>'+esc(n)+' '+num(values[i],1)+'%</span>').join('')+'</div>';
+   return '<svg class="chart" viewBox="0 0 700 310" role="img" aria-label="'+esc(title)+'">'+pieces+'</svg><div class="legend">'+labels.map((n,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(n)+' '+num(values[i],1)+'%</span>').join('')+'</div>';
  }
  if(units.length>2)return units.map(u=>v2Chart(labels,series.filter(s=>s.unit===u),title+' · '+u,kind)).join('');
  const w=700,h=310,L=80,R=units.length>1?82:38,T=25,B=42,plot=w-L-R;
@@ -92,6 +93,7 @@ function v2BusinessGroup(data,key){
  if(v2State.category&&names.includes(v2State.category))names=names.filter(n=>n===v2State.category);
  const lines=field=>names.map(n=>({name:n,unit:field==='share'?'%':'억원',breaks:years.map(y=>!y.joined),values:years.map(y=>{let r=y.rows.find(x=>x.name===n),v=field==='share'?r?.share:r?.revenue?.value;return v==null?null:field==='share'?v:v/1e8})}));
  const latestRows=latest.rows.filter(r=>names.includes(r.name));const share=latestRows.map(r=>r.share),amount=latestRows.map(r=>r.revenue?.value==null?null:r.revenue.value/1e8);
+ if(!names.length)return empty('사업별 수치 미확인',latest.status||'공시 표와 재무 매출 합계 검증 필요');
  const title=group.label,proof='<p>'+esc(latest.basis||'')+' · '+esc(latest.status||'')+'</p>'+v2Evidence(latest.total,data);
  const pie=share.every(v=>v!=null)&&share.length&&Math.abs(share.reduce((a,b)=>a+b,0)-100)<.01?v2Card(title+' 매출액 비중 ('+latest.year+')',latestRows.map(r=>r.name),[{name:'구성비',unit:'%',values:share}],'pie',proof):'<section class="v2-card"><div class="v2-card-head"><h3>'+esc(title)+' 매출액 비중</h3></div>'+empty('구성비 미확인','')+'</section>';
  const series=lines('revenue'),shares=lines('share');
@@ -270,6 +272,7 @@ async function v2Page(preparation=""){
  let d=await api('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+v2Query());let groups=V2_GROUPS[tab||route]||[];
 
  const metrics=route==='v2-valuation'?['market_cap','close','per','pbr','psr','pcr','ev_ebitda','ev']:[...new Set(groups.flatMap(g=>g[1]))].slice(0,7);
+ if(d.non_calendar_fiscal_year&&d.period!=='annual')html+=empty('비12월 결산 기업','연간 조회에서 실제 결산월 기준 재무제표를 확인할 수 있습니다.');
  html+=panel('주요 지표',v2FinancialTable(d,metrics));
  if(route==='v2-valuation'&&d.rows.some(r=>r.period_status!=='기준일 이후'&&r.market?.market_cap==null)){
   const reasons=[...new Set(d.rows.map(r=>r.market_error).filter(Boolean))];
@@ -300,6 +303,7 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(a
  else if(action==='reset')v2State.hidden.clear();
  else if(action==='feed')v2State.feed=!v2State.feed;
  else if(action==='forecast')v2State.forecast=!v2State.forecast;
+ else if(action==='scope'&&['CFS','OFS'].includes(key)){$('#scope').value=key;await render();return}
  else if(action==='retry'){await render({refresh:true});return}
  else if(action==='category')v2State.category=$('#v2-category').value;
  else if(action==='verify'){let d=await api('/api/v2/integrations/check',{});$('#v2-verify-result').innerHTML=table(['기관','연결 결과','사유'],d.map(r=>[r.provider,r.status,r.reason||r.verified_at||'—']));return}
@@ -332,7 +336,12 @@ function v2Shell(){return heading(V2_NAMES[state.route],companyName(),v2Tools())
 const V2_PREPARE_LABELS={business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원',investments:'자회사·출자',ownership:'지분구조',narrative:'사업의 내용',debt:'채무상환·공시 위험'};
 function v2PreparationStatus(jobs){
  const failed=jobs.some(j=>['failed','partial','partial_or_pending'].includes(j.status));
- return failed?'<div class="v2-preparation" role="status"><span>일부 자료 미확인</span><button data-v2="retry">다시 확인</button></div>':'';
+ if(!failed)return '';
+ const details=jobs.flatMap(j=>j.detail?.errors||[]),results=jobs.flatMap(j=>j.detail?.results||[]);
+ const scope=results.find(r=>r.status==='scope_mismatch'&&['OFS','CFS'].includes(r.available_scope))?.available_scope;
+ return '<div class="v2-preparation" role="status"><details><summary>일부 자료 미확인</summary>'+details.map(e=>'<p>'+esc(e)+'</p>').join('')+'</details>'+
+ (scope?'<button data-v2="scope" data-value="'+scope+'">'+(scope==='OFS'?'별도':'연결')+' 재무제표 보기</button>':'')+'<button data-v2="retry">다시 확인</button></div>';
+
 }
 function v2PrepareRequest(kind,context,refresh=false){
  const key=v2PrepareKey(kind,context),existing=v2State.prepared.get(key);
@@ -342,7 +351,7 @@ function v2PrepareRequest(kind,context,refresh=false){
  entry.promise=(async()=>{
   try{
    const response=await api('/api/v2/prepare/'+kind+(refresh?'?refresh=true':''),context);
-   entry.status=response.status;
+   entry.status=response.status;entry.detail=response.detail;
    const deadline=Date.now()+20*60*1000;
    // A job remains pending until the server confirms a terminal result. Never
    // infer absence of data from the initial lookup or from a polling failure.
@@ -350,7 +359,7 @@ function v2PrepareRequest(kind,context,refresh=false){
     if(!response.job_id)throw Error('수집 작업 번호를 확인하지 못했습니다.');
     if(Date.now()>deadline)throw Error('수집이 계속 진행 중입니다. 다시 확인하면 기존 작업에 연결합니다.');
     await new Promise(resolve=>setTimeout(resolve,3500));
-    const job=await api('/api/jobs/'+response.job_id);entry.status=job.status;
+    const job=await api('/api/jobs/'+response.job_id);entry.status=job.status;entry.detail=job.detail;
    }
    if(!['completed','failed','partial','partial_or_pending'].includes(entry.status))throw Error('수집 완료 여부를 확인하지 못했습니다.');
    entry.finished=Date.now();return entry;
