@@ -55,3 +55,28 @@ test('production charts require the same period, product, scope and calculation 
  h.context.all[1].business.production_series[0].production.push(point('생산량 기준'));
  assert.equal(h.run('compareProductionCharts(all)'),'');
 });
+
+test('annual comparison uses fiscal ending year while preserving actual dates and both series',()=>{
+ const h=harness(),metrics={revenue:{label:'매출액',unit:'원'}};
+ h.context.all=[
+  {company:{name:'동우화인켐'},financial:{period:'annual',metrics,rows:[{year:2024,label:'2024.03',date:'2024-03-31',values:{revenue:3e8}},{year:2025,label:'2025.03',date:'2025-03-31',values:{revenue:4e8}}]}},
+  {company:{name:'동진쎄미켐'},financial:{period:'annual',metrics,rows:[{year:2024,label:'2024',date:'2024-12-31',values:{revenue:5e8}},{year:2025,label:'2025',date:'2025-12-31',values:{revenue:6e8}}]}}
+ ];
+ assert.deepEqual(Array.from(h.run('compareLabels(all)')),['2024','2025']);
+ assert.deepEqual(JSON.parse(h.run("JSON.stringify(compareMetricLines(all,'revenue',compareLabels(all),true).map(v=>v.values))")),[[3,4],[5,6]]);
+ const markup=h.run("compareMetricGraph(all,'revenue')");
+ assert.match(markup,/동우화인켐 · 3월 결산 2024-03-31/);
+ assert.match(markup,/동진쎄미켐 · 12월 결산 2025-12-31/);
+ assert.match(h.run("compareFinancialTable(all,['revenue'],'2025')"),/2025-03-31.*2025-12-31/);
+ assert.match(h.run("compareMetricView(all,'summary')"),/결산월 상이/);
+ h.context.all[0].financial.period=h.context.all[1].financial.period='quarter';
+ assert.deepEqual(Array.from(h.run('compareLabels(all)')),['2024','2024.03','2025','2025.03']);
+});
+test('unverified debt job does not discard the financial series',async()=>{
+ const h=harness();
+ h.context.api=async path=>{h.calls.push(path);return {period:'annual',rows:[{year:2025,values:{revenue:3e8}}]}};
+ h.run("v2PrepareRequest=async kind=>{if(kind==='debt')throw Error('작업을 찾지 못했습니다');return {status:'completed'}}");
+ const out=await h.run("compareLoad({id:'a',name:'A'},'summary',v2Context(),false)");
+ assert.equal(out.financial.rows[0].values.revenue,3e8);assert.equal(out.risk,undefined);
+ assert.match(out.errors[0],/채무상환 수집 확인 실패/);assert.equal(h.calls.length,1);assert.match(h.calls[0],/financial/);
+});

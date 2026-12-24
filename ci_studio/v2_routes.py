@@ -65,11 +65,12 @@ def financial(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Que
 
 def job_start(tasks,operation,func,*args):
     with db.connection() as conn:
-        old=conn.execute("SELECT id FROM jobs WHERE operation=? AND status='running'",(operation,)).fetchone()
-        if old:return {'job_id':old['id'],'status':'running'}
-        jid=conn.execute("INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)",(db.now(),operation,'running','{}')).lastrowid
+        old=conn.execute("SELECT id,started_at FROM jobs WHERE operation=? AND status='running'",(operation,)).fetchone()
+        if old:return {'job_id':old['id'],'status':'running','operation':operation,'started_at':old['started_at']}
+        started_at=db.now()
+        jid=conn.execute("INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)",(started_at,operation,'running','{}')).lastrowid
     tasks.add_task(job_run,jid,func,*args)
-    return {'job_id':jid,'status':'running'}
+    return {'job_id':jid,'status':'running','operation':operation,'started_at':started_at}
 
 async def job_run(jid,func,*args):
     try:
@@ -507,9 +508,9 @@ async def prepare(kind:Literal['financial','market','business','narrative','staf
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
     operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v2' if kind=='ownership' else ' debt-v3' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
     with db.connection() as conn:
-        existing=conn.execute("SELECT id,status,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
+        existing=conn.execute("SELECT id,status,started_at,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:
-        if existing['status']=='running':return {'job_id':existing['id'],'status':'running'}
+        if existing['status']=='running':return {'job_id':existing['id'],'status':'running','operation':operation,'started_at':existing['started_at']}
         if not refresh and existing['finished_at']:
             finished=datetime.fromisoformat(existing['finished_at'].replace('Z','+00:00'))
             if finished.tzinfo is None:finished=finished.replace(tzinfo=timezone.utc)

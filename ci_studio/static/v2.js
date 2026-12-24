@@ -62,7 +62,7 @@ function v2Chart(labels,series,title,kind='line'){
  const barSeries=series.filter((s,i)=>kind==='stack'||kind==='bar'&&s.unit===units[0]);
  const stacks={};
  series.forEach((s,j)=>{const color=s.color||colors[j%colors.length],isBar=barSeries.includes(s);let path='',open=false;
-  s.values.forEach((v,i)=>{if(v==null||!Number.isFinite(v)){open=false;return}const titleText=esc(s.name+' '+labels[i]+': '+num(v,2)+' '+s.unit);
+  s.values.forEach((v,i)=>{if(v==null||!Number.isFinite(v)){open=false;return}const titleText=esc(s.name+' '+(s.pointLabels?.[i]||labels[i])+': '+num(v,2)+' '+s.unit);
    if(isBar){const k=s.unit+':'+i+':'+(v>=0?'+':'-'),base=kind==='stack'?(stacks[k]||0):0; if(kind==='stack')stacks[k]=base+v;const bw=Math.min(32,step*.76/(kind==='stack'?1:barSeries.length)),offset=kind==='stack'?0:(barSeries.indexOf(s)-(barSeries.length-1)/2)*bw;
     p.push('<rect x="'+(x(i)+offset-bw/2)+'" y="'+Math.min(y(base,s.unit),y(base+v,s.unit))+'" width="'+Math.max(1,bw-1)+'" height="'+Math.max(.5,Math.abs(y(base,s.unit)-y(base+v,s.unit)))+'" fill="'+color+'"><title>'+titleText+'</title></rect>');
    }else{path+=(open&&!s.breaks?.[i]?'L':'M')+x(i)+' '+y(v,s.unit)+' ';open=true;p.push('<circle cx="'+x(i)+'" cy="'+y(v,s.unit)+'" r="3" fill="'+color+'"><title>'+titleText+'</title></circle>')}
@@ -350,7 +350,8 @@ function v2PrepareRequest(kind,context,refresh=false){
  const entry={kind,status:'starting',finished:0};v2State.prepared.set(key,entry);
  entry.promise=(async()=>{
   try{
-   const response=await api('/api/v2/prepare/'+kind+(refresh?'?refresh=true':''),context);
+   const path='/api/v2/prepare/'+kind;
+   let response=await api(path+(refresh?'?refresh=true':''),context),recoveries=0;
    entry.status=response.status;entry.detail=response.detail;
    const deadline=Date.now()+20*60*1000;
    // A job remains pending until the server confirms a terminal result. Never
@@ -359,7 +360,20 @@ function v2PrepareRequest(kind,context,refresh=false){
     if(!response.job_id)throw Error('수집 작업 번호를 확인하지 못했습니다.');
     if(Date.now()>deadline)throw Error('수집이 계속 진행 중입니다. 다시 확인하면 기존 작업에 연결합니다.');
     await new Promise(resolve=>setTimeout(resolve,3500));
-    const job=await api('/api/jobs/'+response.job_id);entry.status=job.status;entry.detail=job.detail;
+    try{
+     const job=await api('/api/jobs/'+response.job_id);
+     if((response.operation&&job.operation!==response.operation)||(response.started_at&&job.started_at!==response.started_at)){
+      const error=Error('수집 작업이 교체되었습니다.');error.status=404;throw error;
+     }
+     entry.status=job.status;entry.detail=job.detail;
+    }catch(error){
+     if(error.status!==404||recoveries>=2)throw error;
+     // A redeploy can erase ephemeral job IDs or reuse an old number.
+     // Reconnect by the original collection context, never trust another job.
+     recoveries++;
+     response=await api(path,context);
+     entry.status=response.status;entry.detail=response.detail;
+    }
    }
    if(!['completed','failed','partial','partial_or_pending'].includes(entry.status))throw Error('수집 완료 여부를 확인하지 못했습니다.');
    entry.finished=Date.now();return entry;

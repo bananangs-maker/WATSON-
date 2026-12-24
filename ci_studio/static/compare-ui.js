@@ -46,7 +46,8 @@ function compareKey(companies,tab,context=v2Context()){return JSON.stringify([co
 function compareTypes(tab){return tab==='business'?['business','staff']:tab==='valuation'?['market']:tab==='summary'?['financial','debt']:['financial']}
 async function compareLoad(company,tab,context,refresh){
  const tasks=compareTypes(tab);
- const errors=[];
+ const errors=[],unverified=new Set();
+ const names={financial:'재무정보',debt:'채무상환',market:'시세',business:'사업정보',staff:'임직원','staff-financial':'별도 재무정보'};
  // Each company uses the identical chosen scope, period and cutoff. Staff are
  // legally-company-level, so their productivity denominator is separately OFS.
  const staff={...context,scope:'OFS',period:context.period==='annual'?'annual':'ytd'};
@@ -54,17 +55,20 @@ async function compareLoad(company,tab,context,refresh){
  if(tab==='business'&&context.scope==='OFS'&&!['annual','ytd'].includes(context.period))tasks.push('staff-financial');
  if(!context.demo){
   const jobs=await Promise.allSettled(tasks.map(kind=>v2PrepareRequest(kind==='staff-financial'?'financial':kind,kind==='staff-financial'||kind==='staff'?staff:context,refresh)));
-  jobs.forEach((r,i)=>{if(r.status==='rejected')errors.push(tasks[i]+' 확인 실패: '+r.reason.message);else if(r.value.status!=='completed')errors.push(tasks[i]+' 일부 미확인')});
-  // Do not publish incomplete results when the job status itself is unverified.
-  if(jobs.some(r=>r.status==='rejected'))throw Error(company.name+' 자료 수집 완료 여부를 확인하지 못했습니다.');
+  jobs.forEach((r,i)=>{
+   const kind=tasks[i],name=names[kind]||kind;
+   if(r.status==='rejected'){unverified.add(kind);errors.push(name+' 수집 확인 실패: '+r.reason.message)}
+   else if(r.value.status!=='completed')errors.push(name+' 일부 미확인'+(r.value.detail?.errors?.length?': '+r.value.detail.errors.join(' · '):''));
+  });
+  // Failures are isolated by source; confirmed independent jobs remain visible.
  }
  const id=encodeURIComponent(company.id),q=compareQuery(context);
  const out={company,errors};
- const get=async(key,path)=>{try{out[key]=await api(path)}catch(e){errors.push(key+' 조회 실패: '+e.message)}};
+ const get=async(key,path,kind)=>{if(unverified.has(kind))return;try{out[key]=await api(path)}catch(e){errors.push((names[kind]||key)+' 조회 실패: '+e.message)}};
  if(tab==='business'){
-  await Promise.all([get('business','/api/v2/business/'+id+'?'+q),get('staff','/api/v2/disclosures/'+id+'?'+compareQuery(staff)),get('staffFinancial','/api/v2/financial/'+id+'?'+compareQuery(staff))]);
+  await Promise.all([get('business','/api/v2/business/'+id+'?'+q,'business'),get('staff','/api/v2/disclosures/'+id+'?'+compareQuery(staff),'staff'),get('staffFinancial','/api/v2/financial/'+id+'?'+compareQuery(staff),tasks.includes('staff-financial')?'staff-financial':'business')]);
  }else{
-  await Promise.all([get('financial','/api/v2/financial/'+id+'?'+q),...(tab==='summary'?[get('risk','/api/risk/'+id+'?'+q)]:[])]);
+  await Promise.all([get('financial','/api/v2/financial/'+id+'?'+q,tab==='valuation'?'market':'financial'),...(tab==='summary'?[get('risk','/api/risk/'+id+'?'+q,'debt')]:[])]);
  }
  return out;
 }
@@ -72,14 +76,20 @@ function compareBasis(c){
  const period=filingPeriods[c.period]||c.period;
  return c.start_year+'~'+c.year+'년 · '+period+(c.period==='annual'?'':' · '+c.quarter+'Q')+' · '+(c.scope==='CFS'?'연결':'별도')+' · 공개 기준 '+c.as_of;
 }
-function compareLabels(all){return [...new Set(all.flatMap(item=>(item.financial?.rows||[]).map(r=>r.label)))].sort((a,b)=>a.localeCompare(b))}
-function compareFinancialRow(item,label){return item.financial?.rows.find(r=>r.label===label)}
+function comparePeriodKey(item,row){return item.financial?.period==='annual'?String(row.year??String(row.label).slice(0,4)):row.label}
+function compareLabels(all){return [...new Set(all.flatMap(item=>(item.financial?.rows||[]).map(r=>comparePeriodKey(item,r))))].sort((a,b)=>a.localeCompare(b))}
+function compareFinancialRow(item,label){return item.financial?.rows.find(r=>comparePeriodKey(item,r)===label)}
+function compareFiscalMonths(item){return [...new Set((item.financial?.rows||[]).filter(r=>Object.values(r.values||{}).some(Number.isFinite)).map(r=>Number(r.date?.slice(5,7))).filter(m=>m>=1&&m<=12))].sort((a,b)=>a-b)}
+function compareMixedFiscal(all){const annual=all.filter(i=>i.financial?.period==='annual');return new Set(annual.flatMap(compareFiscalMonths)).size>1}
+function compareSeriesName(item,mixed){const months=compareFiscalMonths(item);return item.company.name+(mixed&&months.length?' · '+months.join('/')+'월 결산':'')}
+
 function compareMetadata(all,key){return all.find(item=>item.financial?.metrics?.[key])?.financial.metrics[key]||{label:key,unit:''}}
 function compareFormat(v,unit){if(v==null||!Number.isFinite(v))return '—';return num(unit==='원'?v/1e8:v,2)+(unit==='원'?'억원':unit==='원/주'?'원/주':unit==='%'?'%':unit?' '+unit:'')}
 function compareMetricValue(item,label,key){return compareFinancialRow(item,label)?.values?.[key]??null}
 function compareMetricLines(all,key,labels,common=false){
  const meta=compareMetadata(all,key);
- return all.map(item=>({name:item.company.name,unit:v2Units(meta.unit),values:labels.map(label=>{
+ const mixed=compareMixedFiscal(all);
+ return all.map(item=>({name:compareSeriesName(item,mixed),unit:v2Units(meta.unit),pointLabels:labels.map(label=>compareFinancialRow(item,label)?.date||label),values:labels.map(label=>{
   if(common&&!all.every(x=>Number.isFinite(compareMetricValue(x,label,key))))return null;
   const v=compareMetricValue(item,label,key);return Number.isFinite(v)?v2Display(v,meta.unit):null;
  }),breaks:labels.map(label=>Boolean(compareFinancialRow(item,label)?.transitions?.[key]))}));
@@ -96,9 +106,9 @@ function compareCell(item,row,key,unit){
  return esc(compareFormat(v,unit));
 }
 function compareFinancialTable(all,keys,label){
- return table(['항목',...all.map(item=>item.company.name)],keys.map(key=>{
+ return table(['항목',...all.map(item=>item.company.name)],[['실제 공시 기준일',...all.map(item=>esc(compareFinancialRow(item,label)?.date||'—'))],...keys.map(key=>{
   const meta=compareMetadata(all,key);return [esc(meta.label),...all.map(item=>compareCell(item,compareFinancialRow(item,label),key,meta.unit))];
- }),true);
+ })],true);
 }
 function compareMetricView(all,tab){
  const keys=(COMPARE_METRICS[tab]||[]).filter(key=>all.some(item=>item.financial?.metrics?.[key]));
@@ -110,7 +120,8 @@ function compareMetricView(all,tab){
  const first=[...new Set([active,...keys.filter(k=>k!==active)])].slice(0,4);
  const controls='<div class="compare-metric-tools"><label>추이 지표<select id="compare-metric">'+keys.map(key=>'<option value="'+esc(key)+'" '+(key===active?'selected':'')+'>'+esc(compareMetadata(all,key).label)+'</option>').join('')+'</select></label><label class="check"><input type="checkbox" id="compare-common" '+(compareState.common?'checked':'')+'>공통 확인 기간만 표시</label></div>';
  const detailId='compare-metric-charts';
- return panel('기간별 추이',controls+'<div id="'+detailId+'" class="v2-grid">'+first.map(key=>compareMetricGraph(all,key,compareState.common)).join('')+'</div>')+
+ const fiscal=compareMixedFiscal(all)?'<div class="compare-basis">결산월 상이 · 같은 결산연도의 연간 실적 비교 (기준일은 기업별로 다름)</div>':'';
+ return panel('기간별 추이',fiscal+controls+'<div id="'+detailId+'" class="v2-grid">'+first.map(key=>compareMetricGraph(all,key,compareState.common)).join('')+'</div>')+
  panel('기간별 지표 대조', '<div class="compare-metric-tools"><label>상세 기간<select id="compare-period">'+labels.map(label=>'<option '+(label===last?'selected':'')+'>'+esc(label)+'</option>').join('')+'</select></label></div><div id="compare-metric-table">'+compareFinancialTable(all,keys,last)+'</div>')+
  '<details class="panel v2-proof"><summary>기업별 재무 공시 근거</summary><div class="panel-body">'+all.map(item=>'<h3>'+esc(item.company.name)+'</h3>'+[...new Set((item.financial?.rows||[]).flatMap(r=>r.source_ids||[]))].map(sourceBtn).join(' ')).join('')+'</div></details>';
 }
@@ -223,7 +234,7 @@ async function comparePage(refresh=false){
  if(state.route!=='compare'||compareKey(compareCompanies(),compareState.tab)!==key)return html;
  compareState.data={all,tab,key,base};
  const issues=all.filter(item=>item.errors.length);
- if(issues.length)html+='<details class="panel v2-proof"><summary>일부 비교 자료 미확인</summary><div class="panel-body">'+issues.map(item=>'<p>'+esc(item.company.name+': '+item.errors.join(' · '))+'</p>').join('')+'</div></details>';
+ if(issues.length)html+='<details class="panel v2-proof"><summary>자료 확인 필요: '+esc(issues.map(i=>i.company.name).join(', '))+'</summary><div class="panel-body">'+issues.map(item=>'<p>'+esc(item.company.name+': '+item.errors.join(' · '))+'</p>').join('')+'</div></details>';
  if(tab==='business')html+=compareBusiness(all,base);
  else {if(tab==='summary')html+=compareRisk(all);html+=compareMetricView(all,tab);if(tab==='valuation')html+=compareValuationSources(all)}
  // Legacy audit-grade annual benchmarking remains available for report creation.

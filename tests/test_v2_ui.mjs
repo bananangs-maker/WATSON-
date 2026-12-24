@@ -73,7 +73,7 @@ function preparationHarness(){
  vm.runInContext("v2State.tabs['v2-business']='업황'; v2Shell=()=>'<nav>tabs</nav>';v2Page=async(status)=>'<nav>tabs</nav>'+status+'<section>결과 미확인</section>'",vmContext);
  const run=(src)=>vm.runInContext(src,vmContext);
  const tick=()=>new Promise(resolve=>setImmediate(resolve));
- const answer=async(path,result,fail=false)=>{const i=waiters.findIndex(w=>w.path===path);assert.ok(i>=0,'pending '+path);const w=waiters.splice(i,1)[0];fail?w.reject(Error(result)):w.resolve(result);await tick()};
+ const answer=async(path,result,fail=false)=>{const i=waiters.findIndex(w=>w.path===path);assert.ok(i>=0,'pending '+path);const w=waiters.splice(i,1)[0];fail?w.reject(result instanceof Error?result:Error(result)):w.resolve(result);await tick()};
  return {state,main,progress,calls,run,tick,answer,async pulse(){const timer=timers.shift();assert.ok(timer);timer();await tick()}};
 }
 test('industry renders no result or unconfirmed panel before the actual collection completes',async()=>{
@@ -230,4 +230,21 @@ test('real business and geography pie charts render legends without undefined va
  assert.match(svg,/제품 A/);assert.match(svg,/75%/);assert.match(svg,/제품 B/);assert.match(svg,/25%/);
  const markup=js("v2BusinessGroup({business:[{key:'geography',label:'지역별 매출',years:[{year:2025,rows:[{name:'국내',revenue:{value:750000000},share:75},{name:'해외',revenue:{value:250000000},share:25}],joined:false,total:{value:1000000000}}]}],evidence:{}},'geography')");
  assert.match(markup,/지역별 매출 매출액 비중/);assert.match(markup,/국내/);assert.match(markup,/해외/);
+});
+
+test('missing job after redeploy is reconnected using its original context',async()=>{
+ const h=preparationHarness(),render=h.run('render()');
+ await h.answer('/api/v2/prepare/industry',{status:'running',job_id:8,operation:'original',started_at:'one'});
+ await h.pulse();
+ const lost=Error('수집 작업을 찾지 못했습니다');lost.status=404;
+ await h.answer('/api/jobs/8',lost,true);
+ await h.answer('/api/v2/prepare/industry',{status:'running',job_id:9,operation:'original',started_at:'two'});
+ assert.doesNotMatch(h.main.innerHTML,/미확인/);
+ await h.pulse();
+ // Reused numeric ID must not accept an unrelated completed job.
+ await h.answer('/api/jobs/9',{status:'completed',operation:'other',started_at:'two'});
+ await h.answer('/api/v2/prepare/industry',{status:'completed',job_id:10});
+ await render;
+ assert.match(h.main.innerHTML,/결과 미확인/);assert.equal(h.progress.active.size,0);
+ assert.deepEqual(h.calls.filter(c=>c.path==='/api/v2/prepare/industry').map(c=>c.body),[h.calls[0].body,h.calls[0].body,h.calls[0].body]);
 });
