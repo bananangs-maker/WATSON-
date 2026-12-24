@@ -29,6 +29,44 @@ class BusinessBreakdownTests(unittest.TestCase):
         self.assertEqual(evidence[result['rows'][0]['profit']['evidence_ids'][0]]['raw'], '12')
         self.assertFalse(select_breakdown(options, 'segment', 2025, totals[2025] | {'revenue': 115e6})['reconciled'])
 
+    def test_crossed_segment_region_and_country_tables(self):
+        source = """<h2>영업부문별 정보</h2><p>당기 (단위: 천원)</p>
+        <table><thead><tr><th></th><th colspan="5">지역</th><th>지역합계</th></tr>
+        <tr><th></th><th colspan="3">국내지역</th><th colspan="2">해외지역</th><th>지역합계</th></tr>
+        <tr><th></th><th colspan="2">부문</th><th>부문합계</th><th>부문</th><th>부문합계</th><th>지역합계</th></tr>
+        <tr><th></th><th>전자재료</th><th>기타</th><th>부문합계</th><th>전자재료</th><th>부문합계</th><th>합계</th></tr></thead>
+        <tr><td>고객과의 계약에서 생기는 수익</td><td>80</td><td>0</td><td>80</td><td>20</td><td>20</td><td>100</td></tr></table>
+        <p>당기 (단위: 천원)</p><table><thead><tr><th></th><th colspan="3">지역</th><th>지역합계</th></tr>
+        <tr><th></th><th>본사소재지국가</th><th colspan="2">외국</th><th>지역합계</th></tr>
+        <tr><th></th><th></th><th>중국</th><th>미국</th><th></th></tr></thead>
+        <tr><td>고객과의 계약에서 생기는 수익</td><td>80</td><td>12</td><td>8</td><td>100</td></tr></table>"""
+        candidates = business_candidates(notes(source), 2025)
+        totals = {'revenue': 100000, 'operating_profit': None}
+        segment = select_breakdown(candidates, 'segment', 2025, totals)
+        geography = select_breakdown(candidates, 'geography', 2025, totals)
+        self.assertTrue(segment['reconciled'])
+        self.assertTrue(geography['reconciled'])
+        self.assertEqual({k: v['value'] for k, v in segment['revenue'].items()},
+                         {'국내지역 · 전자재료': 80000, '국내지역 · 기타': 0, '해외지역 · 전자재료': 20000})
+        self.assertEqual({k: v['value'] for k, v in geography['revenue'].items()},
+                         {'본사소재지국가': 80000, '중국': 12000, '미국': 8000})
+
+    def test_crossed_interim_uses_cumulative_only(self):
+        source = """<h2>영업부문별 정보</h2><p>당분기 (단위: 천원)</p>
+        <table><thead><tr><th></th><th colspan="8">지역</th><th colspan="2">지역합계</th></tr>
+        <tr><th></th><th colspan="4">국내지역</th><th colspan="4">해외지역</th><th colspan="2">지역합계</th></tr>
+        <tr><th></th><th colspan="2">부문</th><th colspan="2">부문합계</th><th colspan="2">부문</th><th colspan="2">부문합계</th><th colspan="2">지역합계</th></tr>
+        <tr><th></th><th colspan="2">전자재료</th><th colspan="2">부문합계</th><th colspan="2">전자재료</th><th colspan="2">부문합계</th><th colspan="2">합계</th></tr>
+        <tr><th></th>""" + '<th>3개월</th><th>누적</th>' * 5 + """</tr></thead>
+        <tr><td>고객과의 계약에서 생기는 수익</td><td>30</td><td>80</td><td>30</td><td>80</td><td>10</td><td>20</td><td>10</td><td>20</td><td>40</td><td>100</td></tr></table>"""
+        candidates = business_candidates(notes(source), 2026)
+        totals = {'revenue': 100000, 'operating_profit': None}
+        segment = select_breakdown(candidates, 'segment', 2026, totals)
+        self.assertTrue(segment['reconciled'])
+        self.assertEqual(segment['revenue']['국내지역 · 전자재료']['value'], 80000)
+        self.assertEqual(segment['revenue']['해외지역 · 전자재료']['value'], 20000)
+        self.assertEqual(segment['total']['value'], 100000)
+
     def test_recast_previous_period_with_new_geography_basis(self):
         def source(basis, current, previous):
             return f"""<h2>지역별 매출</h2><p>{basis} 기준으로 분류합니다. (단위 : 백만원)</p>

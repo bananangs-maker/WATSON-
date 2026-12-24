@@ -19,9 +19,11 @@ def account(text):
 
 
 MONEY_UNIT = re.compile(r'단위\s*[:：]\s*(백만원|천원|억원|원)(?![가-힣])')
-TOTAL = re.compile(r'^(?:기업전체총계(?:합계)?|연결(?:합계|조정후)|지역합계|제품과용역합계|합계|총계|계)$')
+TOTAL = re.compile(r'^(?:기업전체총계(?:합계)?|연결(?:합계|조정후)|지역합계|제품과용역합계|합계|총합계|총계|계)$')
 REVENUE = {'매출', '매출액', '수익(매출액)', '매출액(수익)', '순매출액', '영업수익',
-           '외부고객으로부터의수익', '외부고객에대한매출액', '외부고객매출액', '외부매출액', '외부매출'}
+           '외부고객으로부터의수익', '외부고객에대한매출액', '외부고객매출액', '외부매출액', '외부매출',
+           '고객과의계약에서생기는수익', '고객과의계약에서발생하는수익', '고객과의계약으로부터의수익'}
+EXTERNAL_REVENUE = {x for x in REVENUE if x.startswith(('외부','고객과의계약'))}
 PROFIT = {'영업이익', '영업이익(손실)', '영업손익', '영업손실', '영업손실(이익)'}
 GEO = re.compile(r'지역별|지역에대한|지리적|국가별|^지역$')
 SEGMENT = re.compile(r'영업부문|보고부문|사업부문|부문별보고|부문정보|제품별|품목별')
@@ -113,14 +115,123 @@ def region_basis(note):
     return '집계 기준 미확인'
 
 
+def hierarchical_revenue_candidates(note, year):
+    """Extract explicit external revenue from crossed region/segment headers.
+
+    Use the full header path rather than the final cell name alone. Region
+    subtotals and country leaves are different views of the same revenue;
+    never count both. For interim tables select cumulative columns, and never
+    fill empty published cells with zero.
+    """
+    grouped = defaultdict(list)
+    for table, grid, h, col, y, headers, unit in table_columns(note, year):
+        if not unit or not headers or '%' in ''.join(headers):
+            continue
+        if any(x in ('3개월','당분기3개월','전분기3개월') or re.fullmatch(r'당?분기\(3개월\)',x) for x in headers):
+            continue
+        path = [x for x in headers if x not in ('누적','당분기','전분기','당반기','전반기','당기','전기','기간')]
+        if not path:
+            continue
+        key=(table['locator'],y)
+        grouped[key].append((table,grid,h,col,path,unit))
+    output={};handled=set()
+    for (locator,y),cols in grouped.items():
+        table,grid,h,_,_,unit=cols[0]
+        paths=[c[4] for c in cols]
+        if not any('지역' in p for p in paths):
+            continue
+        # Only the rows explicitly describing outside-customer revenue.
+        # Generic sales and internal transactions remain in the older parser.
+        revrows=[i for i in range(h,len(grid)) if grid[i] and account(grid[i][0]) in EXTERNAL_REVENUE]
+        if len(revrows)!=1:
+            continue
+        i=revrows[0]
+        totals={};leaves={};subtotals={};invalid=False
+        crossed=any('부문' in p for p in paths)
+        # The full enterprise/segment/intersegment cube is not the external-
+        # customer table. Do not infer external totals by adding gross data.
+        if any(any(ADJUSTMENT.search(t) or t=='부문간수익' for t in p) for p in paths):
+            continue
+        for _,g,_,col,path,colunit in cols:
+            if colunit!=unit or col>=len(g[i]):
+                invalid=True;break
+            cell=note_cell(note,table,g,i,col,y,unit)
+            if cell is None:
+                if g[i][col].strip() not in ('','-','–','—','−'):
+                    invalid=True;break
+                continue
+            last=path[-1]
+            if TOTAL.fullmatch(last):
+                # A country subtotal can itself have a parent. Keep only the
+                # explicitly identified final region/overall total.
+                if last not in ('지역합계','합계','총합계','총계','계','기업전체총계','기업전체총계합계','연결합계','연결조정후'):
+                    continue
+                if totals:
+                    invalid=True;break
+                totals['합계']=cell
+                continue
+            if crossed:
+                if '지역' not in path or len(path)<3:
+                    invalid=True;break
+                parent=path[path.index('지역')+1]
+                if last=='부문합계':
+                    if parent in subtotals:invalid=True;break
+                    subtotals[parent]=cell
+                    continue
+                if '부문' not in path or parent in ('부문','지역합계','지역'):
+                    invalid=True;break
+                name=' · '.join((parent,last))
+            else:
+                if '지역' not in path:
+                    invalid=True;break
+                # Leaf country names derive from the original header; a
+                # separate "외국" subtotal is not a country.
+                if last in ('외국합계','해외합계','외국','해외') and len(path)>2:
+                    continue
+                name=last
+            if name in leaves:
+                invalid=True;break
+            leaves[name]=cell
+        if invalid or not totals or not leaves:
+            continue
+        total=totals['합계']
+        if not close_amount(sum(c['value'] for c in leaves.values()),total['value'],[total,*leaves.values()]):
+            continue
+        if crossed:
+            if subtotals:
+                # If published, each region subtotal must also reconcile.
+                parents=set(n.split(' · ',1)[0] for n in leaves)
+                if set(subtotals)!=parents or any(not close_amount(sum(c['value'] for n,c in leaves.items() if n.split(' · ',1)[0]==p),s['value'],[s,*[c for n,c in leaves.items() if n.split(' · ',1)[0]==p]]) for p,s in subtotals.items()):
+                    continue
+            output[('segment',y,note['document_id'],locator,'공시 영업부문')]={
+                'revenue':totals|leaves,'specificity':1}
+            if subtotals and close_amount(sum(c['value'] for c in subtotals.values()),total['value'],[total,*subtotals.values()]):
+                output[('geography',y,note['document_id'],locator,region_basis(note))]={
+                    'revenue':totals|subtotals,'specificity':1}
+        else:
+            output[('geography',y,note['document_id'],locator,region_basis(note))]={
+                'revenue':totals|leaves,'specificity':2 if any(len(p)>=3 and p[-2] in ('외국','해외','해외지역') for p in paths) else 1}
+        handled.add(locator)
+    return output,handled
+
+
 def business_candidates(notes, year):
     tables = defaultdict(lambda: defaultdict(dict))
     for note in notes:
+        hier,handled=hierarchical_revenue_candidates(note,year)
+        tables.update(hier)
         for table, grid, h, col, y, headers, unit in table_columns(note, year):
+            if table['locator'] in handled:
+                continue
             if not unit or any('%' in label for label in headers):
                 continue
             title = clean(note['title'])
             context = clean(table['context'])
+            # Mixed quarter/YTD columns repeat the same label; use the
+            # explicitly cumulative amount for the downstream YTD comparison.
+            if any(x in ('3개월','당분기3개월','전분기3개월') for x in headers):
+                continue
+            headers=[x for x in headers if x not in ('누적','당분기','전분기','당반기','전반기')]
             last = headers[-1] if headers else ''
             matches = [account(grid[i][0]) for i in range(h, len(grid)) if grid[i] and grid[i][0]]
             region = any(GEO.search(token) for token in [*headers, context, title])
@@ -142,7 +253,7 @@ def business_candidates(notes, year):
                 basis = region_basis(note)
             else:
                 single = '단일부문' in context or '단일부문' in clean(note['body'])
-                group = 'product' if single or re.search('제품별|품목별|재화및용역|제품과용역', ''.join(headers) + context) else 'segment'
+                group = 'product' if single or re.search('제품별|품목별|재화및용역|제품과용역|주요생산물및용역', ''.join(headers) + context) else 'segment'
                 basis = '재화·용역별 매출' if group == 'product' else '공시 영업부문'
             location = (group, y, note['document_id'], table['locator'], basis)
             # A segment-in-columns table may contain both segment sales and
@@ -205,10 +316,11 @@ def select_breakdown(candidates, group, year, totals):
         gross = '내부거래 조정' in details
         choices.append({'basis': basis, 'total': total, 'revenue': details,
                         'profit': profit_details if profit_ok else {}, 'profit_total': profit_total if profit_ok else None,
-                        'profit_complete': profit_complete, 'gross': gross, 'reconciled': reconciled})
+                        'profit_complete': profit_complete, 'gross': gross, 'reconciled': reconciled,
+                        'specificity':metrics.get('specificity',0)})
     if not choices:
         return None
-    rank = lambda c: (c['reconciled'], c['basis'] != '집계 기준 미확인', bool(c['profit']), -UNITS.get(c['total']['original_unit'],1))
+    rank = lambda c: (c['reconciled'], not c['gross'], c['basis'] != '집계 기준 미확인', c['specificity'], bool(c['profit']), -UNITS.get(c['total']['original_unit'],1))
     best = max(rank(c) for c in choices)
     choices = [c for c in choices if rank(c) == best]
     signatures = {(c['basis'], tuple(sorted((k, v['value']) for k, v in c['revenue'].items())),
