@@ -1,5 +1,5 @@
 """CI Studio v2 endpoints; explicit external collection and conservative cutoffs."""
-import asyncio, json, re, os, hashlib, logging
+import asyncio, json, re, os, hashlib, logging, time
 from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
@@ -75,6 +75,7 @@ def job_start(tasks,operation,func,*args):
     return {'job_id':jid,'status':'running','operation':operation,'started_at':started_at}
 
 async def job_run(jid,func,*args):
+    started=time.monotonic()
     try:
         detail=await asyncio.wait_for(func(*args),timeout=720);status='completed' if not detail.get('errors') else ('partial' if detail.get('collected') else 'failed')
     except asyncio.TimeoutError:detail={'errors':['수집 대기 시간이 초과되었습니다. 기존 저장 자료를 유지하고 다시 확인하십시오.']};status='failed'
@@ -83,6 +84,7 @@ async def job_run(jid,func,*args):
         logging.getLogger(__name__).error('ARGUS job %s failed: %s',jid,type(exc).__name__)
         detail={'errors':['시스템 처리 오류 · '+type(exc).__name__]};status='failed'
     await asyncio.to_thread(db.finish_job,jid,status,detail)
+    logging.getLogger("uvicorn.error").info("ARGUS collection timing job=%s operation=%s status=%s elapsed_ms=%d",jid,getattr(func,"__name__",type(func).__name__),status,round((time.monotonic()-started)*1000))
 
 async def collect_market(ctx,c):
     logger=logging.getLogger(__name__)
@@ -172,8 +174,12 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
     return result
 
 async def collect_disclosures(ctx,c,kind):
+    async with DartClient() as client:
+        return await _collect_disclosures(ctx,c,kind,client)
+
+async def _collect_disclosures(ctx,c,kind,client):
     if not c.get('corp_code'):raise ValueError('공식 기업 고유번호가 없습니다.')
-    client=DartClient();errors=[];count=0
+    errors=[];count=0
     logger=logging.getLogger('uvicorn.error')
     keys=['major_holders','investments','minor_holders'] if kind=='ownership' else list(ENDPOINTS) if kind=='all' else ['employees','executives','executive_pay','unregistered_pay'] if kind=='staff' else STAFF_KINDS.get(kind,[kind])
     with db.connection() as conn:
@@ -349,16 +355,20 @@ def ownership_graph(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:i
     return ownership.build(c,disclosures(cid,as_of,year,quarter,period,start_year,demo,True))
 
 async def collect_narrative(ctx,c):
+    async with DartClient() as client:
+        return await _collect_narrative(ctx,c,client)
+
+async def _collect_narrative(ctx,c,client):
     q=4 if ctx.period=='annual' else ctx.quarter
     cutoff=ctx.as_of.strftime('%Y%m%d')
     with db.connection() as conn:
         docs=db.rows(conn,"SELECT external_id FROM documents WHERE company_id=? AND scope=? AND reference_date=? AND published_at<=? AND provider IN ('OpenDART','DART 공시 버전') ORDER BY published_at DESC,id DESC",(ctx.company_id,ctx.scope,str(v2_analysis.period_end(ctx.year,q)),timestamp(str(ctx.as_of))))
     receipt=next((d['external_id'] for d in docs if re.fullmatch(r'\d{14}',d['external_id']) and d['external_id'][:8]<=cutoff),None)
     if not receipt and c.get('corp_code'):
-        filing=await DartClient().periodic_filing(c['corp_code'],ctx.year,q,cutoff)
+        filing=await client.periodic_filing(c['corp_code'],ctx.year,q,cutoff)
         receipt=filing.get('rcept_no') if filing else None
     if not receipt:raise ValueError('선택 기간 정기보고서 미확인')
-    result=await DartClient().business_sections(ctx.company_id,ctx.year,receipt,ctx.scope,q,BUSINESS_SECTIONS)
+    result=await client.business_sections(ctx.company_id,ctx.year,receipt,ctx.scope,q,BUSINESS_SECTIONS)
     return {'collected':len(result['document_ids']),'errors':result['gaps']}
 
 @router.post('/narrative/collect')
@@ -456,7 +466,11 @@ def prepare_periods(ctx,kind):
     return list(reversed(periods))
 
 async def prepare_filing_data(ctx,kind):
-    client=DartClient();errors=[];count=0;results=[]
+    async with DartClient() as client:
+        return await _prepare_filing_data(ctx,kind,client)
+
+async def _prepare_filing_data(ctx,kind,client):
+    errors=[];count=0;results=[]
     # Prevent simultaneous duplicate syncs while switching views.
     async with PREPARE_LOCK:
         c=store.company(ctx.company_id)
@@ -505,8 +519,12 @@ async def prepare_filing_data(ctx,kind):
     return {'collected':count,'errors':errors,'results':results}
 
 async def collect_production(ctx):
+    async with DartClient() as client:
+        return await _collect_production(ctx,client)
+
+async def _collect_production(ctx,client):
     actual(ctx)
-    client=DartClient();count=0;errors=[]
+    count=0;errors=[]
     logger=logging.getLogger('uvicorn.error')
     # Direct periodic-report discovery; no need to re-collect the financial
     # statements simply to access the manufacturing section.

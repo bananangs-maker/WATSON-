@@ -78,6 +78,32 @@ class DartClient:
         self.client=client
         self.viewer_index={}
         self.refresh=False
+        self._session_active=False
+        self._owned_api=None
+        self._owned_viewer=None
+
+    async def __aenter__(self):
+        # Pools are lazy and scoped to one collection. No global sockets or
+        # extra parallel requests; cached-only collections need no transport.
+        if self._session_active:raise RuntimeError('DART session already active')
+        self._session_active=True
+        return self
+
+    async def __aexit__(self,exc_type,exc,tb):
+        api,viewer=self._owned_api,self._owned_viewer
+        self._session_active=False
+        self._owned_api=self._owned_viewer=None
+        if api is not None:self.client=None
+        try:
+            if api is not None:await api.aclose()
+        finally:
+            if viewer is not None:await viewer.aclose()
+
+    @staticmethod
+    def _transport(timeout):
+        return httpx.AsyncClient(timeout=timeout,follow_redirects=False,
+                                 limits=httpx.Limits(max_connections=1,max_keepalive_connections=1))
+
     async def request(self,endpoint,params=None,binary=False):
         if endpoint not in ALLOWED: raise DartError('허용되지 않은 OpenDART API')
         key=os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')
@@ -105,7 +131,11 @@ class DartClient:
                     db.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',(cachekey,time.time()+3600,json.dumps(data,ensure_ascii=False)))
             client=self.client
             owns=client is None
-            if owns: client=httpx.AsyncClient(timeout=30,follow_redirects=False)
+            if owns:
+                client=self._transport(30)
+                if self._session_active:
+                    self.client=self._owned_api=client
+                    owns=False
             try:
                 attempts=1 if binary else 3
                 for attempt in range(attempts):
@@ -404,7 +434,14 @@ class DartClient:
     async def public_viewer(self,path,params,limit):
         """Read official public HTML on a fixed host without forwarding the API key."""
         async def download():
-            async with httpx.AsyncClient(timeout=20,follow_redirects=False) as client:
+            client=self._owned_viewer
+            owns=client is None
+            if owns:
+                client=self._transport(20)
+                if self._session_active:
+                    self._owned_viewer=client
+                    owns=False
+            try:
                 async with client.stream('GET','https://dart.fss.or.kr'+path,params=params) as response:
                     response.raise_for_status()
                     body=bytearray()
@@ -415,6 +452,8 @@ class DartClient:
                         return body.decode('utf-8-sig')
                     except UnicodeDecodeError:
                         return body.decode('cp949')
+            finally:
+                if owns:await client.aclose()
         try:return await asyncio.wait_for(download(),timeout=30)
         except (httpx.HTTPError,asyncio.TimeoutError,UnicodeDecodeError,ImportError) as exc:
             raise DartError('DART 뷰어의 원문을 받지 못했습니다.') from exc

@@ -41,6 +41,9 @@ def parse_notes(content, default_scope="CFS"):
     text_all=' '.join(root.itertext())
     has_note_sections=bool(re.search(r'재무제표\s*주석',text_all)) or any(
         ''.join(''.join(el.itertext()).split())=='주석' for el in root.xpath('//p|//title'))
+    # Only the note-section detection needs the whole-document text/bytes.
+    del text_all,raw
+    tree=root.getroottree()
     in_notes=not has_note_sections
     active_scope=default_scope
     result=[]; current=None
@@ -65,7 +68,7 @@ def parse_notes(content, default_scope="CFS"):
             title=heading_text
             if not title or len(title)>250: continue
             current={'title':title,'standard_key':standard(title),'body':'','tables':[],
-                     'review_status':'사용자 검토 필요','locator':root.getroottree().getpath(el),'scope':active_scope}
+                     'review_status':'사용자 검토 필요','locator':tree.getpath(el),'scope':active_scope}
             result.append(current)
         elif tag=='p' and not in_table and current is not None:
             text=' '.join(el.itertext()).strip()
@@ -82,7 +85,7 @@ def parse_notes(content, default_scope="CFS"):
             if not table: continue
             if current is None:
                 current={'title':'제목 미식별 표','standard_key':'기타','body':'','tables':[],
-                    'review_status':'사용자 검토 필요','locator':root.getroottree().getpath(el),'scope':active_scope}
+                    'review_status':'사용자 검토 필요','locator':tree.getpath(el),'scope':active_scope}
                 result.append(current)
             nearby=[]
             for sibling in el.itersiblings(preceding=True):
@@ -100,7 +103,7 @@ def parse_notes(content, default_scope="CFS"):
                 if narrative:current['body']+=(narrative+'\n')
             current['tables'].append({'rows':table,'expanded_rows':expanded,'cell_paths':cell_paths,
                 'header_rows':len(el.xpath('./thead/tr')),'context':context,'layout':is_layout,'merged_cells':has_spans,
-                'locator':root.getroottree().getpath(el),
+                'locator':tree.getpath(el),
                 'status':'병합 셀 수동 확인' if has_spans else '표 추출 / 수치 검증 전'})
     return result
 
@@ -115,10 +118,13 @@ def expand_table(el):
             try:rs=max(1,min(100,int(cell.get('rowspan','1'))));cs=max(1,min(100,int(cell.get('colspan','1'))))
             except ValueError:rs=cs=1
             text=' '.join(' '.join(cell.itertext()).split());path=tree.getpath(cell)
+            # Height and width never shrink. Reject the same oversized
+            # expansion *before* allocating its potentially huge cell grid.
+            height=max(height,ri+rs);width=max(width,ci+cs)
+            if height*width>200000:return [],[]
             for r in range(ri,ri+rs):
                 for c in range(ci,ci+cs):grid[(r,c)]=text;paths[(r,c)]=path
-            height=max(height,ri+rs);width=max(width,ci+cs);ci+=cs
-        if height*width>200000:return [],[]
+            ci+=cs
     return ([[grid.get((r,c),'') for c in range(width)] for r in range(height)],
             [[paths.get((r,c),'') for c in range(width)] for r in range(height)])
 

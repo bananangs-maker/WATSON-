@@ -14,7 +14,7 @@ def save_bundle(bundle,demo=False):
         if not company: raise ValueError('등록된 기업을 선택하십시오.')
         if bool(company['demo'])!=demo: raise ValueError('실제/가상 데이터 영역이 일치하지 않습니다.')
         if d['revision_of']:
-            old=db.execute('SELECT * FROM documents WHERE id=?',(d['revision_of'],)).fetchone()
+            old=db.execute('SELECT company_id,scope,published_at FROM documents WHERE id=?',(d['revision_of'],)).fetchone()
             if not old or old['company_id']!=d['company_id'] or old['scope']!=d['scope']:
                 raise ValueError('정정 대상의 기업·범위 불일치')
             if d['published_at']<old['published_at']: raise ValueError('정정일은 원본 공개일 이후여야 합니다.')
@@ -58,29 +58,28 @@ def documents(company_id=None,as_of=None,exclude_news=True,demo=False):
 
 
 def facts(company_id,as_of,scope='CFS',exclude_news=True,demo=False,strict=False):
-    docs=documents(company_id,as_of,exclude_news,demo)
-    if strict:
-        docs=[x for x in docs if x['source_type'] in ('공공기관 공식 데이터','기업 공시')]
-    ids=[x['id'] for x in docs]
-    if not ids: return []
-    placeholders=','.join('?' for _ in ids)
-    sql=f'''SELECT f.*,d.published_at,d.provider,d.title,d.url,d.source_type,d.reference_date
-         FROM facts f JOIN documents d ON d.id=f.document_id
-         WHERE f.document_id IN ({placeholders}) AND f.scope=?'''
-    if strict:sql+=" AND f.state IN ('확인','산출')"
-    with connection() as db: result=rows(db,sql,ids+[scope])
-    return result
+    # Filter the official publication cutoff at the join instead of first
+    # fetching every document's metadata and constructing an unbounded IN list.
+    sql="""SELECT f.*,d.published_at,d.provider,d.title,d.url,d.source_type,d.reference_date
+         FROM facts f JOIN documents d ON d.id=f.document_id JOIN companies c ON c.id=d.company_id
+         WHERE c.demo=? AND d.published_at<=? AND f.scope=?"""
+    args=[int(demo),timestamp(as_of or now()),scope]
+    if company_id:sql+=" AND d.company_id=?";args.append(company_id)
+    if exclude_news:sql+=" AND d.source_type!='언론 보도'"
+    if strict:sql+=" AND d.source_type IN ('공공기관 공식 데이터','기업 공시') AND f.state IN ('확인','산출')"
+    with connection() as db:return rows(db,sql+' ORDER BY f.id',args)
 
 
 def records(company_id,as_of,exclude_news=True,demo=False,scope=None):
-    docs=documents(company_id,as_of,exclude_news,demo)
-    if scope: docs=[x for x in docs if x['scope']==scope]
-    if not docs:return []
-    ids=[x['id'] for x in docs]
+    sql="""SELECT r.*,d.published_at,d.reference_date,d.source_type,d.url,d.title,d.provider,d.scope
+         FROM records r JOIN documents d ON d.id=r.document_id JOIN companies c ON c.id=d.company_id
+         WHERE c.demo=? AND d.published_at<=?"""
+    args=[int(demo),timestamp(as_of or now())]
+    if company_id:sql+=" AND d.company_id=?";args.append(company_id)
+    if exclude_news:sql+=" AND d.source_type!='언론 보도'"
+    if scope:sql+=' AND d.scope=?';args.append(scope)
     with connection() as db:
-        allrows=rows(db,f'''SELECT r.*,d.published_at,d.reference_date,d.source_type,d.url,d.title,d.provider,d.scope
-             FROM records r JOIN documents d ON d.id=r.document_id
-             WHERE r.document_id IN ({','.join('?' for _ in ids)}) ORDER BY d.published_at,r.id''',ids)
+        allrows=rows(db,sql+' ORDER BY d.published_at,r.id',args)
     # Append-only revisions: same category/key replaced only when publicly available.
     latest={}
     for r in allrows:

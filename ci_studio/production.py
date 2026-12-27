@@ -234,19 +234,26 @@ def series(cid,as_of,year,quarter,period,scope,start_year,demo=False):
     evidence={};snapshots={}
     endq=4 if period=='annual' else quarter
     with db.connection() as conn:
-        docs=db.rows(conn,"SELECT id,external_id,reference_date,published_at,url,content FROM documents WHERE company_id=? AND provider='DART 사업보고서' AND scope=? AND demo=? AND published_at<=? AND external_id LIKE ? ORDER BY published_at,id",
-            (cid,scope,int(demo),timestamp(str(as_of)),'%:business:'+SECTION))
-    for doc in docs:
-        d=date.fromisoformat(doc['reference_date']);q=(d.month+2)//3
-        if not start_year<=d.year<=year or (d.year,q)>(year,endq) or d>as_of:continue
-        if period=='annual' and q!=4:continue
-        snapshots[d.year,q]=doc
-    points=[]
-    for y in range(start_year,year+1):
-        for q in ([4] if period=='annual' else range(1,5)):
-            if (y,q)>(year,endq) or period_end(y,q)>as_of:continue
-            doc=snapshots.get((y,q))
-            values=extract(read_source(doc,scope),y,q,scope,evidence) if doc else []
-            points.append({'year':str(y) if period=='annual' else f'{y}.{q*3:02d}',
-                'date':str(period_end(y,q)),'quarter':q,'production':values,'collected':bool(doc)})
+        # Select the same latest publicly available revision per period
+        # using metadata first. Read one chosen raw body at a time.
+        conn.execute('BEGIN')
+        docs=db.rows(conn,"SELECT id,external_id,reference_date,published_at,url FROM documents WHERE company_id=? AND provider='DART 사업보고서' AND scope=? AND demo=? AND published_at<=? AND external_id LIKE ? AND reference_date>=? AND reference_date<=? ORDER BY published_at,id",
+            (cid,scope,int(demo),timestamp(str(as_of)),'%:business:'+SECTION,f'{start_year}-01-01',str(min(as_of,period_end(year,endq)))))
+        for doc in docs:
+            d=date.fromisoformat(doc['reference_date']);q=(d.month+2)//3
+            if not start_year<=d.year<=year or (d.year,q)>(year,endq) or d>as_of:continue
+            if period=='annual' and q!=4:continue
+            snapshots[d.year,q]=doc
+        points=[]
+        for y in range(start_year,year+1):
+            for q in ([4] if period=='annual' else range(1,5)):
+                if (y,q)>(year,endq) or period_end(y,q)>as_of:continue
+                doc=snapshots.get((y,q))
+                values=[]
+                if doc:
+                    body=conn.execute('SELECT content FROM documents WHERE id=?',(doc['id'],)).fetchone()[0]
+                    values=extract(read_source(doc|{'content':body},scope),y,q,scope,evidence)
+                    del body
+                points.append({'year':str(y) if period=='annual' else f'{y}.{q*3:02d}',
+                    'date':str(period_end(y,q)),'quarter':q,'production':values,'collected':bool(doc)})
     return {'points':points,'evidence':evidence,'basis':'연간 공시 기준' if period=='annual' else '각 정기보고서 공시 기간 기준 (누적·개별 기간 원문 기준)'}

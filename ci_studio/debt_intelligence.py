@@ -231,10 +231,18 @@ def source(doc):
     return {'source_id':doc['id'],'url':doc['url'],'receipt':doc['external_id'].split(':')[0],
             'published_on':doc['published_at'][:10],'reference_date':doc['reference_date']}
 
-def stored(cid,cutoff):
+def stored(cid,cutoff,*,include_content=True,provider=None):
+    # Stream original filings, rather than materializing all large bodies
+    # at once. Metadata-only collection checks never need to read raw text.
+    fields='id,provider,title,url,external_id,reference_date,published_at'
+    if include_content:fields+=',content'
+    sql=f"SELECT {fields} FROM documents WHERE company_id=? AND scope='OFS' AND source_type='기업 공시' AND published_at<=? AND provider IN (?,?,?)"
+    args=[cid,timestamp(str(cutoff)),INVENTORY,TERMS,NOTICE]
+    if provider is not None:
+        sql+=' AND provider=?';args.append(provider)
     with db.connection() as conn:
-        return db.rows(conn,"SELECT id,provider,title,url,external_id,reference_date,published_at,content FROM documents WHERE company_id=? AND scope='OFS' AND source_type='기업 공시' AND published_at<=? AND provider IN (?,?,?) ORDER BY published_at,id",
-                       (cid,timestamp(str(cutoff)),INVENTORY,TERMS,NOTICE))
+        for row in conn.execute(sql+' ORDER BY published_at,id',args):
+            yield dict(row)
 
 def cash_snapshot(cid,cutoff,demo=False,scope='OFS'):
     fin=store.financials(cid,str(cutoff),scope,True,demo,True)
@@ -440,11 +448,15 @@ async def filing_body(client,receipt,headings=()):
     raise DartError('채무 관련 공시 원문 미확보')
 
 async def collect(cid,cutoff):
-    client=DartClient();c=store.company(cid);errors=[];count=0
+    async with DartClient() as client:
+        return await _collect(cid,cutoff,client)
+
+async def _collect(cid,cutoff,client):
+    c=store.company(cid);errors=[];count=0
     if not c.get('corp_code'):
         await client.ensure_catalog();c=store.company(cid)
     if not c.get('corp_code'):raise DartError('기업 고유번호 미확인')
-    existing={(d['provider'],d['external_id']) for d in stored(cid,cutoff)}
+    existing={(d['provider'],d['external_id']) for d in stored(cid,cutoff,include_content=False)}
     def save(provider,filing,body,reference):
         receipt=filing['rcept_no'];published=day(receipt[:4]+'-'+receipt[4:6]+'-'+receipt[6:8])
         store.save_bundle(BundleIn(document={'company_id':cid,'provider':provider,'title':filing['report_nm'],'url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,'scope':'OFS','external_id':receipt,'published_at':published,'reference_date':reference,'source_type':'기업 공시','content':body}))
@@ -502,9 +514,7 @@ async def collect(cid,cutoff):
     # A current bond may have been issued before this year's disclosure window.
     # Query around each original issue date, then also process the latest
     # amendments from the one-year window. No news or synthetic contract dates.
-    docs=stored(cid,cutoff)
-    inventory=[d for d in docs if d['provider']==INVENTORY]
-    instruments=[x for d in inventory for x in inventory_rows(d['content'])]
+    instruments=[x for d in stored(cid,cutoff,provider=INVENTORY) for x in inventory_rows(d['content'])]
     months=sorted({x['issue_date'][:7] for x in instruments if x['issue_date']<str(cutoff-timedelta(days=365))})
     for m in months[:12]:
         base=date.fromisoformat(m+'-01')
