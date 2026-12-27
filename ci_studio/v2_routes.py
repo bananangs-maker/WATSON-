@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence
+from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -282,7 +282,7 @@ def disclosures(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Q
         ref=date.fromisoformat(d['reference_date']);q=(ref.month+2)//3
         if ref>as_of or not start_year<=ref.year<=year or (period=='annual' and q!=4) or (ref.year==year and q>(4 if period=='annual' else quarter)):continue
         fallback[section,str(ref)]={'section':section,'date':str(ref),'source_id':d['id'],'blocks':blocks(d['content']),'url':d['url'],'receipt':d['external_id'].split(':')[0],'published_at':d['published_at']}
-    return {'data':result,'originals':list(fallback.values()),'note':'정기보고서에 공시된 해당 법인 기준 · 연결 지표와 직접 합산하지 않습니다.'}
+    return {'data':result,'originals':list(fallback.values()),'executive_intelligence':executive_intelligence.build(result,fallback.values(),period) if not ownership_only else None,'note':'정기보고서에 공시된 해당 법인 기준 · 연결 지표와 직접 합산하지 않습니다.'}
 
 @router.get('/ownership/{cid}')
 def ownership_graph(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),

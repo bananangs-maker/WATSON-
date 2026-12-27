@@ -219,6 +219,7 @@ function compareBusiness(all,context){
  const staffLine=(key,unit)=>all.map(item=>({name:item.company.name,unit,values:dates.map(d=>compareStaffValue(item,d,key))}));
  const staffRows=all.flatMap(item=>(item.staff?.data?.employees||[]).map(p=>[esc(item.company.name),esc(p.date),esc(compareFormat(compareStaffCount(p),'명')),esc(compareFormat(compareStaffValue(item,p.date,'revenue'),'만원/명')),esc(compareFormat(compareStaffValue(item,p.date,'operating_profit'),'만원/명')),sourceBtn(p.source_id)]));
  result.push(panel('임직원 및 생산성 · 별도 법인 기준','<div class="v2-grid">'+compareChartCard('직원수',dates,staffLine('staff','명'))+compareChartCard('1인당 매출 (별도 '+(context.period==='annual'?'연간':'누적')+')',dates,staffLine('revenue','만원/명'))+'</div>'+table(['기업','공시 기간','직원 수','1인당 매출 (별도)','1인당 영업이익 (별도)','근거'],staffRows,true)));
+ if(typeof executiveCompare==='function')result.push(executiveCompare(all));
  return result.join('');
 }
 async function comparePage(refresh=false){

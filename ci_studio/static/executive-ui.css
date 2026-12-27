@@ -1,0 +1,10 @@
+.exec-kpis {display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin:16px 0 4px}
+.exec-kpi {display:flex;flex-direction:column;gap:8px;padding:16px;border:1px solid var(--line,#aaa5);border-radius:6px}
+.exec-kpi strong {font-size:24px;font-weight:600;letter-spacing:-.05em}
+.exec-dist {padding:12px 16px 20px;display:grid;gap:12px}
+.exec-dist-row {display:grid;grid-template-columns:minmax(90px,1.4fr) minmax(60px,2fr) auto;align-items:center;gap:12px;font-size:12px}
+.exec-dist-row span:first-child {overflow-wrap:anywhere}
+.exec-dist-row span:last-child {white-space:nowrap;font-variant-numeric:tabular-nums}
+.exec-track {height:9px;border-radius:3px;background:rgba(125,135,153,.16);overflow:hidden}
+.exec-track i {display:block;height:100%;background:#1557e8;border-radius:3px}
+@media(max-width:680px){.exec-dist-row{grid-template-columns:minmax(70px,1fr) minmax(45px,1fr) auto;gap:6px}.exec-kpi strong{font-size:20px}}

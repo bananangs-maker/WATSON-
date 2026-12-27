@@ -255,7 +255,7 @@ async function v2Page(preparation=""){
   if(tab==='지분구조'){const key=JSON.stringify(v2Context());let d=await api('/api/v2/ownership/'+encodeURIComponent(state.company)+'?'+v2Query());if(key!==JSON.stringify(v2Context())||state.route!=='v2-business'||v2State.tabs[route]!==tab)return html;return html+ownershipPanel(d,key)}
   if(tab==='임직원'||tab==='자회사·출자'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());let f=tab==='임직원'?await api('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+qs({scope:'OFS',period:ctx().period==='annual'?'annual':'ytd',start_year:filingStartYear(ctx().year)})):null;const staff=tab==='임직원',keys=staff?['employees','executives','executive_pay','unregistered_pay']:['investments'],originals=v2Originals(d.originals,staff);
    const available=keys.filter(k=>d.data[k]?.length);
-   return html+(available.length?(staff?v2Staff(d.data,f):'')+v2DisclosureCards(d.data,available)+originals:originals||empty('공시 자료 미확인',''));}
+   return html+(staff?executiveIntelligence(d.executive_intelligence):'')+(available.length?(staff?v2Staff(d.data,f):'')+v2DisclosureCards(d.data,available)+originals:originals||empty('공시 자료 미확인',''));}
   if(tab==='사업의 내용'){let d=await api('/api/v2/narrative/'+encodeURIComponent(state.company)+'?'+v2Query());return html+v2Narrative(d)}
   let d=await api('/api/v2/business/'+encodeURIComponent(state.company)+'?'+v2Query());
   return html+ (tab==='사업부문'||tab==='사업지역'?v2BusinessGroup(d,tab==='사업부문'?'segment':'geography'):v2Operations(d,tab));
