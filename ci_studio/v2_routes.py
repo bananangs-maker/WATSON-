@@ -21,6 +21,7 @@ BUSINESS_SECTIONS=('사업의개요','주요제품및서비스','원재료및생
 STAFF_SECTIONS=('임원및직원등의현황','임원현황','직원현황','임원의보수등')
 INVESTMENT_SECTIONS=('타법인출자현황(상세)','타법인출자현황','연결대상종속회사현황(상세)','연결대상종속회사현황')
 DETAIL_SECTIONS=tuple(dict.fromkeys(STAFF_SECTIONS+INVESTMENT_SECTIONS+ownership.SECTIONS))
+STAFF_KINDS={'staff-employees':('employees',),'staff-executives':('executives',),'staff-pay':('executive_pay','unregistered_pay'),'staff-originals':()}
 
 
 class Context(StrictModel):
@@ -128,26 +129,26 @@ async def market_collect(ctx:Context,tasks:BackgroundTasks):
 
 @router.get('/business/{cid}')
 def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),
-             period:Period='annual',scope:Scope='CFS',start_year:int=Query(ge=2015,le=2100),demo:bool=False):
+             period:Period='annual',scope:Scope='CFS',start_year:int=Query(ge=2015,le=2100),demo:bool=False,view:Literal['all','overview','production']='all'):
     company(cid,demo)
     if not 0<=year-start_year<=9:raise ValueError('분석 범위는 최대 10년입니다.')
     # Operations remain annual until interim capacity denominators are validated.
     last=min(year,as_of.year)
     if period!='annual' and quarter<4:last=min(last,year-1)
-    data=filing_analysis.build(cid,str(as_of),last,4,'annual',scope,demo,start_year) if last>=start_year else {}
+    data=filing_analysis.build(cid,str(as_of),last,4,'annual',scope,demo,start_year) if last>=start_year and (view!='production' or demo) else {}
     result={k:data.get(k) for k in ('business','operations','rd_labels','business_metrics','evidence','cash_details','cash_labels','note_tables','financials','year','scope')}
     for k in ('business','operations','business_metrics','cash_details','note_tables','financials'):
         if result[k] is None:result[k]=[]
     for k in ('rd_labels','evidence','cash_labels'):
         if result[k] is None:result[k]={}
-    if period!='annual':
+    if period!='annual' and view!='production':
         interim=v2_business.interim_breakdown(cid,str(as_of),year,quarter,period,scope,demo,start_year)
         result['business']=interim['business'];result['evidence']=(result['evidence'] or {})|interim['evidence']
         result['note']='사업별 매출: 누적·분기·TTM 재무 합계 및 분류 대조 통과값만 표시. 생산·연구개발은 검증된 연간 자료 기준.'
     else:result['note']='검증된 연간 공시 비교'
     # Production uses the exact reporting period; it is not dependent on financial
     # ratios, and cumulative interim reports must never be called single quarters.
-    if not demo:
+    if not demo and view!='overview':
         try:
             prod=production.series(cid,as_of,year,quarter,period,scope,start_year,demo)
             result['production_series']=prod['points'];result['production_basis']=prod['basis']
@@ -155,13 +156,26 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
         except (ValueError,TypeError,KeyError,IndexError) as exc:
             logging.getLogger(__name__).error('ARGUS production analysis: %s',type(exc).__name__)
             result['production_series']=[];result['production_basis']='가동률 분석 처리 오류 · '+type(exc).__name__
+    if view=='overview':
+        # The charts use only these groups. Do not ship note tables, cash
+        # details or every other analysis evidence record to business tabs.
+        result={k:result[k] for k in ('business','operations','rd_labels','evidence','note','year','scope')}
+        def evidence_ids(value):
+            if isinstance(value,dict):
+                for k,v in value.items():
+                    if k=='evidence_ids' and isinstance(v,list):yield from v
+                    else:yield from evidence_ids(v)
+            elif isinstance(value,list):
+                for v in value:yield from evidence_ids(v)
+        needed=set(evidence_ids(result['business']))|set(evidence_ids(result['operations']))
+        result['evidence']={k:v for k,v in result['evidence'].items() if k in needed}
     return result
 
 async def collect_disclosures(ctx,c,kind):
     if not c.get('corp_code'):raise ValueError('공식 기업 고유번호가 없습니다.')
     client=DartClient();errors=[];count=0
     logger=logging.getLogger('uvicorn.error')
-    keys=['major_holders','investments','minor_holders'] if kind=='ownership' else list(ENDPOINTS) if kind=='all' else ['employees','executives','executive_pay','unregistered_pay'] if kind=='staff' else [kind]
+    keys=['major_holders','investments','minor_holders'] if kind=='ownership' else list(ENDPOINTS) if kind=='all' else ['employees','executives','executive_pay','unregistered_pay'] if kind=='staff' else STAFF_KINDS.get(kind,[kind])
     with db.connection() as conn:
         saved={(r['reference_date'],r['external_id'].split(':')[-1]) for r in db.rows(conn,"SELECT reference_date,external_id FROM documents WHERE company_id=? AND provider='OpenDART 정기보고서 주요정보' AND published_at<=?",(ctx.company_id,timestamp(str(ctx.as_of))))}
     periods=[(y,q) for y in range(ctx.start_year,ctx.year+1) for q in ([4] if ctx.period=='annual' else range(1,5)) if (y,q)<=(ctx.year,4 if ctx.period=='annual' else ctx.quarter)]
@@ -177,7 +191,7 @@ async def collect_disclosures(ctx,c,kind):
             except DartError:pass
         missing=[]
         for key in keys:
-            if kind!='ownership' and (str(end),key) in saved:continue
+            if kind!='ownership' and (str(end),key) in saved:count+=1;continue
             try:
                 data=await client.request(ENDPOINTS[key],{'corp_code':c['corp_code'],'bsns_year':str(y),'reprt_code':REPORT_CODES[q]})
                 by_receipt={}
@@ -207,7 +221,9 @@ async def collect_disclosures(ctx,c,kind):
                 logger.warning('ARGUS disclosure %s %s Q%s %s failed (%s)',ctx.company_id,y,q,key,type(e).__name__)
         # Subsidiary list and equity-investment list are not interchangeable.
         # Use independent receipt lookup if structured API is missing, including non-listed companies.
-        headings=ownership.SECTIONS if kind=='ownership' else INVESTMENT_SECTIONS if kind=='investments' else STAFF_SECTIONS if kind=='staff' and missing else ()
+        headings=ownership.SECTIONS if kind=='ownership' else INVESTMENT_SECTIONS if kind=='investments' else STAFF_SECTIONS if kind=='staff-originals' or kind=='staff' and missing else ()
+        if missing and kind in STAFF_KINDS:
+            headings={'staff-employees':('직원현황','임원및직원등의현황'),'staff-executives':('임원현황','임원및직원등의현황'),'staff-pay':('임원의보수등','임원및직원등의현황')}.get(kind,headings)
         if headings:
             try:
                 if not report_receipt:
@@ -236,6 +252,8 @@ async def collect_disclosures(ctx,c,kind):
                         result=await client.business_sections(ctx.company_id,y,report_receipt,'OFS',q,found,detail=True)
                         count+=len(result['document_ids'])
                         logger.info('ARGUS disclosure %s %s Q%s original sections=%s',ctx.company_id,y,q,','.join(found))
+                    elif kind=='staff-originals':errors.append(f'{y} Q{q} 임직원 원문 절 미확인')
+                elif kind=='staff-originals':errors.append(f'{y} Q{q} 정기보고서 미확인')
             except (DartError,ValueError) as e:
                 errors.append(f'{y} Q{q} 원문 절 미확인')
                 logger.warning('ARGUS disclosure %s %s Q%s fallback %s',ctx.company_id,y,q,type(e).__name__)
@@ -261,30 +279,68 @@ async def disclosures_collect(kind:str,ctx:Context,tasks:BackgroundTasks):
 
 @router.get('/disclosures/{cid}')
 def disclosures(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),
-                period:Period='annual',start_year:int=Query(ge=2015,le=2100),demo:bool=False,ownership_only:bool=False):
+                period:Period='annual',start_year:int=Query(ge=2015,le=2100),demo:bool=False,ownership_only:bool=False,
+                view:Literal['all','employees','executives','executive-pay','staff-originals','staff','investments']='all',original_date:date|None=None):
     company(cid,demo)
     if not 0<=year-start_year<=9:raise ValueError('분석 범위는 최대 10년입니다.')
+    choices={'employees':('employees',),'executives':('executives',),'executive-pay':('executive_pay','unregistered_pay'),
+             'staff':('employees','executives','executive_pay','unregistered_pay'),'staff-originals':(),'investments':('investments',)}
+    keys=('major_holders','investments','minor_holders') if ownership_only else choices.get(view,tuple(ENDPOINTS))
+    sections=ownership.SECTIONS if ownership_only else {'employees':(),'executives':('임원및직원등의현황','임원현황'),
+        'executive-pay':(),'staff-originals':STAFF_SECTIONS,'staff':('임원및직원등의현황','임원현황'),
+        'investments':INVESTMENT_SECTIONS}.get(view,DETAIL_SECTIONS)
+    # Select date/section metadata before loading payloads. Parsing historical
+    # revisions and unrelated sections was the main avoidable read cost.
+    first=f'{start_year:04d}-01-01'
+    last=str(min(as_of,v2_analysis.period_end(year,4 if period=='annual' else quarter)))
+    cutoff=timestamp(str(as_of))
+    def selected(conn,provider,allowed,scope=None):
+        if not allowed:return {}
+        query="SELECT id,external_id,reference_date,published_at,url FROM documents WHERE company_id=? AND provider=? AND demo=? AND published_at<=? AND reference_date BETWEEN ? AND ?"
+        params=[cid,provider,int(demo),cutoff,first,last]
+        if scope:query+=" AND scope=?";params.append(scope)
+        # Fetch only metadata for relevant section names. Exact suffix matching
+        # is applied in Python, including date/quarter validation.
+        query+=" AND ("+" OR ".join("external_id LIKE ?" for _ in allowed)+") ORDER BY published_at,id"
+        params.extend('%:'+k for k in allowed)
+        latest={}
+        for d in db.rows(conn,query,tuple(params)):
+            kind=d['external_id'].split(':')[-1]
+            if kind not in allowed:continue
+            ref=date.fromisoformat(d['reference_date']);q=(ref.month+2)//3
+            if period=='annual' and q!=4:continue
+            latest[(kind,ref.year,q) if provider=='OpenDART 정기보고서 주요정보' else (kind,str(ref),0)]=d
+        return latest
+    def contents(conn,docs):
+        ids=[d['id'] for d in docs.values()]
+        if not ids:return {}
+        return {r['id']:r['content'] for r in db.rows(conn,"SELECT id,content FROM documents WHERE id IN ("+','.join('?' for _ in ids)+")",tuple(ids))}
     with db.connection() as conn:
-        docs=db.rows(conn,"SELECT id,external_id,reference_date,published_at,url,content FROM documents WHERE company_id=? AND provider='OpenDART 정기보고서 주요정보' AND demo=? AND published_at<=? ORDER BY published_at,id",(cid,int(demo),timestamp(str(as_of))))
-    latest={}
-    for d in docs:
-        ref=date.fromisoformat(d['reference_date']);q=(ref.month+2)//3
-        if ref>as_of or not start_year<=ref.year<=year or (period=='annual' and q!=4) or (ref.year==year and q>(4 if period=='annual' else quarter)):continue
-        kind=d['external_id'].split(':')[-1]
-        if kind not in ENDPOINTS or (ownership_only and kind not in ('major_holders','investments','minor_holders')):continue
-        latest[kind,ref.year,q]={'date':str(ref),'source_id':d['id'],'url':d['url'],'receipt':d['external_id'].split(':')[0],'published_at':d['published_at'],'rows':json.loads(d['content']).get('list',[])}
+        latest=selected(conn,'OpenDART 정기보고서 주요정보',keys)
+        fallback=selected(conn,'DART 정기보고서 상세',sections,'OFS')
+        # In executive views structured rows are authoritative; avoid reading
+        # fallback blobs for covered periods. The original reader returns
+        # metadata for every period but only materializes the chosen period.
+        raw=contents(conn,latest)
+        structured_dates={d['reference_date'] for k,d in latest.items() if k[0]=='executives' and json.loads(raw[d['id']]).get('list')}
+        chosen_date=str(original_date) if original_date else max((d['reference_date'] for d in fallback.values()),default='')
+        selected_originals={k:d for k,d in fallback.items() if not (
+            view in ('executives','staff') and d['reference_date'] in structured_dates or
+            view=='staff-originals' and d['reference_date']!=chosen_date)}
+        original_raw=contents(conn,selected_originals)
     result={key:[] for key in ENDPOINTS}
-    for (key,y,q),entry in sorted(latest.items()):result[key].append(entry)
-    with db.connection() as conn:
-        originals=db.rows(conn,"SELECT id,external_id,reference_date,published_at,url,content FROM documents WHERE company_id=? AND provider='DART 정기보고서 상세' AND scope='OFS' AND demo=? AND published_at<=? ORDER BY published_at,id",(cid,int(demo),timestamp(str(as_of))))
-    fallback={}
-    for d in originals:
-        section=d['external_id'].split(':')[-1]
-        if section not in (ownership.SECTIONS if ownership_only else DETAIL_SECTIONS):continue
-        ref=date.fromisoformat(d['reference_date']);q=(ref.month+2)//3
-        if ref>as_of or not start_year<=ref.year<=year or (period=='annual' and q!=4) or (ref.year==year and q>(4 if period=='annual' else quarter)):continue
-        fallback[section,str(ref)]={'section':section,'date':str(ref),'source_id':d['id'],'blocks':blocks(d['content']),'url':d['url'],'receipt':d['external_id'].split(':')[0],'published_at':d['published_at']}
-    return {'data':result,'originals':list(fallback.values()),'executive_intelligence':executive_intelligence.build(result,fallback.values(),period) if not ownership_only else None,'note':'정기보고서에 공시된 해당 법인 기준 · 연결 지표와 직접 합산하지 않습니다.'}
+    for (key,y,q),d in sorted(latest.items()):
+        result[key].append({'date':d['reference_date'],'source_id':d['id'],'url':d['url'],'receipt':d['external_id'].split(':')[0],
+            'published_at':d['published_at'],'rows':json.loads(raw[d['id']]).get('list',[])})
+    originals=[]
+    for (section,y,q),d in sorted(fallback.items()):
+        # Keep every original in full/default and raw-original views. On the
+        # dedicated executive views only parse periods lacking structured data.
+        if view in ('executives','staff') and d['id'] not in original_raw:continue
+        originals.append({'section':section,'date':d['reference_date'],'source_id':d['id'],'blocks':blocks(original_raw[d['id']]) if d['id'] in original_raw else None,'url':d['url'],
+            'receipt':d['external_id'].split(':')[0],'published_at':d['published_at']})
+    intelligence=executive_intelligence.build(result,originals,period) if not ownership_only and view in ('all','executives','staff') else None
+    return {'data':result,'originals':originals,'executive_intelligence':intelligence,'note':'정기보고서에 공시된 해당 법인 기준 · 연결 지표와 직접 합산하지 않습니다.'}
 
 @router.get('/ownership/{cid}')
 def ownership_graph(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),
@@ -497,7 +553,7 @@ async def prepare_data(ctx,kind):
             if not c.get('corp_code'):
                 await DartClient().ensure_catalog();c=store.company(ctx.company_id)
             return await collect_narrative(ctx,c)
-    if kind in ('staff','investments','ownership'):
+    if kind in ('staff','investments','ownership',*STAFF_KINDS):
         async with PREPARE_LOCK:
             c=store.company(ctx.company_id)
             if not c.get('corp_code'):
@@ -506,10 +562,10 @@ async def prepare_data(ctx,kind):
     return await prepare_filing_data(ctx,kind)
 
 @router.post('/prepare/{kind}')
-async def prepare(kind:Literal['financial','market','business','narrative','staff','investments','industry','production','ownership','debt'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
+async def prepare(kind:Literal['financial','market','business','narrative','staff','staff-employees','staff-executives','staff-pay','staff-originals','investments','industry','production','ownership','debt'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production') else ' ownership-v2' if kind=='ownership' else ' debt-v3' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v3' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,started_at,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:

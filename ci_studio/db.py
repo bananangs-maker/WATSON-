@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS documents(
  checksum TEXT NOT NULL, content TEXT NOT NULL, demo INTEGER NOT NULL DEFAULT 0,
  UNIQUE(company_id,provider,external_id,checksum));
 CREATE INDEX IF NOT EXISTS doc_time ON documents(company_id,published_at);
+CREATE INDEX IF NOT EXISTS doc_disclosure_view ON documents(company_id,provider,demo,reference_date,published_at);
 CREATE TABLE IF NOT EXISTS facts(
  id INTEGER PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
  document_id INTEGER NOT NULL REFERENCES documents(id), metric TEXT NOT NULL,

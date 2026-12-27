@@ -20,9 +20,9 @@ test('navigation removes sample mode and duplicate apply controls, and retains o
  assert.match(filing,/\['review','원문·추출 검토'\]/);
  assert.match(filing,/function filingCore/);
 });
-test('comparison has five distinct areas and only selected companies',()=>{
+test('comparison has six distinct areas and only selected companies',()=>{
  const h=harness();
- assert.equal(h.run('COMPARE_TABS.length'),5);
+ assert.equal(h.run('COMPARE_TABS.length'),6);
  assert.deepEqual(Array.from(h.run('compareCompanies().map(c=>c.id)')),['a']);
  h.run("saveCompareSelection(['b','a','b','c'])");
  assert.deepEqual(Array.from(h.run('compareCompanies().map(c=>c.id)')),['b','a','c']);

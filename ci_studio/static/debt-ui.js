@@ -10,7 +10,7 @@ function debtRiskSummary(d){
   liquidityBrief(d.dynamic)+ (d.signals||[]).map(s=>'<div class="debt-signal">'+debtGrade(s.level)+' '+esc(s.title)+' '+debtSources(s.source_ids)+'</div>').join('')+
   '<button data-route="v2-debt">채무상환 상세 보기</button></div>');
 }
-function debtPanel(d){
+function debtPanel(d,view="all"){
  const c=d.cash||{},cc=d.consolidated||{},b=d.bands||[],latest=b[0]||{},si=d.inventory_source;
  const kpi=(label,value,meta='',danger=false)=>'<article class="debt-kpi"><span>'+esc(label)+'</span><strong class="'+(danger?'debt-danger':'')+'">'+esc(value)+'</strong><small>'+esc(meta)+'</small></article>';
  const money=debtMoney, pct=debtPercent;
@@ -36,6 +36,20 @@ function debtPanel(d){
  const timeline=panel('수시공시 조기경보',events.length?table(['공개일','발생일','공시','등급','내용','근거'],events.map(x=>[esc(x.date),esc(x.occurred||'미확인'),esc(x.name),debtGrade(x.level),esc(x.detail),sourceBtn(x.source_id)]),true):empty('확인된 위험 공시 없음',''));
  const replay=panel('과거 시점 검증 · 당시 공개 자료만 사용',d.replay?.length?table(['공개 기준일','위험 판정','본사 현금','90일 내 상환액','충당률','30일 확인분 부족액','단일 사채 민감도 부족액','부분 추정 최초 부족일','부분 추정 최대 부족액','위험 신호'],d.replay.map(r=>[esc(r.date),debtGrade(r.grade),money(r.cash),money(r.due_90),pct(r.coverage_90),money(r.gap_30),money(r.stress_gap_30),esc(r.dynamic?.first_gap||'미탐지 / 미확인'),money(r.dynamic?.max_gap),r.signals.map(s=>esc(s.title)+' '+debtSources(s.source_ids)).join('<br>')]),true):empty('검증 가능한 보존 공시 없음',''));
  const limits='<details class="panel debt-limits"><summary>자료 범위 및 산출 기준</summary><div class="panel-body"><p>회차별 미상환 자료 '+esc(d.coverage.count)+'건 · 발행 조건 '+esc(d.coverage.terms)+'건 · 풋옵션 확인 '+esc(d.coverage.put_known)+'건</p>'+d.limitations.map(t=>'<p>'+esc(t)+'</p>').join('')+'</div></details>';
+ if(view==='상환 개요')return title+kpis+signals+immediate+chart+horizon+limits;
+ if(view==='만기 일정'){
+  const items=(d.instruments||[]).filter(x=>x.balance!=null),top=[...items].sort((a,b)=>b.balance-a.balance).slice(0,12);
+  const months=d.schedule_groups?.month||[];
+  const cards=(top.length?v2Card('미상환 원금 상위 회차',top.map(x=>x.kind+' '+x.round+'회'),[{name:'미상환 원금',unit:'억원',values:top.map(x=>x.balance/1e8)}],'bar','잔액이 확인된 회차 중 상위 12개 · 전수는 상세표'):'')+
+    (months.length?v2Card('월별 상환 일정',months.map(x=>x.period),[{name:'확정 예정액',unit:'억원',values:months.map(x=>x.scheduled==null?null:x.scheduled/1e8)},{name:'풋옵션 가능액 (대안)',unit:'억원',values:months.map(x=>x.put==null?null:x.put/1e8)}],'bar','확정 예정액과 풋옵션 대안은 별도이며 단순 합산하지 않음'):'');
+  return title+(cards?'<div class="v2-grid">'+cards+'</div>':'')+loan+inventory+schedule+scheduleGroups+past+limits;
+ }
+ if(view==='계약·풋옵션'){
+  const items=(d.puts||[]).filter(x=>x.amount!=null).slice(0,12);
+  return title+(items.length?'<div class="v2-grid">'+v2Card('조기상환청구권 원금 노출',items.map(x=>x.kind+' '+x.round+'회'),[{name:'잔여 원금 노출',unit:'억원',values:items.map(x=>x.amount/1e8)}],'bar','행사 가능액이며 실제 행사 확정액 아님 · 세부 일정은 표 참고')+'</div>':'')+puts+clauses+cross+termFields+limits;
+ }
+ if(view==='현금흐름 시나리오')return title+liquidityPanel(d.dynamic)+scenarios+cashflow+limits;
+ if(view==='위험·검증')return title+signals+immediate+(events.length?panel('수시공시 조기경보','<div class="panel-body ui-timeline">'+events.map(x=>'<article><time>'+esc(x.date||'미확인')+'</time><div><h3>'+esc(x.name)+'</h3>'+debtGrade(x.level)+(x.occurred?'<small>발생일 '+esc(x.occurred)+'</small>':'')+(x.detail?'<details><summary>공시 내용</summary><p>'+esc(x.detail)+'</p></details>':'')+sourceBtn(x.source_id)+'</div></article>').join('')+'</div>'):timeline)+replay+limits;
  return title+liquidityPanel(d.dynamic)+kpis+signals+immediate+horizon+chart+scenarios+cashflow+loan+inventory+schedule+scheduleGroups+puts+clauses+cross+termFields+past+timeline+replay+limits;
 }
 

@@ -167,6 +167,7 @@ function filingNoteResults(matches, limit) {
   return `<details class="panel filing-note">
    <summary><span class="finding-title">${esc(note.title)}${note.column ? ' · ' + esc(note.column) : ''}</span>
    <span class="small muted">${rows.length}개 항목${strongest ? ' · ' + esc(strongest.label) + ' ' + signedValue(strongest.change, '억원', 1e8) : ''}</span></summary>
+   ${strongest?'<div class="ui-note-highlight"><span>변동 규모 최대 항목 · '+esc(strongest.label)+'</span><strong>'+esc(signedValue(strongest.change,'억원',1e8))+'</strong></div>':''}
    ${table(['항목', ...note.periods.map(String), '증감액', '증감률', '당기 구성비', '근거'], rows.map(row => [
     esc(row.label), ...row.values.map(value => metric(value, '')), signedValue(row.change, '', 1e8),
     signedValue(row.rate, '%'), row.shares[1] == null ? '—' : num(row.shares[1]) + '%',
@@ -182,29 +183,33 @@ function filingNoteResults(matches, limit) {
 function filingNotes(data) {
  const labels = new Map(data.coverage.topics.map(topic => [topic.key, topic.label]));
  const topics = [...new Set(data.note_tables.map(note => note.topic))];
- return panel('주석 찾기', `<div class="panel-body filing-filters">
+ const counts=Object.fromEntries(topics.map(t=>[t,data.note_tables.filter(n=>n.topic===t).length]));
+ const topicCards='<div class="ui-topic-grid">'+[['all','전체',data.note_tables.length],...topics.map(t=>[t,labels.get(t)||'기타',counts[t]])].map(([t,label,n])=>'<button data-note-topic="'+esc(t)+'" class="'+(t==='all'?'selected':'')+'"><span>'+esc(label)+'</span><strong>'+n+'</strong></button>').join('')+'</div>';
+ return topicCards+panel('주석 찾기', `<div class="panel-body filing-filters">
   <label>검색<input id="filing-note-search" type="search" placeholder="차입금, 비용, 재고 등"></label>
   <label>분류<select id="filing-note-topic"><option value="all">전체 분류</option>${topics.map(topic => `<option value="${esc(topic)}">${esc(labels.get(topic) || '기타')}</option>`).join('')}</select></label>
   <label>정렬<select id="filing-note-order"><option value="change">금액 변동 큰 순</option><option value="filing">공시 추출 순</option></select></label>
  </div>`) + `<div id="filing-note-results">${filingNoteResults(filingNoteMatches(data, '', 'all', 'change'), notePageSize)}</div>`;
 }
 
-function filingStatements(data) {
- if (!data.statements.length) return panel('전체 재무제표', empty('전체 계정 원문 미수집', '재무·주석 수집 후 자동분석을 실행하십시오.'));
- return [['BS','재무상태표'],['IS','손익계산서'],['CIS','포괄손익계산서'],['CF','현금흐름표']].map(([key, label]) => {
-  const rows = data.statements.filter(row => row.sj_div === key);
-  if (!rows.length) return '';
-  return panel(label, `<div class="panel-body small muted">공시의 당기·전기 표시 기준 · 금액 원</div>` +
-   table(['계정','당기','전기','전전기','당기 누적','통화','근거'], rows.map(row => [
-    esc(row.account_nm), esc(row.thstrm_amount || '미확인'), esc(row.frmtrm_amount || '미확인'),
-    esc(row.bfefrmtrm_amount || '미확인'), esc(row.thstrm_add_amount || '—'), esc(row.currency), sourceBtn(row.document_id)
-   ]), true));
- }).join('');
+const FILING_STATEMENTS=[['BS','재무상태표'],['IS','손익계산서'],['CIS','포괄손익계산서'],['CF','현금흐름표']];
+function filingStatementRows(data,key){
+ const rows=data.statements.filter(row=>row.sj_div===key);
+ return table(['계정','당기','전기','전전기','당기 누적','통화','근거'],rows.map(row=>[
+    esc(row.account_nm),esc(row.thstrm_amount||'미확인'),esc(row.frmtrm_amount||'미확인'),esc(row.bfefrmtrm_amount||'미확인'),esc(row.thstrm_add_amount||'—'),esc(row.currency),sourceBtn(row.document_id)
+ ]),true);
+}
+function filingStatements(data){
+ if(!data.statements.length)return panel('전체 재무제표',empty('전체 계정 원문 미수집','재무·주석 수집 후 자동분석을 실행하십시오.'));
+ const choices=FILING_STATEMENTS.filter(([k])=>data.statements.some(r=>r.sj_div===k));
+ if(!choices.length)return empty('재무제표 항목 미확인','');
+ const key=choices[0][0];
+ return panel('전체 재무제표','<div class="panel-body"><div class="v2-report-toolbar"><label>재무제표<select id="filing-statement-kind">'+choices.map(([k,label])=>'<option value="'+k+'">'+label+'</option>').join('')+'</select></label><span class="small muted">공시의 당기·전기 표시 기준 · 금액 원</span></div><div id="filing-statement-rows">'+filingStatementRows(data,key)+'</div></div>');
 }
 
 async function loadFilingAnalysis(){
  const company=state.company,query=qs({start_year:filingStartYear(ctx().year)});
- const data=await api('/api/filing-analysis/'+encodeURIComponent(company)+'?'+query);
+ const data=await (typeof uiRead==='function'?uiRead:api)('/api/filing-analysis/'+encodeURIComponent(company)+'?'+query);
  if(company===state.company&&query===qs({start_year:filingStartYear(ctx().year)}))state.filing=data;
  return data;
 }
@@ -292,6 +297,8 @@ function showFilingProof(key) {
 function refreshFilingNotes(limit = notePageSize) {
  const matches = filingNoteMatches(state.filing, $('#filing-note-search').value.trim(), $('#filing-note-topic').value, $('#filing-note-order').value);
  $('#filing-note-results').innerHTML = filingNoteResults(matches, limit);
+ if(typeof uiEvidenceSetup==='function')uiEvidenceSetup($('#main'));
+ document.querySelectorAll('[data-note-topic]').forEach(b=>b.classList.toggle('selected',b.dataset.noteTopic===$('#filing-note-topic').value));
 }
 
 document.addEventListener('click', event => {
@@ -304,6 +311,8 @@ document.addEventListener('click', event => {
   if (records) showModal(detailLabel, table(['항목','기간','공시 수치·단위','원문 위치','접수번호','출처'],
     filingEvidenceRows(detailIds.split(' '), records), true), null);
  }
+ const topic=event.target.closest('[data-note-topic]');
+ if(topic){$('#filing-note-topic').value=topic.dataset.noteTopic;refreshFilingNotes()}
  const more = event.target.closest('[data-note-more]');
  if (more) refreshFilingNotes(Number(more.dataset.noteMore));
 });
@@ -324,6 +333,7 @@ document.addEventListener('change', event => {
  if (id === 'compare-trend-metric') $('#compare-trend').innerHTML = comparisonTrend(state.comparison, value);
  if (id === 'operations-year') $('#operations-detail').innerHTML = operationYear(state.filing.operations.find(item => item.year === Number(value)));
  if (id === 'filing-note-topic' || id === 'filing-note-order') refreshFilingNotes();
+ if(id==='filing-statement-kind')$('#filing-statement-rows').innerHTML=filingStatementRows(state.filing,value);
  if (id === 'filing-trend-mode') $('#filing-trend-options').innerHTML = filingTrendOptions(state.filing, value);
  if (id === 'filing-trend-base' || event.target.name === 'filing-trend-metric') {
   const keys = $$('input[name="filing-trend-metric"]:checked').map(input => input.value);
@@ -388,7 +398,7 @@ function businessTrend(group, key) {
   (available.length > 6 ? ' 그래프에는 최대 6개 분류를 표시합니다. 표에서 전체 항목을 확인할 수 있습니다.' : '') + '</p>';
 }
 
-function filingBusiness(data) {
+function filingBusiness(data,view='all') {
  if (!data.business) return annualDetailEmpty();
  const charts = data.business.map(group => {
   const years = group.years;
@@ -403,7 +413,7 @@ function filingBusiness(data) {
    <div id="business-detail-${esc(group.key)}">${businessYear(group, latest.year)}</div>
   </div>`);
  });
- return charts.join('') + filingCommercial(data) + filingOperations(data) + revisionPanel(data);
+ return charts.join('') + (view==='sales'?'':filingCommercial(data) + filingOperations(data) + revisionPanel(data));
 }
 
 function filingCashDetail(data, year) {

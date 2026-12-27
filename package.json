@@ -4,6 +4,6 @@
   "private": true,
   "scripts": {
     "dev": "python scripts/dev_server.py",
-    "test": "python -m unittest discover -s tests -v && node --test tests/test_ui_state.mjs"
+    "test": "python -m unittest discover -s tests -v && node --test tests/*.mjs"
   }
 }
