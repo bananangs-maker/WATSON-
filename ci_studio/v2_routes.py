@@ -65,6 +65,7 @@ def financial(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Que
 
 def job_start(tasks,operation,func,*args):
     with db.connection() as conn:
+        conn.execute('BEGIN IMMEDIATE')
         old=conn.execute("SELECT id,started_at FROM jobs WHERE operation=? AND status='running'",(operation,)).fetchone()
         if old:return {'job_id':old['id'],'status':'running','operation':operation,'started_at':old['started_at']}
         started_at=db.now()
@@ -74,12 +75,13 @@ def job_start(tasks,operation,func,*args):
 
 async def job_run(jid,func,*args):
     try:
-        detail=await func(*args);status='completed' if not detail.get('errors') else ('partial' if detail.get('collected') else 'failed')
+        detail=await asyncio.wait_for(func(*args),timeout=720);status='completed' if not detail.get('errors') else ('partial' if detail.get('collected') else 'failed')
+    except asyncio.TimeoutError:detail={'errors':['수집 대기 시간이 초과되었습니다. 기존 저장 자료를 유지하고 다시 확인하십시오.']};status='failed'
     except (ValueError,DartError,external_data.SourceError) as e:detail={'errors':[str(e)]};status='failed'
     except Exception as exc:
         logging.getLogger(__name__).error('ARGUS job %s failed: %s',jid,type(exc).__name__)
         detail={'errors':['시스템 처리 오류 · '+type(exc).__name__]};status='failed'
-    with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',(status,db.now(),json.dumps(detail,ensure_ascii=False),jid))
+    await asyncio.to_thread(db.finish_job,jid,status,detail)
 
 async def collect_market(ctx,c):
     logger=logging.getLogger(__name__)
@@ -122,7 +124,7 @@ async def collect_market(ctx,c):
 @router.post('/market/collect')
 async def market_collect(ctx:Context,tasks:BackgroundTasks):
     c=actual(ctx)
-    return job_start(tasks,'V2 시세 '+ctx.company_id,collect_market,ctx,c)
+    return await asyncio.to_thread(job_start,tasks,'V2 시세 '+ctx.company_id,collect_market,ctx,c)
 
 @router.get('/business/{cid}')
 def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),
@@ -255,7 +257,7 @@ async def collect_disclosures(ctx,c,kind):
 async def disclosures_collect(kind:str,ctx:Context,tasks:BackgroundTasks):
     c=actual(ctx)
     if kind not in (*ENDPOINTS,'all','staff','ownership'):raise ValueError('허용되지 않은 공시 유형')
-    return job_start(tasks,'V2 공시 '+ctx.company_id+' '+kind,collect_disclosures,ctx,c,kind)
+    return await asyncio.to_thread(job_start,tasks,'V2 공시 '+ctx.company_id+' '+kind,collect_disclosures,ctx,c,kind)
 
 @router.get('/disclosures/{cid}')
 def disclosures(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),
@@ -306,7 +308,7 @@ async def collect_narrative(ctx,c):
 @router.post('/narrative/collect')
 async def narrative_collect(ctx:Context,tasks:BackgroundTasks):
     c=actual(ctx)
-    return job_start(tasks,'V2 사업내용 '+ctx.company_id,collect_narrative,ctx,c)
+    return await asyncio.to_thread(job_start,tasks,'V2 사업내용 '+ctx.company_id,collect_narrative,ctx,c)
 
 @router.get('/narrative/{cid}')
 def narrative(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),scope:Scope='CFS',demo:bool=False,period:Period='quarter'):
@@ -486,8 +488,9 @@ async def prepare_data(ctx,kind):
     if kind=='debt':
         async with PREPARE_LOCK:
             return await debt_intelligence.collect(ctx.company_id,ctx.as_of)
-    if kind=='industry':return await collect_industry(ctx)
-    if kind=='production':return await collect_production(ctx)
+    if kind in ('industry','production'):
+        async with PREPARE_LOCK:
+            return await (collect_industry(ctx) if kind=='industry' else collect_production(ctx))
     if kind=='narrative':
         async with PREPARE_LOCK:
             c=store.company(ctx.company_id)
@@ -511,12 +514,12 @@ async def prepare(kind:Literal['financial','market','business','narrative','staf
         existing=conn.execute("SELECT id,status,started_at,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:
         if existing['status']=='running':return {'job_id':existing['id'],'status':'running','operation':operation,'started_at':existing['started_at']}
-        if not refresh and existing['finished_at']:
+        if not refresh and existing['status'] in ('completed','partial') and existing['finished_at']:
             finished=datetime.fromisoformat(existing['finished_at'].replace('Z','+00:00'))
             if finished.tzinfo is None:finished=finished.replace(tzinfo=timezone.utc)
             if datetime.now(timezone.utc)-finished<timedelta(hours=6):
                 return {'job_id':existing['id'],'status':existing['status'],'detail':json.loads(existing['detail'] or '{}')}
-    return job_start(tasks,operation,prepare_data,ctx,kind)
+    return await asyncio.to_thread(job_start,tasks,operation,prepare_data,ctx,kind)
 
 async def probe_collection_regression():
     """Bounded deployment smoke test; test targets are not parser exceptions."""

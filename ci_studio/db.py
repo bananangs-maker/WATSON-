@@ -89,7 +89,6 @@ def connection():
     db = sqlite3.connect(path, timeout=20)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON')
-    db.execute('PRAGMA journal_mode=WAL')
     db.execute('PRAGMA busy_timeout=20000')
     try:
         yield db
@@ -103,6 +102,7 @@ def connection():
 
 def init():
     with connection() as db:
+        db.execute('PRAGMA journal_mode=WAL')
         db.executescript(SCHEMA)
         # Different legal entities can have the same Korean company name.
         legacy=any(row['unique'] and [x['name'] for x in db.execute('PRAGMA index_info('+row['name']+')')]==['name'] for row in db.execute('PRAGMA index_list(companies)'))
@@ -118,6 +118,7 @@ def init():
                 COMMIT;''')
             db.execute('PRAGMA foreign_keys=ON')
         db.execute('CREATE INDEX IF NOT EXISTS companies_name_lookup ON companies(name)')
+        db.execute('CREATE INDEX IF NOT EXISTS companies_stock_lookup ON companies(stock_code)')
 
 
 def rows(db, sql, args=()):
@@ -128,3 +129,21 @@ def setting(key, default=None):
     with connection() as db:
         x = db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
     return json.loads(x[0]) if x else default
+
+def recover_interrupted_jobs():
+    """Only invoked at application startup, when no in-process jobs are alive."""
+    with connection() as db:
+        for row in db.execute("SELECT id,detail FROM jobs WHERE status='running'").fetchall():
+            try: detail=json.loads(row['detail'] or '{}')
+            except (ValueError,TypeError): detail={}
+            if not isinstance(detail,dict):detail={}
+            reason='서버 재시작으로 수집이 중단되었습니다. 다시 확인하면 저장된 자료를 재사용합니다.'
+            detail['reason']=reason
+            detail['errors']=[reason]
+            db.execute("UPDATE jobs SET status='interrupted',finished_at=?,detail=? WHERE id=?",
+                       (now(),json.dumps(detail,ensure_ascii=False),row['id']))
+
+def finish_job(job_id,status,detail):
+    with connection() as db:
+        db.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',
+                   (status,now(),json.dumps(detail,ensure_ascii=False),job_id))

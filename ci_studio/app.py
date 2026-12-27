@@ -1,4 +1,4 @@
-import asyncio,base64,hashlib,hmac,io,json,os,re,secrets,time,uuid
+import asyncio,sqlite3,logging,base64,hashlib,hmac,io,json,os,re,secrets,time,uuid
 from contextlib import asynccontextmanager
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
@@ -36,17 +36,16 @@ def valid_session(token):
 async def lifespan(app):
     if require_auth() and not os.getenv('CI_APP_PASSWORD'):raise RuntimeError('CI_APP_PASSWORD is required')
     if require_auth() and not os.getenv('CI_APP_SECRET'):raise RuntimeError('CI_APP_SECRET is required')
-    db.init();seed()
+    db.init();db.recover_interrupted_jobs();seed()
     task=None;market_probe=None;detail_probe=None;production_probe=None;ownership_probe=None;debt_probe=None;collection_probe=None
-    if os.getenv('RENDER')=='true':
+    if os.getenv('RENDER')=='true' and os.getenv('CI_ENABLE_STARTUP_PROBES','false').lower()=='true':
         from .external_data import probe_market_services
-        market_probe=asyncio.create_task(probe_market_services())
         from .v2_routes import probe_detail_services, probe_production_services, probe_ownership_services, probe_debt_services, probe_collection_regression
-        detail_probe=asyncio.create_task(probe_detail_services())
-        production_probe=asyncio.create_task(probe_production_services())
-        ownership_probe=asyncio.create_task(probe_ownership_services())
-        debt_probe=asyncio.create_task(probe_debt_services())
-        collection_probe=asyncio.create_task(probe_collection_regression())
+        async def sequential_probes():
+            for probe in (probe_market_services,probe_detail_services,probe_production_services,probe_ownership_services,probe_debt_services,probe_collection_regression):
+                try:await probe()
+                except Exception as exc:logging.getLogger(__name__).warning('Diagnostic probe failed: %s',type(exc).__name__)
+        market_probe=asyncio.create_task(sequential_probes())
     if os.getenv('CI_POLL_ENABLED','false').lower()=='true':
         from .scheduler import polling_loop
         task=asyncio.create_task(polling_loop())
@@ -93,6 +92,15 @@ async def company_not_found(request,exc):return JSONResponse({'detail':str(exc),
 
 @app.exception_handler(ValueError)
 async def value_error(request,exc):return JSONResponse({'detail':str(exc)},status_code=422)
+
+
+@app.exception_handler(sqlite3.OperationalError)
+async def database_error(request,exc):
+    if 'locked' in str(exc).lower() or 'busy' in str(exc).lower():
+        logging.getLogger(__name__).warning('ARGUS database busy: %s',request.url.path)
+        return JSONResponse({'detail':'다른 자료를 저장 중입니다. 잠시 후 다시 확인하십시오.','code':'database_busy'},status_code=503,headers={'Retry-After':'2'})
+    logging.getLogger(__name__).error('ARGUS database operation failed: %s',type(exc).__name__)
+    return JSONResponse({'detail':'저장소 처리 오류. 다시 확인하십시오.','code':'database_error'},status_code=500)
 
 
 @app.exception_handler(DartError)
@@ -148,18 +156,18 @@ def add_company(payload:CompanyIn):
 
 
 @app.get('/api/companies/search')
-async def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_length=100)):
+def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_length=100)):
     term=q.strip()
     if not term:raise ValueError('기업명 또는 종목코드를 입력하십시오.')
     def queue_catalog():
         if not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):raise DartError('실행 서버에 DART_API_KEY가 없습니다. Render에서 저장 후 재배포하십시오.')
         with db.connection() as conn:
-            old=conn.execute("SELECT id FROM jobs WHERE operation='OpenDART 기업 목록' AND status='running'").fetchone()
+            conn.execute('BEGIN IMMEDIATE')
+            old=conn.execute("SELECT id,started_at FROM jobs WHERE operation='OpenDART 기업 목록' AND status='running'").fetchone()
             job_id=old['id'] if old else conn.execute('INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)',
                 (db.now(),'OpenDART 기업 목록','running',json.dumps({'phase':'공식 기업 목록 다운로드 중','results':[]}))).lastrowid
         if not old:tasks.add_task(catalog_job,job_id)
-        return {'status':'indexing','job_id':job_id,'results':[],'source':'OpenDART 공식 기업 고유번호 목록'}
-    if not db.setting('dart_catalog_synced_at'):return queue_catalog()
+        return {'status':'indexing','job_id':job_id,'operation':'OpenDART 기업 목록','results':[],'source':'OpenDART 공식 기업 고유번호 목록'}
     escaped=term.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
     with db.connection() as conn:
         found=db.rows(conn,"""SELECT * FROM companies WHERE demo=0 AND corp_code IS NOT NULL
@@ -169,18 +177,20 @@ async def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_le
             ('%'+escaped+'%',term,term,term,term,escaped+'%'))
     if not found:
         synced=db.setting('dart_catalog_synced_at')
+        if not synced:return queue_catalog()
         try:stale=datetime.now(timezone.utc)-datetime.fromisoformat(synced)>timedelta(hours=24)
         except (TypeError,ValueError):stale=True
         if stale and (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return queue_catalog()
-    return {'results':found,'catalog_synced_at':db.setting('dart_catalog_synced_at'),'source':'OpenDART 공식 기업 고유번호 목록'}
+    synced_at=db.setting('dart_catalog_synced_at')
+    return {'results':found,'catalog_complete':bool(synced_at),'catalog_synced_at':synced_at,'source':'OpenDART 공식 기업 고유번호 목록'}
 
 
 async def catalog_job(job_id):
     try:
-        result=await DartClient().companies();status='completed'
+        result=await asyncio.wait_for(DartClient().ensure_catalog(refresh_stale=True),timeout=180);status='completed'
     except Exception as e:
         result={'reason':str(e) if isinstance(e,(DartError,ValueError)) else '기업 목록 처리 오류. 다시 시도하십시오.'};status='failed'
-    with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',(status,db.now(),json.dumps(result,ensure_ascii=False),job_id))
+    await asyncio.to_thread(db.finish_job,job_id,status,result)
 
 
 @app.get('/api/data-status')
@@ -220,19 +230,24 @@ def watch(cid:str,payload:dict):
 async def restore_company(cid:str):
     # Recover only an existing real company or an exact official DART identity.
     # Do not recreate arbitrary names, private records, or financial facts.
-    try:c=store.company(cid)
+    try:c=await asyncio.to_thread(store.company,cid)
     except store.CompanyNotFound:
         match=re.fullmatch(r'dart-(\d{8})',cid)
         if not match:raise
         code=match.group(1)
         await DartClient().ensure_catalog()
-        with db.connection() as conn:
-            row=conn.execute("SELECT * FROM companies WHERE corp_code=? AND demo=0",(code,)).fetchone()
+        def lookup():
+            with db.connection() as conn:
+                return conn.execute("SELECT * FROM companies WHERE corp_code=? AND demo=0",(code,)).fetchone()
+        row=await asyncio.to_thread(lookup)
         if row is None:raise store.CompanyNotFound('공식 기업 목록에서 해당 고유번호를 확인하지 못했습니다.')
         c=dict(row)
     if c['demo']:raise ValueError('실제 기업만 복구할 수 있습니다.')
-    with db.connection() as conn:conn.execute('UPDATE companies SET watched=1 WHERE id=?',(c['id'],))
-    return {'company':store.company(c['id']),'generation':SERVER_GENERATION}
+    def watch_if_needed():
+        if not c['watched']:
+            with db.connection() as conn:conn.execute('UPDATE companies SET watched=1 WHERE id=? AND watched=0',(c['id'],))
+        return store.company(c['id']) if not c['watched'] else c
+    return {'company':await asyncio.to_thread(watch_if_needed),'generation':SERVER_GENERATION}
 
 
 @app.get('/api/company/{cid}')
@@ -770,29 +785,33 @@ async def collect(payload:CollectRequest):return await collect_range(payload)
 
 async def collect_job(job_id,payload):
     try:
-        result=await collect_range(payload,job_id)
+        result=await asyncio.wait_for(collect_range(payload,job_id),timeout=720)
         status=result['status']
     except Exception as e:
-        with db.connection() as conn:previous=conn.execute('SELECT detail FROM jobs WHERE id=?',(job_id,)).fetchone()
+        def prior():
+            with db.connection() as conn:return conn.execute('SELECT detail FROM jobs WHERE id=?',(job_id,)).fetchone()
+        previous=await asyncio.to_thread(prior)
         try:completed=json.loads(previous['detail']).get('results',[])
         except (ValueError,TypeError):completed=[]
         result={'status':'partial_or_pending' if completed else 'failed','results':completed,'reason':str(e) if isinstance(e,DartError) else '수집 처리 오류. 완료된 자료는 보존했습니다.'}
         status=result['status']
-    with db.connection() as conn:conn.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',(status,db.now(),json.dumps(result,ensure_ascii=False),job_id))
+    await asyncio.to_thread(db.finish_job,job_id,status,result)
 
 
 @app.post('/api/dart/collect/start')
-async def start_collect(payload:CollectRequest,tasks:BackgroundTasks):
+def start_collect(payload:CollectRequest,tasks:BackgroundTasks):
     if not 0<=payload.end_year-payload.start_year<=9:raise ValueError('최대 10개년 수집')
     context_company(payload.company_id,False)
     if not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):raise DartError('실행 서버에 DART_API_KEY가 없습니다. Render에서 저장 후 재배포하십시오.')
     with db.connection() as conn:
+        conn.execute('BEGIN IMMEDIATE')
         running=conn.execute("SELECT id FROM jobs WHERE operation=? AND status='running'",('OpenDART 기간 수집 '+payload.company_id,)).fetchone()
         if running:raise HTTPException(409,'이 기업의 수집 작업이 진행 중입니다. 완료 후 다시 요청하십시오.')
         job=conn.execute('INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)',
             (db.now(),'OpenDART 기간 수집 '+payload.company_id,'running',json.dumps({'company_id':payload.company_id,'results':[]}))).lastrowid
     tasks.add_task(collect_job,job,payload)
-    return {'job_id':job,'status':'running'}
+    with db.connection() as conn:started_at=conn.execute('SELECT started_at FROM jobs WHERE id=?',(job,)).fetchone()[0]
+    return {'job_id':job,'status':'running','operation':'OpenDART 기간 수집 '+payload.company_id,'started_at':started_at}
 
 
 @app.get('/api/jobs/{job_id}')

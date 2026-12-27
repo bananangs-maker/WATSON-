@@ -1,6 +1,6 @@
 """Fixed-host OpenDART adapter. Credentials never enter URLs stored in DB/logs."""
-import asyncio,hashlib,json,os,time,logging,re,calendar
-from datetime import date,timedelta
+import asyncio,io,hashlib,json,os,time,logging,re,calendar
+from datetime import date,timedelta,datetime,timezone
 import httpx
 from lxml import etree
 from .db import connection,rows,now
@@ -20,6 +20,11 @@ BUSINESS_HEADINGS=('원재료및생산설비','주요계약및연구개발활동
 ALLOWED={'corpCode.xml','list.json','company.json','fnlttSinglAcntAll.json','empSttus.json','document.xml','exctvSttus.json','unrstExctvMendngSttus.json','drctrAdtAllMendngSttusMendngPymntamtTyCl.json','otrCprInvstmntSttus.json','alotMatter.json','stockTotqySttus.json','hyslrSttus.json','mrhlSttus.json'}
 GATE=asyncio.Lock()
 CATALOG_GATE=asyncio.Lock()
+DOCUMENT_GATE=asyncio.Lock()
+
+async def save_document(bundle):
+    async with DOCUMENT_GATE:
+        return await asyncio.to_thread(save_bundle,bundle)
 
 
 def heading_key(title):
@@ -82,22 +87,29 @@ class DartClient:
         # Raw binary ZIP responses are stored as parsed source documents, not API cache.
         async with GATE:
             today=date.today().isoformat()
-            with connection() as db:
-                cached=db.execute('SELECT * FROM cache WHERE key=?',(cachekey,)).fetchone()
-                if not self.refresh and not binary and cached and cached['expires_at']>time.time(): return json.loads(cached['content'])
-                db.execute('INSERT OR IGNORE INTO usage(day,calls) VALUES(?,0)',(today,))
-                count=db.execute('SELECT calls FROM usage WHERE day=?',(today,)).fetchone()[0]
-                if count>=int(os.getenv('DART_DAILY_LIMIT','500')): raise DartUnavailable('앱 일일 호출 상한 도달. 유료 전환/자동 상한 해제 없음')
+            def cache_lookup():
+                with connection() as db:
+                    cached=db.execute('SELECT * FROM cache WHERE key=?',(cachekey,)).fetchone()
+                    if not self.refresh and not binary and cached and cached['expires_at']>time.time():return json.loads(cached['content'])
+            cached=await asyncio.to_thread(cache_lookup)
+            if cached is not None:return cached
+            def reserve_call():
+                with connection() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    db.execute('INSERT OR IGNORE INTO usage(day,calls) VALUES(?,0)',(today,))
+                    count=db.execute('SELECT calls FROM usage WHERE day=?',(today,)).fetchone()[0]
+                    if count>=int(os.getenv('DART_DAILY_LIMIT','500')):raise DartUnavailable('앱 일일 호출 상한 도달')
+                    db.execute('UPDATE usage SET calls=calls+1 WHERE day=?',(today,))
+            def cache_result(data):
+                with connection() as db:
+                    db.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',(cachekey,time.time()+3600,json.dumps(data,ensure_ascii=False)))
             client=self.client
             owns=client is None
             if owns: client=httpx.AsyncClient(timeout=30,follow_redirects=False)
             try:
                 attempts=1 if binary else 3
                 for attempt in range(attempts):
-                    with connection() as db:
-                        count=db.execute('SELECT calls FROM usage WHERE day=?',(today,)).fetchone()[0]
-                        if count>=int(os.getenv('DART_DAILY_LIMIT','500')): raise DartUnavailable('앱 일일 호출 상한 도달')
-                        db.execute('UPDATE usage SET calls=calls+1 WHERE day=?',(today,))
+                    await asyncio.to_thread(reserve_call)
                     try:
                         r=await asyncio.wait_for(client.get('https://opendart.fss.or.kr/api/'+endpoint,params={**params,'crtfc_key':key}),timeout=60 if binary else 35)
                         if r.status_code>=500 and attempt<attempts-1:
@@ -105,7 +117,7 @@ class DartClient:
                         if r.status_code!=200: raise DartError(f'OpenDART HTTP 오류({r.status_code})')
                         if len(r.content)>30_000_000: raise DartError('응답 크기 한도 초과')
                         if binary and r.content.startswith(b'PK'):
-                            remember('dart_verified_at',now())
+                            await asyncio.to_thread(remember,'dart_verified_at',now())
                             return r.content
                         try: data=r.json()
                         except ValueError:
@@ -118,12 +130,10 @@ class DartClient:
                             explanation={'010':'등록되지 않은 인증키','011':'사용이 중지된 인증키','012':'허용되지 않은 IP','020':'OpenDART 요청 한도 초과','800':'OpenDART 점검 중'}.get(status,'인증 설정 또는 제공기관 응답 확인 필요')
                             error = DartUnavailable if status in ('010','011','012','020','800','901') else DartError
                             raise error(f'OpenDART 오류 {status}: {explanation}')
-                        remember('dart_verified_at',now())
+                        await asyncio.to_thread(remember,'dart_verified_at',now())
                         if status=='013': return {'status':'013','list':[]}
                         if not binary:
-                            with connection() as db:
-                                db.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',
-                                    (cachekey,time.time()+3600,json.dumps(data,ensure_ascii=False)))
+                            await asyncio.to_thread(cache_result,data)
                         return data
                     except (httpx.TransportError,asyncio.TimeoutError):
                         if attempt==attempts-1: raise DartError('OpenDART 응답 지연 또는 네트워크 오류. 잠시 후 다시 시도하십시오. 인증키는 로그에 기록하지 않았습니다.') from None
@@ -141,25 +151,40 @@ class DartClient:
         entries=safe_zip_entries(data,80_000_000)
         xml=next((b for n,b in entries if n.lower().endswith('.xml')),None)
         if not xml: raise DartError('고유번호 XML 없음')
-        root=etree.fromstring(xml,parser=etree.XMLParser(resolve_entities=False,no_network=True))
-        count=0
-        with connection() as db:
-            for node in root.findall('list'):
-                code=node.findtext('corp_code');name=node.findtext('corp_name');stock=(node.findtext('stock_code') or '').strip()
-                if not code or not name: continue
-                existing=db.execute('SELECT id FROM companies WHERE corp_code=? OR (name=? AND demo=0 AND corp_code IS NULL)',(code,name)).fetchone()
-                if existing:
-                    db.execute("UPDATE companies SET corp_code=?,stock_code=?,name=CASE WHEN id LIKE 'dart-%' THEN ? ELSE name END,identity_status='공식 고유번호 확인' WHERE id=?",(code,stock,name,existing[0]))
-                else:
-                    db.execute("INSERT OR IGNORE INTO companies(id,name,corp_code,stock_code,identity_status,watched,industry) VALUES(?,?,?,?,'공식 고유번호 확인',0,'미확인')",('dart-'+code,name,code,stock))
-                count+=1
+        # Avoid keeping the entire XML DOM for the full public company directory.
+        # Batch transactions release the single SQLite writer between chunks.
+        count=0;batch=[]
+        def save_batch(values):
+            with connection() as db:
+                db.execute('BEGIN IMMEDIATE')
+                for code,name,stock in values:
+                    existing=db.execute('SELECT id FROM companies WHERE corp_code=? OR (name=? AND demo=0 AND corp_code IS NULL)',(code,name)).fetchone()
+                    if existing:
+                        db.execute("UPDATE companies SET corp_code=?,stock_code=?,name=CASE WHEN id LIKE 'dart-%' THEN ? ELSE name END,identity_status='공식 고유번호 확인' WHERE id=? AND (corp_code IS NULL OR stock_code IS NOT ? OR (id LIKE 'dart-%' AND name<>?))",(code,stock,name,existing[0],stock,name))
+                    else:
+                        db.execute("INSERT OR IGNORE INTO companies(id,name,corp_code,stock_code,identity_status,watched,industry) VALUES(?,?,?,?,'공식 고유번호 확인',0,'미확인')",('dart-'+code,name,code,stock))
+        for _,node in etree.iterparse(io.BytesIO(xml),events=('end',),tag='list',resolve_entities=False,no_network=True):
+            code=node.findtext('corp_code');name=node.findtext('corp_name');stock=(node.findtext('stock_code') or '').strip()
+            if code and name:
+                batch.append((code,name,stock));count+=1
+            node.clear()
+            while node.getprevious() is not None:del node.getparent()[0]
+            if len(batch)>=500:save_batch(batch);batch=[]
+        if batch:save_batch(batch)
+        if not count:raise DartError('공식 기업 목록이 비어 있습니다.')
         remember('dart_catalog_synced_at',now())
         return {'count':count}
 
-    async def ensure_catalog(self):
+    async def ensure_catalog(self,refresh_stale=False):
         from .db import setting
         async with CATALOG_GATE:
-            if not setting('dart_catalog_synced_at'):await self.companies()
+            synced=await asyncio.to_thread(setting,'dart_catalog_synced_at')
+            stale=False
+            if refresh_stale and synced:
+                try:stale=datetime.now(timezone.utc)-datetime.fromisoformat(synced)>timedelta(hours=24)
+                except (ValueError,TypeError):stale=True
+            if not synced or stale:return await self.companies()
+            return {'count':0,'reused':True}
 
     async def check(self):
         today=date.today()
@@ -229,7 +254,7 @@ class DartClient:
                 alternative=await self.sync_periodic_viewer(c,year,quarter,scope,selected)
                 if alternative['status']=='collected':return alternative
             day=f'{target[:4]}-{target[4:6]}-{target[6:8]}'
-            save_bundle(BundleIn(document={'company_id':company_id,'provider':'DART 공시 버전',
+            await save_document(BundleIn(document={'company_id':company_id,'provider':'DART 공시 버전',
                 'title':selected['report_nm'],'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={target}',
                 'external_id':target,'source_type':'기업 공시','reference_date':ref,'published_at':day,
                 'scope':scope,'content':json.dumps(selected,ensure_ascii=False)}))
@@ -251,7 +276,7 @@ class DartClient:
             'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}','external_id':receipt,
             'source_type':'기업 공시','reference_date':ref,'published_at':published,'scope':scope,
             'content':json.dumps(data,ensure_ascii=False)},facts=facts)
-        result=save_bundle(bundle)
+        result=await save_document(bundle)
         supplemental={}
         confirmed={fact['metric'] for fact in facts if fact['fiscal_year']==year and fact['basis']=='ytd'}
         if quarter==4 and not {'cfo','capex'}<=confirmed:
@@ -266,7 +291,7 @@ class DartClient:
                 if from_viewer:
                     source=bundle.document.model_dump()|{'provider':'DART 현금흐름표 원문',
                         'title':f'{c["name"]} {year}년 {heading}','external_id':receipt+':cash-flow','content':content}
-                    supplemental=save_bundle(BundleIn(document=source,facts=from_viewer))
+                    supplemental=await save_document(BundleIn(document=source,facts=from_viewer))
             except (DartError,ValueError,etree.LxmlError):
                 pass
         return {**result,'status':'collected','mapping_review':rejected,'receipt':receipt,'supplemental_facts':supplemental.get('facts',0),
@@ -281,7 +306,7 @@ class DartClient:
              'source_type':'기업 공시','reference_date':ref,'published_at':f'{day[:4]}-{day[4:6]}-{day[6:8]}','scope':scope}
         # Store the verified receipt even if statement extraction fails; business
         # and note collection can continue independently and cite the source.
-        save_bundle(BundleIn(document=doc|{'content':json.dumps(filing,ensure_ascii=False)}))
+        await save_document(BundleIn(document=doc|{'content':json.dumps(filing,ensure_ascii=False)}))
         heading='연결재무제표' if scope=='CFS' else '재무제표'
         try:
             content=await self.viewer_section(receipt,heading)
@@ -300,7 +325,7 @@ class DartClient:
             _,facts=await asyncio.to_thread(audit_statements,content,year,scope)
             if not any(f['fiscal_year']==year and f['metric']=='revenue' for f in facts):
                 return {'status':'parse_error','receipt':receipt,'message':f'{heading} 원문 확보 · 기간·단위·금액 열 검증 실패'}
-            result=await asyncio.to_thread(save_bundle,BundleIn(document=doc|{'provider':'DART 정기보고서 재무제표','content':content},facts=facts))
+            result=await save_document(BundleIn(document=doc|{'provider':'DART 정기보고서 재무제표','content':content},facts=facts))
             return result|{'status':'collected','receipt':receipt,'basis':'periodic_viewer','message':'정기보고서 재무제표 원문에서 검증된 수치를 수집했습니다.'}
         except (DartError,ValueError,etree.LxmlError) as exc:
             return {'status':'source_error','receipt':receipt,'message':f'{heading} 원문 조회·처리 실패 · {type(exc).__name__}'}
@@ -366,7 +391,7 @@ class DartClient:
                 continue
             day=date.fromisoformat(f'{receipt[:4]}-{receipt[4:6]}-{receipt[6:8]}').isoformat()
             event.update(published_on=day,receipt=receipt)
-            result=save_bundle(BundleIn(document={'company_id':company_id,'provider':'DART 신용사건 원문' if content else 'DART 공시 목록',
+            result=await save_document(BundleIn(document={'company_id':company_id,'provider':'DART 신용사건 원문' if content else 'DART 공시 목록',
                 'title':title,'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}',
                 'external_id':receipt,'source_type':'기업 공시','reference_date':event['occurred_at'] or day,
                 'published_at':day,'scope':scope,'content':content or title},
@@ -432,7 +457,7 @@ class DartClient:
                         'external_id': external_id, 'source_type': '기업 공시',
                         'reference_date': f'{year}-{["03-31","06-30","09-30","12-31"][quarter-1]}', 'published_at': published,
                         'scope': scope, 'content': content}, parse_notes=not detail)
-                    saved[external_id] = (await asyncio.to_thread(save_bundle, bundle))['document_id']
+                    saved[external_id] = (await save_document( bundle))['document_id']
                 except (DartError, ValueError):
                     errors.append(heading + ' 원문 수집 실패')
         return {'document_ids': [v for k,v in saved.items() if k.rsplit(':',1)[-1] in headings], 'gaps': errors}
@@ -526,7 +551,7 @@ class DartClient:
             'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}','external_id':receipt,
             'source_type':'기업 공시','reference_date':reference,'published_at':f'{day[:4]}-{day[4:6]}-{day[6:8]}',
             'scope':scope,'content':content},facts=facts,parse_notes=True)
-        result=await asyncio.to_thread(save_bundle,bundle)
+        result=await save_document(bundle)
         return {**result,'status':'collected','receipt':receipt,'basis':'audit','fiscal_end':reference,
                 'notes':{'documents':[result],'status':'extracted'},'message':f'{title} 원문에서 재무제표와 주석을 수집했습니다.'}
 
@@ -557,7 +582,7 @@ class DartClient:
                 bundle=BundleIn(document={'company_id':company_id,'provider':'OpenDART 원문','title':filing['report_nm']+' '+heading,
                     'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}','external_id':receipt+':viewer-notes',
                     'source_type':'기업 공시','reference_date':published,'published_at':published,'scope':scope,'content':content},parse_notes=True)
-                result=await asyncio.to_thread(save_bundle,bundle)
+                result=await save_document(bundle)
                 if result['notes']:
                     return {'documents':[result],'status':'extracted','note':'DART 뷰어의 선택 범위 주석 절을 수집했습니다.'}
             except (DartError,ValueError):
@@ -571,7 +596,7 @@ class DartClient:
             if not name.lower().endswith(('.xml','.html','.htm')):continue
             try:content=body.decode('utf-8')
             except UnicodeDecodeError:content=body.decode('euc-kr',errors='replace')
-            result=await asyncio.to_thread(save_bundle,BundleIn(document={'company_id':company_id,'provider':'OpenDART 원문','title':filing['report_nm']+' '+name,
+            result=await save_document(BundleIn(document={'company_id':company_id,'provider':'OpenDART 원문','title':filing['report_nm']+' '+name,
              'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}', 'external_id':receipt+':'+name,
              'source_type':'기업 공시','reference_date':f'{day[:4]}-{day[4:6]}-{day[6:8]}',
              'published_at':f'{day[:4]}-{day[4:6]}-{day[6:8]}','scope':scope,'content':content},parse_notes=True))

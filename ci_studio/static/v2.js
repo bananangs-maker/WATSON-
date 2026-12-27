@@ -351,14 +351,14 @@ function v2PreparationStatus(jobs){
 function v2PrepareRequest(kind,context,refresh=false){
  const key=v2PrepareKey(kind,context),existing=v2State.prepared.get(key);
  if(existing?.promise)return existing.promise;
- if(existing&&!refresh&&!existing.error&&Date.now()-existing.finished<6*60*60*1000)return Promise.resolve(existing);
+ if(existing&&!refresh&&!existing.error&&['completed','partial'].includes(existing.status)&&Date.now()-existing.finished<6*60*60*1000)return Promise.resolve(existing);
  const entry={kind,status:'starting',finished:0};v2State.prepared.set(key,entry);
  entry.promise=(async()=>{
   try{
    const path='/api/v2/prepare/'+kind;
    let response=await api(path+(refresh?'?refresh=true':''),context),recoveries=0;
    entry.status=response.status;entry.detail=response.detail;
-   const deadline=Date.now()+20*60*1000;
+   const deadline=Date.now()+5*60*1000;
    // A job remains pending until the server confirms a terminal result. Never
    // infer absence of data from the initial lookup or from a polling failure.
    while(['running','starting','queued','pending'].includes(entry.status)){
@@ -370,6 +370,7 @@ function v2PrepareRequest(kind,context,refresh=false){
      if((response.operation&&job.operation!==response.operation)||(response.started_at&&job.started_at!==response.started_at)){
       const error=Error('수집 작업이 교체되었습니다.');error.status=404;throw error;
      }
+     if(job.status==='interrupted'){const error=Error('수집 작업이 중단되었습니다.');error.status=404;throw error}
      entry.status=job.status;entry.detail=job.detail;
     }catch(error){
      if(error.status!==404||recoveries>=2)throw error;
