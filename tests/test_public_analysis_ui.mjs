@@ -25,3 +25,10 @@ test('factory candidate count does not equate to actual production capacity; man
  const html=js("publicAnalysisPanel('factories',data)");
  assert.match(html,/등록공장 후보 1곳/);assert.match(html,/공장관리번호 미확인 2행/);assert.doesNotMatch(html,/<script>/);assert.match(html,/&lt;script&gt;/);
 });
+test('factory dashboard uses chart grid and searchable records, preserves candidate caveat',()=>{
+ ctx.uiSearchList=(id,ph,items,render)=>items.map(render).join('');
+ ctx.data={plants:[{id:'1',addresses:['여수'],products:['용제'],parks:['여수산단'],industries:[],registered:[],workers:[]},{id:'2',addresses:['순천'],products:['용제'],parks:['순천산단'],industries:[],registered:[],workers:[]}],regions:{전남:2},parks:['여수산단','순천산단'],products:['용제']};
+ const html=js('publicFactoryAnalysis(data,false)');
+ assert.match(html,/등록공장 후보 2곳/);assert.match(html,/v2-grid/);assert.match(html,/산업단지별 등록 후보/);assert.match(html,/주생산품별 등록 후보/);
+ assert.match(html,/ui-record-card/);assert.match(html,/생산시설 전체 수치 표/);assert.match(html,/전체 공장 수가 아닙니다/);
+});

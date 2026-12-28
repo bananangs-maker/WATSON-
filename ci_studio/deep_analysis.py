@@ -7,6 +7,7 @@ Missing evidence is a first-class result, not a generated explanation.
 import re
 from collections import defaultdict
 import math
+from . import causal_graph
 
 DOMAINS={
  'financial':('재무·손익','매출·이익·현금흐름 변동','판매량·단가·제품 구성·환율 및 비용 세부 내역'),
@@ -98,7 +99,7 @@ def reasons(notes,docs):
                         out[domain].append((s,src))
     return out
 
-def build(data,notes,docs):
+def build(data,notes,docs,extra_notes=(),extra_sources=()):
     evidence=data['evidence'];docmap={d['id']:d for d in docs if d['published_at'][:10]<=data['as_of'][:10] and d.get('scope',data['scope'])==data['scope']}
     get=lambda ids:refs(ids,evidence,docmap)
     cases={key:case(key,meta[1]) for key,meta in DOMAINS.items()}
@@ -175,11 +176,50 @@ def build(data,notes,docs):
                 add(c,'root_causes','공시가 명시한 상위 배경: '+wording+' (추가 독립 검증 필요)',FACT,src)
             if domain=='industry' and re.search(TOPICS['financial'],wording):
                 add(c,'relationships','산업 요인과 기업 실적의 공시상 연결: '+wording,FACT,src)
+    for n in extra_notes:
+        if n.get('management_reason'):
+            m=n['management_reason'];src=refs(['n'],{'n':n},docmap)
+            for domain,pattern in TOPICS.items():
+                if re.search(pattern,m['text']):
+                    add(cases[domain],'direct_causes','경영진이 밝힌 원인: '+m['text'],FACT,src)
+                    if m['chain']:
+                        add(cases[domain],'relationships','경영진이 설명한 선행 요인과 결과: '+m['text'],FACT,src)
+                        add(cases[domain],'root_causes','경영진이 제시한 상위 배경: '+m['text']+' (독립 검증 필요)',FACT,src)
+        if not n.get('disclosed_reason'):continue
+        text=n['disclosed_reason'];src=refs(['n'],{'n':n},docmap)
+        add(cases['financial'],'direct_causes','기업이 공시한 매출·손익구조 변동 주요원인: '+text+' (개별 요인의 기여도 및 독립 검증은 미확인)',FACT,src)
+        if re.search(TOPICS['industry'],text):
+            add(cases['industry'],'relationships','기업이 공시한 산업·시장 요인과 손익구조 변동의 연결: '+text,FACT,src)
+    # Cross-document reasoning is a separate inference layer. The explicit
+    # causal sentences and a shared signed metric are necessary, not proof of
+    # a single physical cause. No arbitrary numerical attribution.
+    mode=data.get('period','annual')
+    context=(data['year'],data['quarter'],mode,data['scope'])
+    edges=causal_graph.extract([*notes,*extra_notes],docmap,context) if mode in ('annual','quarter','ytd') else []
+    chains,conflicts=causal_graph.paths(edges)
+    graph=[]
+    for path in chains:
+        nodes=[path[0]['a']]+[e['b'] for e in path]
+        labels=[name+' '+direction for name,direction in nodes]
+        src=refs(range(len(path)),{i:e for i,e in enumerate(path)},docmap)
+        if len({s['document_id'] for s in src})<2:continue
+        graph.append({'nodes':labels,'steps':[{'text':e['statement'],'sources':refs(['e'],{'e':e},docmap)} for e in path]})
+        txt=' → '.join(labels)+' (서로 다른 공시의 명시적 설명을 연결한 가설; 중간 요인의 동일성·인과 강도는 추가 검증 필요)'
+        for domain,pattern in TOPICS.items():
+            if re.search(pattern,' '.join(labels)):
+                add(cases[domain],'relationships',txt,INFER,src)
+                add(cases[domain],'root_causes','상위 원인 후보: '+labels[0]+' · '+txt,INFER,src)
+    for factor in sorted(conflicts):
+        rel=[e for e in edges if factor in (e['a'][0],e['b'][0])]
+        src=refs(range(len(rel)),{i:e for i,e in enumerate(rel)},docmap)
+        for domain,pattern in TOPICS.items():
+            if re.search(pattern,factor):
+                add(cases[domain],'gaps',factor+'의 변화 방향이 자료별로 상충하여 인과 경로 확정을 보류합니다.',INFER,src)
     for key,c in cases.items():
         add(c,'gaps','추가 확인 대상: '+DOMAINS[key][2],UNKNOWN)
         finish(c)
-    return {'version':1,'as_of':data['as_of'],'scope':data['scope'],'year':data['year'],'quarter':data['quarter'],
-            'cases':cases,'method':'공시 인용·검증된 산식·추론을 분리합니다. 직접 설명의 귀속은 공시 작성자이며, 독립 입증은 별도 검증 대상입니다.'}
+    return {'version':2,'as_of':data['as_of'],'scope':data['scope'],'year':data['year'],'quarter':data['quarter'],
+            'cases':cases,'causal_paths':graph,'supplemental_sources':list(extra_sources),'discovery_needed':any(any(x['classification']==UNKNOWN for x in c['root_causes']) for c in cases.values()),'method':'공시 인용·검증된 산식·추론을 분리합니다. 직접 설명의 귀속은 공시 작성자이며, 독립 입증은 별도 검증 대상입니다.'}
 
 def debt(data,docs):
     byid={d['id']:d for d in docs if d['published_at'][:10]<=data['as_of'][:10]}

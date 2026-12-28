@@ -65,14 +65,21 @@ function publicEmploymentAnalysis(a,compact=false){
 }
 function publicFactoryAnalysis(a,compact=false){
  const plants=a.plants||[],regions=Object.entries(a.regions||{});
- if(!plants.length)return '';
+ if(!plants.length)return compact?'':panel('생산시설 현황',empty('등록공장 자료 미확인','회사명으로 찾은 공장 후보가 없습니다. 수집 상태를 확인하거나 등록공장 검색을 보완하십시오.'),'<button data-v2="public-collect" data-value="factories">자료 갱신</button>');
  const metrics=uiMetrics([['등록공장 후보',num(plants.length,0)+'곳','공장관리번호 중복 제거'],['확인 지역',num(regions.length,0)+'개'],['확인 산업단지',num(a.parks?.length||0,0)+'개'],['주생산품 표기',num(a.products?.length||0,0)+'종류']]);
  const note='<p class="small muted">'+esc(a.reference||'회사명 검색 후보이며 기업의 전체 공장 수가 아닙니다.')+'</p>';
  if(compact)return metrics+note;
  const regionChart=regions.length?v2Card('지역별 확인 공장 후보',regions.map(x=>x[0]),[{name:'확인 후보',unit:'곳',values:regions.map(x=>x[1])}],'bar','공장관리번호 중복 제거 · 소재지 미확인 및 같은 번호의 주소 불일치는 제외'):'';
- const siteTable=table(['공장관리번호','주소','산업단지','업종','주생산품','최초 등록일','등록 고용인원'],plants.map(p=>[p.id,(p.addresses||[]).join(' / ')||'—',(p.parks||[]).join(' / ')||'—',(p.industries||[]).join(' / ')||'—',(p.products||[]).join(' / ')||'—',(p.registered||[]).join(' / ')||'—',(p.workers||[]).join(' / ')||'—']));
- return panel('생산거점 후보',metrics+note+(a.unidentified_rows?'<p class="small muted">공장관리번호 미확인 '+esc(a.unidentified_rows)+'행은 후보 수에서 제외했습니다.</p>':'')+
-  (a.truncated?'<p class="small muted">조회 행 표시 상한이 적용되었습니다.</p>':'')+regionChart+siteTable);
+ const counts=field=>[...plants.reduce((m,p)=>{for(const value of new Set(p[field]||[]))if(value)m.set(value,(m.get(value)||0)+1);return m},new Map())].sort((a,b)=>b[1]-a[1]);
+ const park=counts('parks'),products=counts('products');
+ const distribution=(title,items)=>items.length?v2Card(title,items.map(([k])=>k),[{name:'확인 후보',unit:'곳',values:items.map(([,v])=>v)}],'bar','한 공장에 여러 항목이 표시될 수 있어 합계가 후보 수를 초과할 수 있습니다.'):'';
+ const rows=plants.map(p=>[p.id,(p.addresses||[]).join(' / ')||'—',(p.parks||[]).join(' / ')||'—',(p.industries||[]).join(' / ')||'—',(p.products||[]).join(' / ')||'—',(p.registered||[]).join(' / ')||'—',(p.workers||[]).join(' / ')||'—']);
+ const siteTable=table(['공장관리번호','주소','산업단지','업종','주생산품','최초 등록일','등록 고용인원'],rows);
+ const list=typeof uiSearchList==='function'?uiSearchList('factory-sites','주소 · 산업단지 · 생산품 검색',plants.map(p=>({...p,search:[p.id,...(p.addresses||[]),...(p.parks||[]),...(p.industries||[]),...(p.products||[])].join(' ')})),p=>'<details class="ui-record-card"><summary><strong>'+esc((p.addresses||[])[0]||'소재지 미확인')+'</strong><small>'+esc((p.parks||[]).join(' · ')||'산업단지 미확인')+'</small></summary><div class="panel-body">'+table(['구분','확인 내용'],[['공장관리번호',p.id],['주소',(p.addresses||[]).join(' / ')||'—'],['업종',(p.industries||[]).join(' / ')||'—'],['주생산품',(p.products||[]).join(' / ')||'—'],['최초 등록일',(p.registered||[]).join(' / ')||'—'],['등록 고용인원',(p.workers||[]).join(' / ')||'—']])+'</div></details>',20):siteTable;
+ return note+metrics+'<div class="v2-grid">'+regionChart+distribution('산업단지별 등록 후보',park)+distribution('주생산품별 등록 후보',products)+'</div>'+
+  panel('생산거점 목록','<div class="panel-body">'+list+(a.unidentified_rows?'<p class="small muted">공장관리번호 미확인 '+esc(a.unidentified_rows)+'행은 후보 수에서 제외했습니다.</p>':'')+
+  (a.truncated?'<p class="small muted">조회 행 표시 상한이 적용되었습니다.</p>':'')+'</div>','<button data-v2="public-collect" data-value="factories">자료 갱신</button>')+
+  uiDeferred('생산시설 전체 수치 표',siteTable);
 }
 function publicAnalysisPanel(group,d){
  const a=d.analysis||{};

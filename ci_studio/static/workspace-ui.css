@@ -56,3 +56,15 @@
 .ui-rule-card dl{display:grid;grid-template-columns:85px minmax(0,1fr);gap:5px 12px;font-size:12px}
 .ui-rule-card dt{color:var(--muted)}.ui-rule-card dd{margin:0;overflow-wrap:anywhere}
 @media(max-width:680px){.ui-timeline article{grid-template-columns:1fr;gap:6px}.ui-rule-card dl{grid-template-columns:68px minmax(0,1fr)}}
+
+/* Shared searchable records for technology and production sites. */
+.ui-record-card{border:1px solid var(--line);background:var(--ui-surface);border-radius:4px;margin:0 0 8px;min-width:0}
+.ui-record-card>summary{cursor:pointer;padding:13px 16px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:8px 18px;align-items:center;list-style:none}
+.ui-record-card>summary::-webkit-details-marker{display:none}
+.ui-record-card>summary>strong{font-size:13px;overflow-wrap:anywhere;color:var(--ui-text)}
+.ui-record-card>summary>small{font-size:11px;color:var(--muted);overflow-wrap:anywhere;padding-right:14px;position:relative}
+.ui-record-card>summary>small:after{content:'›';position:absolute;right:0;color:var(--muted)}
+.ui-record-card[open]>summary>small:after{transform:rotate(90deg)}
+.ui-record-card[open]>summary{border-bottom:1px solid var(--line)}
+.ui-record-card .panel-body{overflow-wrap:anywhere}
+@media(max-width:760px){.ui-record-card>summary{grid-template-columns:1fr;gap:4px}}

@@ -541,7 +541,12 @@ function deepPanel(data,domains=['financial'],refresh=false){
   return '<article class="deep-case"><h3>'+esc(c.title)+'</h3><div class="deep-stages">'+blocks+'</div>'+proof+'</article>';
  }).join('');
  const timeline=(data.timeline||[]).length?'<details class="deep-proof"><summary>공시 사건·계약 변경 타임라인</summary><div class="ui-timeline">'+data.timeline.slice(-60).map(t=>'<article><time>'+esc(t.occurred_at||t.published_on)+'</time><div><small>공개 '+esc(t.published_on)+(t.occurred_at?' · 사건일 확인':' · 사건일 별도 미확인')+'</small><p>'+esc(t.text)+'</p>'+[...new Set((t.sources||[]).map(s=>s.document_id))].map(sourceBtn).join(' ')+'</div></article>').join('')+'</div></details>':'';
- return panel('심층 원인 분석','<div class="panel-body deep-analysis"><small class="muted">공개 기준일 '+esc(data.as_of)+' · '+(data.scope==='OFS'?'별도·공시 법인':'연결')+(data.year?' · '+esc(data.year)+'년':'')+'</small>'+cards+timeline+'<p class="small muted">'+esc(data.method||'')+'</p></div>',refresh&&!state.demo?'<button data-v2="deep-refresh">관련 공시 추가 확인</button>':'');
+ const relevantPaths=(data.causal_paths||[]).filter(path=>cases.some(c=>(c.relationships||[]).some(r=>r.text.includes(path.nodes.join(' → ')))));
+ const paths=relevantPaths.length?'<details class="deep-proof"><summary>복수 문서 원인 경로 · '+relevantPaths.length+'개</summary>'+relevantPaths.map(p=>'<article><strong>'+esc(p.nodes.join(' → '))+'</strong>'+p.steps.map((step,i)=>'<p><small>'+esc(i+1)+'. </small>'+esc(step.text)+' '+(step.sources||[]).map(s=>sourceBtn(s.document_id)).join(' ')+'</p>').join('')+'</article>').join('')+'</details>':'';
+ const references=(data.supplemental_sources||[]);
+ const additional=references.length?'<details class="deep-proof"><summary>추가 탐색 자료 · '+references.length+'건</summary>'+references.map(s=>'<article><strong>'+esc(s.title)+'</strong><small>'+esc(s.published_on)+' · '+esc(s.category)+' · '+esc(s.source_kind)+'</small><p>'+esc(s.summary||'')+'</p>'+sourceBtn(s.document_id)+'</article>').join('')+'</details>':'';
+ const content=panel('심층 원인 분석','<div class="panel-body deep-analysis"><small class="muted">공개 기준일 '+esc(data.as_of)+' · '+(data.scope==='OFS'?'별도·공시 법인':'연결')+(data.year?' · '+esc(data.year)+'년':'')+'</small>'+cards+paths+timeline+additional+'<p class="small muted">'+esc(data.method||'')+'</p>'+(refresh&&!state.demo&&data.discovery_needed?'<p data-deep-search-status class="small muted" role="status"></p>':'')+'</div>',refresh&&!state.demo?'<button data-v2="deep-refresh">관련 공시 추가 확인</button>':'');
+ return refresh&&!state.demo&&data.version===2&&data.discovery_needed?'<div data-deep-auto="'+esc(domains.join(','))+'" data-deep-year="'+esc(data.year)+'" data-deep-quarter="'+esc(data.quarter)+'" data-deep-scope="'+esc(data.scope)+'">'+content+'</div>':content;
 }
 // The optional layer must not hold the page's loading overlay open. The
 // ordinary financial/technology/production results render first.
@@ -559,8 +564,38 @@ function deepHydrate(main,token){
    if(html){slot.outerHTML=html}else slot.innerHTML='<div class="panel-header"><h2>심층 원인 분석</h2></div>'+empty('심층 근거 미확인','','<button data-v2="deep-refresh">관련 공시 추가 확인</button>');
   }
   if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
+  deepAutoSources(main,token);
  }).catch(e=>{
   if(!current())return;
   for(const slot of slots)if(main.contains(slot))slot.innerHTML='<div class="panel-header"><h2>심층 원인 분석</h2></div>'+empty('심층 근거 확인 실패','기존 분석 자료는 유지됩니다.','<button data-v2="deep-refresh">관련 공시 추가 확인</button>');
  });
+}
+
+const deepSourceRuns=new Map();
+function deepAutoSources(main,token){
+ if(state.demo||typeof v2PrepareRequest!=='function')return;
+ const context=v2Context(),key=JSON.stringify(context);
+ const slots=[...main.querySelectorAll('[data-deep-auto]')].filter(el=>!el.dataset.deepStarted&&+el.dataset.deepYear===context.year&&+el.dataset.deepQuarter===(context.period==='annual'?4:context.quarter)&&el.dataset.deepScope===context.scope);
+ if(!slots.length||!context.company_id)return;
+ slots.forEach(el=>el.dataset.deepStarted='1');
+ const current=()=>token===renderId&&key===JSON.stringify(v2Context());
+ const msg=(text)=>slots.forEach(slot=>{const p=slot.querySelector('[data-deep-search-status]');if(p&&main.contains(slot))p.textContent=text});
+ let run=deepSourceRuns.get(key);
+ if(!run||(!run.promise&&Date.now()-run.finished>6*60*60*1000)){
+  if(deepSourceRuns.size>=40)deepSourceRuns.delete(deepSourceRuns.keys().next().value);
+  run={finished:0,promise:null};deepSourceRuns.set(key,run);
+  run.promise=v2PrepareRequest('deep-sources',context).then(result=>{run.result=result;return result}).catch(()=>{run.result={status:'failed'};return run.result}).finally(()=>{run.finished=Date.now();run.promise=null});
+ }
+ if(!run.promise){if(run.result?.status==='failed'||run.result?.status==='partial')msg('추가 탐색 일부 미확인 · 기존 자료 유지');return;}
+ msg('추가 원문·연구자료 확인 중 · 기존 화면 사용 가능');
+ run.promise.then(async result=>{
+  if(!current())return;
+  if(!result.detail?.collected){msg(result.status==='completed'?'추가 탐색 완료 · 새 자료 없음':'추가 탐색 일부 미확인 · 기존 자료 유지');return;}
+  try{
+   if(typeof uiInvalidate==='function')uiInvalidate();
+   const data=await loadFilingAnalysis();if(!current())return;
+   for(const slot of slots)if(main.contains(slot)){const body=deepPanel(data.deep_analysis,slot.dataset.deepAuto.split(','),true);if(body)slot.outerHTML=body}
+   if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
+  }catch(e){if(current())msg('추가 자료 갱신 미확인 · 기존 자료 유지')}
+ }).catch(()=>{if(current())msg('추가 탐색 미완료 · 기존 자료 유지')});
 }

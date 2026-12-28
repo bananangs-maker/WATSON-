@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, deep_analysis, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, research_import, public_data, public_analysis, patent_intelligence
+from . import db, store, deep_analysis, supplemental, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, research_import, public_data, public_analysis, patent_intelligence
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -723,12 +723,42 @@ async def collect_research_workforce(ctx):
     return {'collected':count,'errors':errors}
 
 
+SUPPLEMENTAL_LOCK=asyncio.Lock()
+async def collect_supplemental(ctx):
+    # Separate admission control: do not queue optional jobs behind the core lock.
+    try:await asyncio.wait_for(SUPPLEMENTAL_LOCK.acquire(),timeout=2)
+    except asyncio.TimeoutError:return {'collected':0,'errors':['다른 추가 탐색이 진행 중입니다. 기존 자료는 유지됩니다.']}
+    try:
+        def labels():
+            c=store.company(ctx.company_id)
+            out=[c.get('industry') or '']
+            # Reuse verified focal product/segment names. No issuer-name guesses.
+            try:
+                d=filing_analysis.build(ctx.company_id,str(ctx.as_of),ctx.year,ctx.quarter,ctx.period,ctx.scope,ctx.demo,ctx.start_year)
+                out.extend(str(r['name']) for g in d.get('business',[]) if g.get('key') in ('product','segment')
+                    for y in g.get('years',[]) if y.get('year')==ctx.year for r in y.get('rows',[]) if r.get('name'))
+            except (ValueError,KeyError,TypeError):pass
+            # Product section can exist even without a numerical breakdown.
+            with db.connection() as conn:
+                row=conn.execute("SELECT content FROM documents WHERE company_id=? AND scope=? AND provider='DART 사업보고서' AND external_id LIKE '%:business:주요제품및서비스' AND reference_date LIKE ? AND published_at<=? ORDER BY published_at DESC LIMIT 1",
+                    (ctx.company_id,ctx.scope,str(ctx.year)+'-%',timestamp(str(ctx.as_of)))).fetchone()
+            if row:
+                for block in blocks(row['content']):
+                    if block['type']=='table':
+                        out.extend(cell['text'] for row in block['rows'] for cell in row if 0<len(cell['text'])<=60)
+            return list(dict.fromkeys(out))[:200]
+        return await supplemental.collect(ctx,await asyncio.to_thread(labels))
+    finally:SUPPLEMENTAL_LOCK.release()
+
 async def prepare_data(ctx,kind):
+    if kind=='deep-sources':return await collect_supplemental(ctx)
     if kind=='deep':
         # Bound supplementary investigation to the focal period and comparable
         # prior period. Reuse receipts and the existing collection lock.
         focused=ctx.model_copy(update={'start_year':max(ctx.start_year,ctx.year-1)})
-        return await prepare_filing_data(focused,'deep')
+        base=await prepare_filing_data(focused,'deep')
+        extra=await collect_supplemental(ctx)
+        return {'collected':base['collected']+extra['collected'],'errors':base['errors']+extra['errors'],'results':base.get('results',[])}
     if kind=='market':
         # Market prices and monetary denominators are independent; retain partial results.
         async def safe(operation):
@@ -761,7 +791,7 @@ async def prepare_data(ctx,kind):
     return await prepare_filing_data(ctx,kind)
 
 @router.post('/prepare/{kind}')
-async def prepare(kind:Literal['deep','financial','market','business','narrative','staff','staff-employees','staff-executives','staff-pay','staff-originals','investments','industry','production','ownership','debt','research-workforce','patents','public-profile','public-factories','public-employment','public-finance'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
+async def prepare(kind:Literal['deep','deep-sources','financial','market','business','narrative','staff','staff-employees','staff-executives','staff-pay','staff-originals','investments','industry','production','ownership','debt','research-workforce','patents','public-profile','public-factories','public-employment','public-finance'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     c=actual(ctx)
     if kind=='patents':
         # Automatic and explicit collection use the same operation key so they
@@ -784,11 +814,12 @@ async def prepare(kind:Literal['deep','financial','market','business','narrative
         return await asyncio.to_thread(job_start,tasks,operation,public_data.collect_auto,ctx,c,group)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
     operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v4' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
+    if kind=='deep-sources':operation=f'V2 심층 추가 탐색 {ctx.company_id} {ctx.scope} {ctx.year} {ctx.as_of} v1'
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,started_at,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:
         if existing['status']=='running':return {'job_id':existing['id'],'status':'running','operation':operation,'started_at':existing['started_at']}
-        if not refresh and existing['status'] in ('completed','partial') and existing['finished_at']:
+        if not refresh and existing['status'] in (('completed','partial','failed') if kind=='deep-sources' else ('completed','partial')) and existing['finished_at']:
             finished=datetime.fromisoformat(existing['finished_at'].replace('Z','+00:00'))
             if finished.tzinfo is None:finished=finished.replace(tzinfo=timezone.utc)
             if datetime.now(timezone.utc)-finished<timedelta(hours=6):

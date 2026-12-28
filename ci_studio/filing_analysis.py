@@ -11,14 +11,14 @@ import math
 import re
 import time
 from collections import defaultdict
-from . import benchmark, business_metrics, db, disclosure_detail, filing_risk, store
+from . import benchmark, business_metrics, db, disclosure_detail, filing_risk, store, supplemental
 from .finance import Financials, LABELS, PERCENT
 from .models import timestamp
 from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.12-causal'
+VERSION='filings-2.13-causal'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -305,7 +305,8 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     start_year=start_year if start_year is not None else year-4
     if not 0<=year-start_year<=9:raise ValueError('분석 기간은 최대 10개년입니다.')
     docs=[d for d in store.documents(cid,as_of,True,demo) if d['scope']==scope and d['source_type'] in ('기업 공시','공공기관 공식 데이터')]
-    fingerprint=hashlib.sha256(json.dumps([VERSION,cid,as_of,start_year,year,quarter,period,scope,[(d['id'],d['checksum']) for d in docs]],sort_keys=True).encode()).hexdigest()
+    verified=supplemental.manifest(cid,scope,year,as_of) if not demo else []
+    fingerprint=hashlib.sha256(json.dumps([VERSION,cid,as_of,start_year,year,quarter,period,scope,verified,[(d['id'],d['checksum']) for d in docs]],sort_keys=True).encode()).hexdigest()
     cache_key='filing-analysis:'+fingerprint
     with db.connection() as conn:
         cached=conn.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(cache_key,time.time())).fetchone()
@@ -529,7 +530,8 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
                   '분기·누적·TTM 선택 시 재무제표는 해당 기준, 주석 비교는 동일 분기 공시의 당기·전기 표시 기준입니다.']}
     from . import deep_analysis
     try:
-        result['deep_analysis']=deep_analysis.build(result,notes+business_by_year.get(year,[]),docs)
+        extra_notes,extra_sources=supplemental.evidence(docs,year,as_of,verified,scope,period) if not demo else ([],[])
+        result['deep_analysis']=deep_analysis.build(result,notes+business_by_year.get(year,[]),docs,extra_notes,extra_sources)
     except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError) as exc:
         logging.getLogger(__name__).warning('Deep filing analysis unavailable: %s',type(exc).__name__)
         result['deep_analysis']={'status':'unverified','message':'심층 원인 구조화 실패 · 기존 분석 유지','as_of':as_of,'scope':scope}

@@ -224,6 +224,7 @@ async function render({refresh=false,recovery=0}={}){
    }
    main.innerHTML=html;if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
    if(typeof deepHydrate==='function')deepHydrate(main,token);
+   if(typeof deepAutoSources==='function')deepAutoSources(main,token);
   }
   })();
   // This limits the visible page wait, not the server-side collection itself.
@@ -435,7 +436,13 @@ async function settingsPage(){
  return head+panel('자료 수집','<div class="panel-body toolbar"><button data-action="dart-companies">기업 목록 갱신</button><button data-action="dart-financials">재무자료 수집</button><button data-action="dart-document">원문 수집</button></div>');
 }
 
-async function sourceModal(id){const d=await api('/api/documents/'+id);showModal('원문 근거 확인',`<div class="chip-row">${badge(d.source_type,d.source_type==='언론 보도'?'amber':'')}${badge(d.scope)}${badge(d.provider)}</div><h3>${esc(d.title)}</h3><p class="small">기준일 ${esc(d.reference_date)} / 공표일 ${esc(d.published_at)} / 수집일 ${esc(d.collected_at)}</p><p class="small">문서 식별 ${esc(d.external_id||'미확인')} / 정정 대상 ${esc(d.revision_of||'없음')}</p>${d.url?`<a href="${esc(d.url)}" target="_blank" rel="noopener">공식 원문 열기</a>`:''}<pre>${esc(d.content)}</pre>`,null)}
+async function sourceModal(id){const d=await api('/api/documents/'+id);
+ const supplemental=['DART 심층 추가 탐색','KDI 경제정보센터 연구자료 요약'].includes(d.provider);
+ let content='<pre>'+esc(d.content)+'</pre>';
+ if(supplemental)try{const source=JSON.parse(d.content);content='<p class="small muted">'+esc(source.source_kind||'추가 탐색 자료')+'</p>'+
+  (source.sections||[]).map(s=>'<h3>'+esc(s.heading)+'</h3><pre>'+esc(s.body)+'</pre>').join('')+(source.summary?'<pre>'+esc(source.summary)+'</pre>':'')}catch{}
+ showModal('원문 근거 확인',`<div class="chip-row">${badge(d.source_type,d.source_type==='언론 보도'?'amber':'')}${badge(supplemental?'추가 탐색 · 재무수치와 별도':d.scope)}${badge(d.provider)}</div><h3>${esc(d.title)}</h3><p class="small">${supplemental?'자료 공개일':'기준일'} ${esc(d.reference_date)} / 공표일 ${esc(d.published_at)} / 수집일 ${esc(d.collected_at)}</p><p class="small">문서 식별 ${esc(d.external_id||'미확인')} / 정정 대상 ${esc(d.revision_of||'없음')}</p>${d.url?`<a href="${esc(d.url)}" target="_blank" rel="noopener">공식 원문 열기</a>`:''}${content}`,null)}
+
 function markDirty(){state.dirty=true;if($('#dirty'))$('#dirty').textContent='저장하지 않은 편집 내용'}
 async function saveReport(){if(!state.report)return;state.report=await api('/api/reports/'+state.report.report_id,{expected_version:state.report.version,sections:state.report.sections,reason:'문단·표·차트 직접 편집'},'PUT');state.dirty=false;toast('보고서 새 버전이 저장되었습니다.')}
 async function createReport(collect=false){

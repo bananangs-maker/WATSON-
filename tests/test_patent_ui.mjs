@@ -47,3 +47,13 @@ test('patent preparation rechecks server cache instead of using six-hour UI cach
  await vm.runInContext("v2AutoPrepare(false,{company_id:'a'},['patents'])",ux);
  assert.deepEqual(calls,['/api/v2/prepare/patents','/api/v2/prepare/patents']);
 });
+test('technology sections reuse standard tabs, metrics, chart cards and separate original list',()=>{
+ ctx.uiDeferred=(t,b)=>t+b;
+ ctx.data={company,peers:[],rules:[{name:'정제·분리'}],configured:true,start_year:2025,year:2025,as_of:'2026-12-28'};
+ const overview=js("patentPanel(data,'기술 개요')");
+ assert.match(overview,/확인된 특허/);assert.match(overview,/공개 확인 출원 추이/);assert.doesNotMatch(overview,/&lt;script&gt;/);
+ const comparison=js("patentPanel(data,'기술 분야·비교')");assert.match(comparison,/기술 포트폴리오 비교/);
+ const list=js("patentPanel(data,'특허 목록')");assert.match(list,/공개 특허 목록/);assert.match(list,/ui-record-card/);assert.match(list,/&lt;script&gt;/);
+ const ux=vm.createContext({state:{route:'v2-patents'}});vm.runInContext(v2,ux);
+ assert.deepEqual(Array.from(vm.runInContext("V2_TABS['v2-patents']",ux)),['기술 개요','기술 분야·비교','특허 목록']);
+});
