@@ -59,7 +59,7 @@ test('production series distinguishes sites and shows discrepancies with source 
 });
 
 function preparationHarness(){
- const calls=[],waiters=[],timers=[],restores=[],saved=new Map();
+ const calls=[],waiters=[],timers=[],deadlines=new Map(),restores=[],saved=new Map();let timerId=0;
  let generation='server-one';
  const scope={value:'CFS'};
  const main={innerHTML:'',attrs:{},setAttribute(k,v){this.attrs[k]=v}};
@@ -68,7 +68,7 @@ function preparationHarness(){
  const vmContext=vm.createContext({state,window:{CIProgress:progress},$:(s)=>s==='#main'?main:s==='#scope'?scope:null,
   nav(){},updateCompanySelect(){},sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)},companyName:()=>state.company,heading:(t)=>t,panel:(t,b)=>t+b,empty:(t,b,btn)=>t+b+btn,esc,
   ctx:()=>({year:2025,quarter:4,period:'annual',scope:scope.value,as_of:'2026-12-23',demo:state.demo}),
-  filingStartYear:()=>2021,qs:()=>'',setTimeout:fn=>{timers.push(fn)},
+  filingStartYear:()=>2021,qs:()=>'',setTimeout:(fn,ms)=>{const id=++timerId;if(ms===8*60*1000)deadlines.set(id,fn);else timers.push(fn);return id},clearTimeout:id=>deadlines.delete(id),
   api:(path,body)=>{if(path.endsWith('/restore')){const id=path.split('/').at(-2);restores.push({id,generation});return Promise.resolve({company:{id,name:id},generation})}calls.push({path,body});return new Promise((resolve,reject)=>waiters.push({path,resolve,reject}))},
  });
  vm.runInContext(code,vmContext);
@@ -78,7 +78,7 @@ function preparationHarness(){
  const run=(src)=>vm.runInContext(src,vmContext);
  const tick=()=>new Promise(resolve=>setImmediate(resolve));
  const answer=async(path,result,fail=false)=>{await tick();const i=waiters.findIndex(w=>w.path===path);assert.ok(i>=0,'pending '+path);const w=waiters.splice(i,1)[0];fail?w.reject(result instanceof Error?result:Error(result)):w.resolve(result);await tick()};
- return {state,main,progress,calls,restores,scope,saved,setGeneration:v=>generation=v,run,tick,answer,async pulse(){const timer=timers.shift();assert.ok(timer);timer();await tick()}};
+ return {state,main,progress,calls,restores,scope,saved,setGeneration:v=>generation=v,run,tick,answer,deadlines,async expirePage(){const pending=[...deadlines.values()];assert.ok(pending.length);pending.at(-1)();await tick()},async pulse(){const timer=timers.shift();assert.ok(timer);timer();await tick()}};
 }
 test('industry renders no result or unconfirmed panel before the actual collection completes',async()=>{
  const h=preparationHarness(),render=h.run('render()');
@@ -378,4 +378,25 @@ test('scatter numeric axes fit long labels and legacy charts share the safe marg
  const oldTicks=assertTickBounds(legacy);
  assert.equal(oldTicks[0].label,'-123,456,789,012');
  assert.equal(oldTicks.at(-1).label,'37,856,000,000');
+});
+
+
+test('page deadline removes both loading indicators and ignores a late result',async()=>{
+ const h=preparationHarness();const rendered=h.run('render()');
+ await h.answer('/api/v2/prepare/industry',{status:'running',job_id:61});
+ await h.expirePage();await rendered;
+ assert.match(h.main.innerHTML,/화면 대기 시간이 초과/);
+ assert.match(h.main.innerHTML,/다시 확인/);
+ assert.equal(h.main.attrs['aria-busy'],'false');assert.equal(h.progress.active.size,0);
+ const timeoutHtml=h.main.innerHTML;
+ await h.pulse();await h.answer('/api/jobs/61',{status:'completed'});
+ assert.equal(h.main.innerHTML,timeoutHtml);
+ assert.equal(h.deadlines.size,0);
+});
+test('a rendering setup failure clears an existing inline loading state',async()=>{
+ const h=preparationHarness();h.main.setAttribute('aria-busy','true');
+ h.run("v2Shell=()=>{throw Error('화면 초기화 실패')}");
+ await h.run('render()');
+ assert.match(h.main.innerHTML,/화면 초기화 실패/);
+ assert.equal(h.main.attrs['aria-busy'],'false');assert.equal(h.progress.active.size,0);
 });

@@ -154,16 +154,21 @@ async function fillBenchmark(recheck=false){
    const name=state.companies.find(c=>c.id===company_id)?.name||company_id;
    window.CIProgress.update(progress,{detail:name+' · 보관 자료 확인 및 미확보 공시 수집',rows:results,completed:results.length});
    try{
-    const {job_id}=await api('/api/dart/collect/start',{
+    const {job_id,operation,started_at}=await api('/api/dart/collect/start',{
      company_id,start_year:request.start_year,end_year:request.end_year,scope:request.scope,
      quarter:4,as_of:request.as_of,include_notes:true,include_business:true,only_missing:!recheck,recheck
     });
     let job;
+    const deadline=Date.now()+300000;
     do{
+     if(Date.now()>=deadline)throw Error('수집 상태 확인 시간이 초과되었습니다. 서버에서 계속 진행될 수 있으니 다시 확인해 주세요.');
      await new Promise(resolve=>setTimeout(resolve,1800));
+     if(Date.now()>=deadline)throw Error('수집 상태 확인 시간이 초과되었습니다. 서버에서 계속 진행될 수 있으니 다시 확인해 주세요.');
      job=await api('/api/jobs/'+job_id);
-     window.CIProgress.update(progress,{detail:name+' · '+(job.detail.current_year||request.end_year)+'년 공시 확인',rows:results,completed:results.length});
-    }while(job.status==='running');
+     if((operation&&job.operation!==operation)||(started_at&&job.started_at!==started_at))throw Error('서버 재시작으로 수집 작업이 교체되었습니다. 다시 확인해 주세요.');
+     window.CIProgress.update(progress,{detail:name+' · '+(job.detail?.current_year||request.end_year)+'년 공시 확인',rows:results,completed:results.length});
+    }while(['running','starting','queued','pending'].includes(job.status));
+    if(!['completed','failed','partial','partial_or_pending'].includes(job.status))throw Error('수집 완료 여부를 확인하지 못했습니다. 다시 확인해 주세요.');
     const outcome=job.detail?.results||[];
     const complete=outcome.filter(r=>['collected','reused'].includes(r.status)&&!r.coverage?.gaps?.length&&!r.notes_error&&!r.business?.gaps?.length).length;
     const changed=outcome.filter(r=>r.revision?.changed).length;
@@ -177,7 +182,8 @@ async function fillBenchmark(recheck=false){
    }
   }
   await runBenchmark(request);
-  window.CIProgress.complete(progress,{title:'비교 공시 수집 처리 완료',rows:results,detail:'미확보 지표와 출처는 비교표에서 확인할 수 있습니다.'});
+  window.CIProgress.complete(progress,{title:'비교 공시 수집 처리 완료',rows:results,detail:'미확보 지표와 출처는 비교표에서 확인할 수 있습니다.',minimized:true});
+  toast('비교 공시 수집 처리 완료 · 확인 필요 항목은 처리 결과에서 확인하세요.');
  }catch(error){
   window.CIProgress.complete(progress,{title:'비교 공시 수집 확인 필요',rows:results,detail:error.message,error:true});
   throw error;

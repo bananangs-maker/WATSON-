@@ -29,14 +29,24 @@ async function api(path,body,method){
   const opt={method:verb,headers:{}};
   if(controller)opt.signal=controller.signal;
   if(body!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body)}
-  const timer=controller&&typeof setTimeout==='function'?setTimeout(()=>controller.abort(),timeout):null;
-  let failed;
+  let timer=null,failed;
   try{
-   const r=await fetch(path,opt),generation=r.headers?.get('X-ARGUS-Generation');
+   // Race the entire HTTP response (including its body) against a hard deadline.
+   // Abort is best-effort; even a fetch/body that ignores it must release the UI.
+   const request=(async()=>{
+    const r=await fetch(path,opt);
+    if(r.status===401)return {r};
+    let payload;try{payload=await r.json()}catch(e){if(r.ok)throw e;payload={detail:'서버 응답을 확인하지 못했습니다.'}}
+    return {r,payload};
+   })();
+   const {r,payload}=typeof setTimeout==='function'?await Promise.race([request,new Promise((_,reject)=>{
+    timer=setTimeout(()=>{const e=Error('서버 응답 대기 시간이 초과되었습니다. 다시 확인해 주세요.');e.code='request_timeout';reject(e);controller?.abort()},timeout);
+   })]):await request;
+   const generation=r.headers?.get('X-ARGUS-Generation');
    if(generation&&state.serverGeneration&&generation!==state.serverGeneration&&['/api/v2/','/api/filing-analysis/','/api/risk/','/api/jobs/'].some(prefix=>path.startsWith(prefix))&&r.status!==401){const e=Error('서버가 다시 시작되어 자료를 연결합니다.');e.code='server_changed';throw e}
    if(r.status===401){window.CIProgress.suspend();$('#login').classList.remove('hidden');const e=Error('로그인이 필요합니다.');e.status=401;throw e}
-   if(!r.ok){let x;try{x=await r.json()}catch{x={detail:'서버 응답을 확인하지 못했습니다.'}}const e=Error(typeof x.detail==='string'?x.detail:JSON.stringify(x.detail));e.status=r.status;e.code=x.code;throw e}
-   const payload=await r.json();if(invalidate&&typeof uiInvalidate==='function')uiInvalidate();return payload;
+   if(!r.ok){const e=Error(typeof payload?.detail==='string'?payload.detail:JSON.stringify(payload?.detail)||'서버 응답을 확인하지 못했습니다.');e.status=r.status;e.code=payload?.code;throw e}
+   if(invalidate&&typeof uiInvalidate==='function')uiInvalidate();return payload;
   }catch(e){
    failed=e;
    if(e.name==='AbortError'||controller?.signal.aborted){failed=Error('서버 응답 대기 시간이 초과되었습니다. 다시 확인해 주세요.');failed.code='request_timeout'}
@@ -146,30 +156,30 @@ function setPageLoading(html){
 }
 async function render({refresh=false,recovery=0}={}){
  const token=++renderId,route=state.route,company=state.company;
- if(refresh&&typeof uiInvalidate==='function')uiInvalidate();
  const main=$('#main'),isCurrent=()=>token===renderId;
  if(renderProgressId){window.CIProgress.end(renderProgressId);renderProgressId=null}
- nav();
- const isV2=route.startsWith('v2-')&&company;
- const shell=isV2?v2Shell():route==='compare'?compareShell():'';
- const collection=state.collection;
- // Manual filing jobs have their own progress dialog. Do not surface partially
- // collected analysis in the same company while a filing job is still running.
- if(!state.demo&&collection?.status==='unverified'&&collection.company_id===company&&route!=='settings'){
-  main.setAttribute('aria-busy','false');
-  main.innerHTML=shell+panel('수집 상태 확인 실패',empty('수집 상태를 다시 확인하십시오.','','<button data-action="resume-collection">다시 확인</button>'));return;
- }
- if(!state.demo&&['starting','running'].includes(collection?.status)&&collection.company_id===company&&route!=='settings'){
-  setPageLoading(shell+loadingView('공시 수집 중'));return;
- }
- setPageLoading(shell+loadingView());
- const auto=Boolean(company&&!state.demo&&(isV2||route==='notes'));
- const context=auto?v2Context():null,kinds=auto?(route==='notes'?['business']:v2PrepareKind()):[];
- const title=auto?((V2_NAMES[route]||'주석 탐색')+' 자료 확인 중'):{notes:'공시 분석 중',compare:'기업 비교 중',risk:'재무위험 분석 중'}[route]||'자료 확인 중';
- const detail=auto?[companyName(),...kinds.map(k=>V2_PREPARE_LABELS[k])].filter(Boolean).join(' · '):companyName();
- const progressId=(company||route==='compare')&&(auto||!window.CIProgress.hasJob())?window.CIProgress.begin(title,{detail,delay:250}):null;
- renderProgressId=progressId;
+ let shell='',auto=false,progressId=null,deadlineTimer=null;
+ const blockedByCollection=()=>!state.demo&&['starting','running'].includes(state.collection?.status)&&state.collection.company_id===company&&route!=='settings';
  try{
+  if(refresh&&typeof uiInvalidate==='function')uiInvalidate();
+  nav();
+  const isV2=route.startsWith('v2-')&&company;
+  shell=isV2?v2Shell():route==='compare'?compareShell():'';
+  const collection=state.collection;
+  // Manual filing jobs retain their own progress, and partial data is not
+  // presented as complete while the running job is being checked.
+  if(!state.demo&&collection?.status==='unverified'&&collection.company_id===company&&route!=='settings'){
+   main.innerHTML=shell+panel('수집 상태 확인 실패',empty('수집 상태를 다시 확인하십시오.','','<button data-action="resume-collection">다시 확인</button>'));return;
+  }
+  if(blockedByCollection()){setPageLoading(shell+loadingView('공시 수집 중'));return}
+  setPageLoading(shell+loadingView());
+  auto=Boolean(company&&!state.demo&&(isV2||route==='notes'));
+  const context=auto?v2Context():null,kinds=auto?(route==='notes'?['business']:v2PrepareKind()):[];
+  const title=auto?((V2_NAMES[route]||'주석 탐색')+' 자료 확인 중'):{notes:'공시 분석 중',compare:'기업 비교 중',risk:'재무위험 분석 중'}[route]||'자료 확인 중';
+  const detail=auto?[companyName(),...kinds.map(k=>V2_PREPARE_LABELS[k])].filter(Boolean).join(' · '):companyName();
+  progressId=(company||route==='compare')&&(auto||!window.CIProgress.hasJob())?window.CIProgress.begin(title,{detail,delay:250}):null;
+  renderProgressId=progressId;
+  const work=(async()=>{
   let jobs=[];
   if(company&&!state.demo&&(auto||route==='risk')){
    const restored=await ensureCompanyReady(company);
@@ -214,16 +224,31 @@ async function render({refresh=false,recovery=0}={}){
    }
    main.innerHTML=html;if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
   }
+  })();
+  // This limits the visible page wait, not the server-side collection itself.
+  // A later retry can reconnect to the original job without duplicate collection.
+  await (typeof setTimeout==='function'?Promise.race([work,new Promise((_,reject)=>{
+   deadlineTimer=setTimeout(()=>{const e=Error('화면 대기 시간이 초과되었습니다. 수집 작업은 서버에서 계속될 수 있습니다. 다시 확인해 주세요.');e.code='render_timeout';reject(e)},8*60*1000);
+  })]):work);
  }catch(e){
   if(isCurrent()&&company&&!state.demo&&recovery<1&&['server_changed','company_not_found'].includes(e.code)){
    return await render({refresh:false,recovery:recovery+1});
   }
-  if(isCurrent())main.innerHTML=shell+panel('자료 확인 실패',empty('요청을 완료하지 못했습니다.',e.message,'<button '+(auto?'data-v2="retry"':'data-action="reload"')+'>다시 확인</button>'));
+  if(isCurrent()){
+   // Invalidate the token before publishing the timeout screen: an eventual
+   // late response must not overwrite the visible retry panel or next company.
+   if(e.code==='render_timeout')++renderId;
+   main.innerHTML=shell+panel('자료 확인 실패',empty('요청을 완료하지 못했습니다.',e.message,'<button '+(auto?'data-v2="retry"':'data-action="reload"')+'>다시 확인</button>'));
+   main.setAttribute('aria-busy','false');
+  }
  }finally{
+  if(deadlineTimer!==null&&typeof clearTimeout==='function')clearTimeout(deadlineTimer);
   if(progressId)window.CIProgress.end(progressId);
-  if(isCurrent()){renderProgressId=null;if(!(['starting','running'].includes(state.collection?.status)&&state.collection.company_id===company&&route!=='settings'&&!state.demo))main.setAttribute('aria-busy','false')}
+  if(renderProgressId===progressId)renderProgressId=null;
+  if(isCurrent()&&!blockedByCollection())main.setAttribute('aria-busy','false');
  }
 }
+
 function reportSectionOptions(){
  const template=state.reportTemplates?.find(t=>String(t.id)===$('#report-template')?.value);
  const choices=template?.sections?.map(entry=>[entry.key,entry.title])||sections;
@@ -467,9 +492,10 @@ async function collectRange(reportRequest=null,reportRefresh=null){
    scope:request?.scope||c.scope,as_of:request?.as_of||c.as_of,include_notes:true,include_business:quarter===4,
    quarter,include_credit:Boolean(request),only_missing:Boolean(reportRequest),recheck:Boolean(reportRefresh)});
   Object.assign(state.collection,{id:job_id,status:'running',operation,startedAt:started_at,deadline:Date.now()+300000});
-  await render();pollCollection();
+  void pollCollection();
+  if(state.company===cid)await render();
  }catch(error){
-  state.collection=previous;await render();
+  state.collection=previous;if(state.company===cid)await render();
   window.CIProgress.complete(progressId,{title:'자료 수집을 시작하지 못했습니다.',detail:error.message,error:true});
   throw error;
  }
@@ -485,33 +511,36 @@ function cancelCatalogSearch(){
  state.catalogTimer=null;state.catalogProgressId=null;
 }
 function catalogSearchCurrent(token,query,box){return token===catalogSearchSequence&&$('#company-search-results')===box&&$('#company-search')?.value.trim()===query}
-async function searchCompany({recovery=0}={}){
+async function searchCompany({recovery=0,deadline=Date.now()+180000,completedScans=0}={}){
  const q=$('#company-search').value.trim();if(!q)throw Error('기업명 또는 종목코드를 입력하십시오.');
  cancelCatalogSearch();
  const token=catalogSearchSequence,box=$('#company-search-results');
  const current=()=>catalogSearchCurrent(token,q,box);
  box.innerHTML='<div class="loading">OpenDART 공식 기업 목록을 조회하고 있습니다…</div>';
  try{
+  if(Date.now()>deadline)throw Error('기업 목록 확인 시간이 초과되었습니다. 다시 검색해 주세요.');
   const data=await api('/api/companies/search?q='+encodeURIComponent(q));
   if(!current())return;
   if(data.status==='indexing'){
+   if(completedScans>=1||Date.now()>deadline)throw Error('기업 목록 갱신 후에도 조회 결과를 확인하지 못했습니다. 다시 검색해 주세요.');
    box.innerHTML='<div class="loading">공식 기업 목록을 준비하고 있습니다. 창을 닫거나 다른 검색을 시작할 수 있습니다.</div>';
    state.catalogProgressId=window.CIProgress.begin('공식 기업 목록을 준비합니다.',{kind:'job',detail:'OpenDART 공시대상 법인 목록 확인 중'});
-   void pollCatalog(data.job_id,q,state.catalogProgressId,token,Date.now()+180000,recovery,box,data.operation);return;
+   void pollCatalog(data.job_id,q,state.catalogProgressId,token,deadline,recovery,box,data.operation,completedScans);return;
   }
   box.innerHTML=`<p class="small">${esc(data.source)} · 결과 ${data.results.length}개${data.results.length===50?' (상위 50개, 검색어를 구체화하십시오.)':''}</p>`+(data.results.length?table(['법인명','종목코드','DART 고유번호','선택'],data.results.map(c=>[esc(c.name),esc(c.stock_code||'비상장'),esc(c.corp_code),`<button class="textlink" data-watch="${esc(c.id)}">${state.route==='compare'?'비교에 추가':'조사 대상 지정'}</button>`]),true):empty('공식 목록에 검색 결과가 없습니다.','정식 법인명 또는 종목코드로 다시 검색하십시오.'))+(data.catalog_complete===false?'<p class="small muted">현재까지 확인된 공식 기업입니다. 전체 목록은 준비 중입니다.</p>':'');
  }catch(e){if(current())box.innerHTML=empty('공식 기업 검색 실패',e.message,'<button data-action="company-search">다시 검색</button>');else return;throw e}
 }
-async function pollCatalog(jobId,query,progressId,token,deadline,recovery,box,operation){
+async function pollCatalog(jobId,query,progressId,token,deadline,recovery,box,operation,completedScans=0){
  const current=()=>catalogSearchCurrent(token,query,box);
  if(!current()){window.CIProgress.end(progressId);return}
  try{
   if(Date.now()>deadline)throw Error('기업 목록 확인 시간이 초과되었습니다. 다시 검색하면 진행 상태에 연결합니다.');
   const job=await api('/api/jobs/'+jobId);
   if(!current()){window.CIProgress.end(progressId);return}
+  if(Date.now()>=deadline&&job.status==='running')throw Error('기업 목록 확인 시간이 초과되었습니다. 다시 검색하면 진행 상태에 연결합니다.');
   if(operation&&job.operation!==operation){const e=Error('수집 작업이 교체되었습니다.');e.status=404;throw e}
-  if(job.status==='running'){state.catalogTimer=setTimeout(()=>pollCatalog(jobId,query,progressId,token,deadline,recovery,box,operation),2500);return}
-  if(job.status==='completed'){window.CIProgress.end(progressId);state.catalogProgressId=null;await searchCompany({recovery});return}
+  if(job.status==='running'){state.catalogTimer=setTimeout(()=>pollCatalog(jobId,query,progressId,token,deadline,recovery,box,operation,completedScans),2500);return}
+  if(job.status==='completed'){window.CIProgress.end(progressId);state.catalogProgressId=null;await searchCompany({recovery,deadline,completedScans:completedScans+1}).catch(()=>{});return}
   if(job.status==='interrupted'){const e=Error('서버가 재시작되었습니다.');e.status=404;throw e}
   throw Error(job.detail?.reason||'공식 기업 목록을 확인하지 못했습니다.');
  }catch(e){
@@ -521,7 +550,7 @@ async function pollCatalog(jobId,query,progressId,token,deadline,recovery,box,op
   if(recovery<1&&(e.status===404||e.code==='server_changed')){
    state.serverGeneration=null;
    if(typeof v2State!=='undefined')v2State.prepared.clear();if(typeof uiInvalidate==='function')uiInvalidate();
-   await searchCompany({recovery:recovery+1}).catch(()=>{});return;
+   await searchCompany({recovery:recovery+1,deadline,completedScans}).catch(()=>{});return;
   }
   box.innerHTML=empty('공식 기업 목록 조회 실패',e.message,'<button data-action="company-search">다시 검색</button>');
  }
@@ -529,13 +558,46 @@ async function pollCatalog(jobId,query,progressId,token,deadline,recovery,box,op
 
 async function finishReport(request){const r=await api('/api/reports',request);state.company=request.company_id;state.report=r;state.dirty=false;state.route='reports';await loadCompanies();await render();toast('수집된 근거로 초안을 생성했습니다. 누락 항목과 판단 근거를 검토하십시오.')}
 function collectionCard(){const j=state.collection;if(!j)return '';const detail=j.detail||{},rows=detail.results||[];const labels={collected:'공시 처리',reused:'보관 자료 확인',no_data:'공시 미확인',scope_mismatch:'연결·별도 불일치',revision_pending:'정정 수치 미확보',after_cutoff:'기준일 이전 버전 미확보',failed:'수집 실패'};return '<div id="collection-progress">'+panel('공식 자료 수집 · '+j.name,`<div class="panel-body"><b>${j.status==='running'?`${detail.current_year||''}년 재무·공시 원문 수집 중`:'수집 처리 종료'}</b>${detail.reason?`<p class="negative">${esc(detail.reason)}</p>`:''}<p class="small muted">연도별 수집 결과와 실패 사유를 표시합니다. 공시가 없는 연도는 수치를 채우지 않습니다.</p>${table(['연도','재무','주석 원문','상세'],rows.map(r=>[r.year,labels[r.status]||r.status,r.notes_error?'수집 실패':r.notes?'추출 완료 / 검토 필요':'없음',r.reason||r.coverage?.gaps?.join(' · ')||r.notes_error||r.message||`${r.facts??0}개 수치`]))}</div>`)+'</div>'}
-async function pollCollection(){clearTimeout(state.collectionTimer);const current=state.collection;if(!current||current.status!=='running')return;try{if(current.deadline&&Date.now()>current.deadline)throw Error('상태 확인 대기 시간이 초과되었습니다. 다시 확인하면 기존 작업에 연결합니다.');const job=await api('/api/jobs/'+current.id);if(state.collection!==current)return;if((current.operation&&job.operation!==current.operation)||(current.startedAt&&job.started_at!==current.startedAt))throw Error('서버 재시작으로 수집 작업이 교체되었습니다. 다시 수집을 시작하십시오.');Object.assign(current,{status:job.status,detail:job.detail});const rows=(job.detail.results||[]).map(r=>({label:r.year+'년',value:r.reason||r.coverage?.gaps?.join(' · ')||r.notes_error||r.message||(r.notes?'재무·원문 수집 완료':'재무 '+(r.facts??0)+'개 수치 확인')+(r.risk_monitor?' · '+r.risk_monitor:''),error:r.status==='failed'||!!r.notes_error||!!r.coverage?.gaps?.length}));window.CIProgress.update(current.progressId,{detail:job.status==='running'?`${current.name} · ${job.detail.current_year||''}년 공식 자료 확인 중`:current.name+' · 연도별 처리 결과',completed:rows.length,total:current.total,rows});if(job.status==='running'){const box=$('#collection-progress');if(box)box.outerHTML=collectionCard();state.collectionTimer=setTimeout(pollCollection,2500);return;}const request=current.reportRequest;current.reportRequest=null;if(typeof uiInvalidate==='function')uiInvalidate();await render();if(request&&(job.detail.results||[]).some(r=>['collected','reused','revision_pending'].includes(r.status))){window.CIProgress.update(current.progressId,{title:'확보한 근거로 보고서를 구성합니다.'});await finishReport(request)}
- const refresh=current.reportRefresh;
- current.reportRefresh=null;
- if(refresh&&state.report?.report_id===refresh.report_id&&(job.detail.results||[]).some(r=>['collected','reused','revision_pending'].includes(r.status))){
-  await refreshReport(null,refresh.as_of);
+async function pollCollection(){
+ clearTimeout(state.collectionTimer);
+ const current=state.collection;if(!current||current.status!=='running')return;
+ try{
+  if(current.deadline&&Date.now()>=current.deadline)throw Error('상태 확인 대기 시간이 초과되었습니다. 다시 확인하면 기존 작업에 연결합니다.');
+  const job=await api('/api/jobs/'+current.id);if(state.collection!==current)return;
+  if((current.operation&&job.operation!==current.operation)||(current.startedAt&&job.started_at!==current.startedAt))throw Error('서버 재시작으로 수집 작업이 교체되었습니다. 다시 수집을 시작하십시오.');
+  const active=['running','starting','queued','pending'].includes(job.status);
+  if(!active&&!['completed','failed','partial','partial_or_pending','interrupted'].includes(job.status))throw Error('수집 상태를 확인하지 못했습니다. 다시 확인해 주세요.');
+  const detail=job.detail&&typeof job.detail==='object'?job.detail:{};
+  const results=Array.isArray(detail.results)?detail.results:[];
+  Object.assign(current,{status:active?'running':job.status,detail:{...detail,results}});
+  const rows=results.map(r=>({label:r.year+'년',value:r.reason||r.coverage?.gaps?.join(' · ')||r.notes_error||r.message||(r.notes?'재무·원문 수집 완료':'재무 '+(r.facts??0)+'개 수치 확인')+(r.risk_monitor?' · '+r.risk_monitor:''),error:r.status==='failed'||!!r.notes_error||!!r.coverage?.gaps?.length}));
+  window.CIProgress.update(current.progressId,{detail:active?`${current.name} · ${detail.current_year||''}년 공식 자료 확인 중`:current.name+' · 연도별 처리 결과',completed:rows.length,total:current.total,rows,...(!active?{minimized:true}:{})});
+  if(active){
+   const box=$('#collection-progress');if(box)box.outerHTML=collectionCard();
+   state.collectionTimer=setTimeout(pollCollection,2500);return;
+  }
+  const request=current.reportRequest;current.reportRequest=null;
+  if(typeof uiInvalidate==='function')uiInvalidate();
+  if(state.company===current.company_id)await render();
+  const acquired=results.some(r=>['collected','reused','revision_pending'].includes(r.status));
+  if(request&&acquired){
+   window.CIProgress.update(current.progressId,{title:'확보한 근거로 보고서를 구성합니다.'});await finishReport(request);
+  }
+  const refresh=current.reportRefresh;current.reportRefresh=null;
+  if(refresh&&state.report?.report_id===refresh.report_id&&acquired)await refreshReport(null,refresh.as_of);
+  const success=job.status==='completed';
+  window.CIProgress.complete(current.progressId,{title:success?'공식 자료 수집 완료':'수집 결과 확인이 필요합니다.',detail:detail.reason||detail.credit?.gaps?.join(' · ')||(success?'확보된 원문과 표를 분석 화면에서 확인하십시오.':'일부 기간 또는 원문을 확보하지 못했습니다. 완료된 자료는 보존했습니다.'),error:!success,minimized:true});
+  toast(success?'공식 자료 수집 완료':'수집 결과 확인이 필요합니다.');
+ }catch(e){
+  if(state.collection!==current)return;
+  if(current.status==='running')current.status='unverified';
+  current.detail={reason:e.message,results:current.detail?.results||[]};
+  window.CIProgress.complete(current.progressId,{title:'수집 상태 확인이 필요합니다.',detail:e.message,error:true});
+  if(state.company===current.company_id)await render();
+  toast(e.message);
  }
- window.CIProgress.complete(current.progressId,{title:job.status==='completed'?'공식 자료 수집 완료':'수집 결과 확인이 필요합니다.',detail:job.detail.reason||job.detail.credit?.gaps?.join(' · ')||(job.status==='completed'?'확보된 원문과 표를 분석 화면에서 확인하십시오.':'일부 기간 또는 원문을 확보하지 못했습니다. 완료된 자료는 보존했습니다.'),error:job.status!=='completed'});}catch(e){if(current.status==='running')current.status='unverified';current.detail={reason:e.message,results:current.detail?.results||[]};window.CIProgress.complete(current.progressId,{title:'수집 상태 확인이 필요합니다.',detail:e.message,error:true});await render();toast(e.message)}}
+}
+
 const actions={
  'resume-collection':async()=>{const current=state.collection;if(current?.status!=='unverified')return;
   window.CIProgress.end(current.progressId);current.status='running';current.deadline=Date.now()+300000;
@@ -636,7 +698,7 @@ const actions={
  'quality-compare':async()=>{const data=await Promise.all(state.companies.map(async c=>({c,records:await api(`/api/records/${c.id}?${qs({category:'quality'})}`)})));const groups={};data.forEach(({c,records})=>records.forEach(r=>{const p=r.payload;if(!['analyte','matrix','method','unit','metric_type'].every(k=>p[k]))return;const key=['analyte','matrix','method','unit','metric_type'].map(k=>p[k]).join(' / ');(groups[key]??=[]).push({name:c.name,value:p.value,source:r.document_id})}));showModal('동일 분석 조건의 품질 자료',Object.entries(groups).map(([key,rows])=>`<h3>${esc(key)}</h3>${table(['기업','공개 수치','근거'],rows.map(r=>[esc(r.name),num(r.value),sourceBtn(r.source)]),true)}`).join('')||empty('동일 조건 자료 미확보','분석 대상·매질·시험방법·단위·지표유형이 같은 자료가 필요합니다.'),null)},
  'compare-details':async()=>{const rows=[];for(const k of ['revenue','operating_margin','cfo','debt_ratio','net_debt']){const vals=state.comparison.filter(x=>x.data.values[k]!==null).map(x=>x.data.values[k]).sort((a,b)=>a-b);const median=vals.length?(vals[Math.floor((vals.length-1)/2)]+vals[Math.floor(vals.length/2)])/2:null;for(const {company:c,data:f} of state.comparison)rows.push([esc(c.name),esc(f.labels[k]),metric(f.values[k],k),metric(median,k),f.values[k]!==null&&median!==null?metric(f.values[k]-median,k):'미확인'])}showModal('선택 기업군 중앙값과 격차','<p class="small muted">등록한 관심 기업군 기준이며 업종 전체 통계가 아닙니다. 미확인 기업은 중앙값에서 제외됩니다.</p>'+table(['기업','지표','수치','선택군 중앙값','절대 격차'],rows,true),null)}
 };
-const analysisActions={'compare-operating':'비교 기업의 생산·연구개발 공시를 확인합니다.','reload':'선택 조건으로 자료를 분석합니다.','stress':'현금흐름 스트레스 시나리오를 계산합니다.','risk-refresh':'최근 공식 신용사건과 재무제표 주석을 확인합니다.','monitor':'재무위험 신호를 점검합니다.','risk-history':'과거 공개 시점의 위험을 비교합니다.','note-peer-compare':'주석 표의 비교 기준을 확인합니다.','company-search':'공식 기업을 검색합니다.','check-dart':'OpenDART 연결을 확인합니다.','dart-companies':'공식 기업 목록을 동기화합니다.','dart-financials':'선택 기간의 재무정보를 수집합니다.','modal-submit':'입력 자료를 확인하고 처리합니다.'};
+const analysisActions={'compare-operating':'비교 기업의 생산·연구개발 공시를 확인합니다.','stress':'현금흐름 스트레스 시나리오를 계산합니다.','risk-refresh':'최근 공식 신용사건과 재무제표 주석을 확인합니다.','monitor':'재무위험 신호를 점검합니다.','risk-history':'과거 공개 시점의 위험을 비교합니다.','note-peer-compare':'주석 표의 비교 기준을 확인합니다.','check-dart':'OpenDART 연결을 확인합니다.','dart-companies':'공식 기업 목록을 동기화합니다.','dart-financials':'선택 기간의 재무정보를 수집합니다.','modal-submit':'입력 자료를 확인하고 처리합니다.'};
 for(const [key,title] of Object.entries(analysisActions)){const work=actions[key];if(work)actions[key]=(...args)=>window.CIProgress.run(title,()=>work(...args))}
 document.addEventListener('click',async e=>{const el=e.target.closest('button,[data-route]');if(!el||el.disabled)return;const wasDisabled=el.disabled;try{el.disabled=true;
  if(el.hasAttribute('data-ui-more')){uiFilterList(el.closest('[data-ui-list]'),true);return}
@@ -686,6 +748,7 @@ window.addEventListener('beforeunload',e=>{if(state.dirty){e.preventDefault();e.
 const todayParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(p=>[p.type,p.value]));$('#asof').value=`${todayParts.year}-${todayParts.month}-${todayParts.day}`;$('#year').value=+todayParts.year-1;
 (async()=>{try{const auth=await api('/api/auth/status');if(auth.required&&!auth.authenticated){$('#login').classList.remove('hidden');return}await loadCompanies();await render()}catch(e){toast(e.message);const main=$('#main');if(main){main.innerHTML=panel('연결 확인',empty('서버 연결을 확인하지 못했습니다.',e.message,'<button data-action="reload">다시 확인</button>'));main.setAttribute('aria-busy','false')}}})();
 
+document.addEventListener('input',e=>{if(e.target.id==='company-search'){cancelCatalogSearch();const box=$('#company-search-results');if(box)box.innerHTML=''}});
 document.addEventListener('keydown',async e=>{if(e.key==='Enter'&&['company-query','company-search'].includes(e.target.id)){e.preventDefault();try{if(e.target.id==='company-query')await actions['search-company']();else await searchCompany()}catch(err){toast(err.message)}}});
 
 function riskObservation(rule){

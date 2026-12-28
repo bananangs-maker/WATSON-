@@ -27,3 +27,76 @@ test('out of order company search response never overwrites latest result',async
  requests[1](result('B'));await second;requests[0](result('A'));await first;
  assert.match(box.innerHTML,/"B"/);assert.doesNotMatch(box.innerHTML,/"A"/);
 });
+
+
+test('a fetch or response body that ignores abort still settles at its deadline',async()=>{
+ let calls=0;
+ const first=context(()=>{calls++;return new Promise(()=>{})});
+ await assert.rejects(vm.runInContext("api('/api/jobs/4')",first),/대기 시간이 초과/);
+ assert.equal(calls,2);
+ calls=0;
+ const second=context(async()=>{calls++;return {ok:true,json:()=>new Promise(()=>{})}});
+ await assert.rejects(vm.runInContext("api('/api/reports',{})",second),/대기 시간이 초과/);
+ assert.equal(calls,1);
+});
+test('catalog completion followed by repeated indexing stops instead of restarting forever',async()=>{
+ const input={value:'삼성'},box={innerHTML:''},active=new Set(),calls=[];
+ let seq=0;
+ const c=vm.createContext({state:{},window:{CIProgress:{begin(){active.add(++seq);return seq},end(id){active.delete(id)}}},
+   $:s=>s==='#company-search'?input:box,api:async path=>{calls.push(path);return path.startsWith('/api/jobs/')?{status:'completed',operation:'catalog'}:{status:'indexing',job_id:1,operation:'catalog'}},
+   esc:String,table:(_h,r)=>JSON.stringify(r),empty:(a,b)=>a+' '+b,setTimeout,clearTimeout});
+ vm.runInContext(searchCode,c);
+ await vm.runInContext('searchCompany()',c);await new Promise(r=>setImmediate(r));
+ assert.equal(calls.length,3);
+ assert.match(box.innerHTML,/갱신 후에도 조회 결과를 확인하지 못했습니다/);
+ assert.equal(active.size,0);
+});
+
+function collectionHarness(job,selected='A'){
+ const events=[],current={id:1,status:'running',company_id:'A',name:'A',detail:{results:[]},progressId:'p',total:1};
+ const c=vm.createContext({state:{collection:current,company:selected},api:async()=>job,clearTimeout,setTimeout,
+  $:()=>null,window:{CIProgress:{update:(id,v)=>events.push(['update',v]),complete:(id,v)=>events.push(['complete',v])}},
+  render:async()=>events.push(['render']),toast:msg=>events.push(['toast',msg])});
+ vm.runInContext(code.slice(code.indexOf('async function pollCollection('),code.indexOf('const actions={')),c);
+ return {current,events,run:()=>vm.runInContext('pollCollection()',c)};
+}
+test('manual collection releases the foreground popup before rendering the completed page',async()=>{
+ const h=collectionHarness({status:'completed',detail:{results:[{year:2025,status:'collected',facts:4}]}});
+ await h.run();
+ assert.equal(h.current.status,'completed');
+ assert.equal(h.events[0][1].minimized,true);
+ assert.equal(h.events[1][0],'render');
+ assert.equal(h.events[2][1].minimized,true);
+ assert.equal(h.events[2][1].error,false);
+});
+test('manual collection completion cannot force a refresh on a different company',async()=>{
+ const h=collectionHarness({status:'completed',detail:{results:[]}},'B');
+ await h.run();
+ assert.equal(h.events.some(e=>e[0]==='render'),false);
+ assert.equal(h.events.find(e=>e[0]==='complete')[1].minimized,true);
+});
+test('unrecognized manual job state is not treated as success',async()=>{
+ const h=collectionHarness({status:'unknown'});
+ await h.run();
+ assert.equal(h.current.status,'unverified');
+ assert.equal(h.events.find(e=>e[0]==='complete')[1].error,true);
+ assert.match(h.current.detail.reason,/상태를 확인하지 못했습니다/);
+});
+test('benchmark status waiting has a deadline and retains an unverified result',async()=>{
+ const benchmark=fs.readFileSync(new URL('../ci_studio/static/benchmark-ui.js',import.meta.url),'utf8');
+ const events=[],calls=[];let clock=0;
+ const c=vm.createContext({
+  state:{companies:[{id:'A',name:'A'}]},Date:{now:()=>clock},
+  benchmarkRequest:()=>({demo:false,company_ids:['A'],start_year:2025,end_year:2025,scope:'CFS'}),
+  api:async path=>{calls.push(path);return {job_id:9,operation:'col',started_at:'now'}},
+  setTimeout:fn=>{clock+=300001;fn()},
+  runBenchmark:async()=>events.push(['benchmark']),toast:()=>{},
+  window:{CIProgress:{begin:()=>1,update:()=>{},complete:(_id,v)=>events.push(['complete',v])}}
+ });
+ vm.runInContext(benchmark.slice(benchmark.indexOf('async function fillBenchmark('),benchmark.indexOf("document.addEventListener('change'")),c);
+ await vm.runInContext('fillBenchmark()',c);
+ assert.deepEqual(calls,['/api/dart/collect/start']);
+ const done=events.find(e=>e[0]==='complete')[1];
+ assert.equal(done.minimized,true);assert.equal(done.rows[0].error,true);
+ assert.match(done.rows[0].value,/서버에서 계속 진행될 수/);
+});

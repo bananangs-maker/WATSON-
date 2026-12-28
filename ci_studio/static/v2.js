@@ -431,8 +431,9 @@ function v2PrepareRequest(kind,context,refresh=false){
    // infer absence of data from the initial lookup or from a polling failure.
    while(['running','starting','queued','pending'].includes(entry.status)){
     if(!response.job_id)throw Error('수집 작업 번호를 확인하지 못했습니다.');
-    if(Date.now()>deadline)throw Error('수집이 계속 진행 중입니다. 다시 확인하면 기존 작업에 연결합니다.');
+    if(Date.now()>=deadline)throw Error('수집이 계속 진행 중입니다. 다시 확인하면 기존 작업에 연결합니다.');
     await new Promise(resolve=>setTimeout(resolve,3500));
+    if(Date.now()>=deadline)throw Error('수집이 계속 진행 중입니다. 다시 확인하면 기존 작업에 연결합니다.');
     try{
      const job=await api('/api/jobs/'+response.job_id);
      if((response.operation&&job.operation!==response.operation)||(response.started_at&&job.started_at!==response.started_at)){

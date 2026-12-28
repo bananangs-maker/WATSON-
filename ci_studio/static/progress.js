@@ -9,7 +9,7 @@
   function render(){
     const t=current();
     floating.hidden=!!t||![...tasks.values()].some(task=>task.shown);
-    if(!t){if(dialog.open)dialog.close();const other=newest([...tasks.values()].filter(task=>task.shown));if(other)floating.querySelector('span').textContent=other.status==='running'?other.title:'처리 결과 확인';if(!tasks.size){clearInterval(ticker);ticker=null}return}
+    if(!t){if(dialog.open)dialog.close();const shown=[...tasks.values()].filter(task=>task.shown);const other=newest(shown.filter(task=>task.status==='running'))||newest(shown);if(other)floating.querySelector('span').textContent=other.status==='running'?other.title:'처리 결과 확인';if(ticker){clearInterval(ticker);ticker=null}return}
     el('progress-title').textContent=t.title;
     el('progress-detail').textContent=t.detail||'';
     dialog.dataset.status=t.status;
@@ -29,15 +29,23 @@
   }
   function begin(title,options={}){
     const id='operation-'+(++sequence);
-    const t={id,title,detail:'',status:'running',started:Date.now(),kind:'request',shown:false,minimized:false,...options};tasks.set(id,t);
-    const show=()=>{if(tasks.has(id)){t.shown=true;render()}};
+    const t={id,order:sequence,title,detail:'',status:'running',started:Date.now(),kind:'request',shown:false,minimized:false,...options};tasks.set(id,t);
+    const show=()=>{
+      if(!tasks.has(id)||t.status!=='running')return;
+      // A new foreground operation supersedes earlier dialogs, but earlier
+      // jobs remain available in the resume control instead of being cancelled.
+      const previous=[...tasks.values()].filter(other=>other!==t);
+      if(previous.some(other=>other.order>t.order&&other.shown&&!other.minimized))t.minimized=true;
+      else if(!t.minimized)for(const other of previous)if(other.order<t.order)other.minimized=true;
+      t.shown=true;render();
+    };
     if(t.delay)t.timer=setTimeout(show,t.delay);else show();
     return id;
   }
-  function update(id,values){const t=tasks.get(id);if(t){Object.assign(t,values);render()}}
+  function update(id,values){const t=tasks.get(id);if(t&&t.status==='running'){Object.assign(t,values);render()}}
   function end(id){const t=tasks.get(id);if(t){clearTimeout(t.timer);tasks.delete(id);render()}}
-  function complete(id,values={}){const t=tasks.get(id);if(!t)return;clearTimeout(t.timer);Object.assign(t,{status:values.error?'error':'complete',shown:true},values);render()}
-  function dismiss(){const t=current();if(!t)return;if(t.status==='running'){t.minimized=true;render()}else end(t.id)}
+  function complete(id,values={}){const t=tasks.get(id);if(!t||t.status!=='running')return;clearTimeout(t.timer);Object.assign(t,{status:values.error?'error':'complete',shown:true},values);render()}
+  function dismiss(){const t=current();if(!t)return;if(t.status==='running'){for(const task of tasks.values())task.minimized=true;render()}else end(t.id)}
   async function run(title,work,detail=''){
     const id=begin(title,{detail,delay:120});
     try{const result=await work();end(id);return result}
@@ -45,6 +53,6 @@
   }
   el('progress-dismiss').addEventListener('click',dismiss);
   dialog.addEventListener('cancel',event=>{event.preventDefault();dismiss()});
-  floating.addEventListener('click',()=>{const t=newest([...tasks.values()].filter(task=>task.shown));if(t){t.minimized=false;t.shown=true;render()}});
+  floating.addEventListener('click',()=>{const shown=[...tasks.values()].filter(task=>task.shown);const t=newest(shown.filter(task=>task.status==='running'))||newest(shown);if(t){t.minimized=false;t.shown=true;render()}});
   window.CIProgress={begin,update,end,complete,run,hasJob:()=>[...tasks.values()].some(t=>t.kind==='job'&&t.status==='running'),suspend(){for(const t of tasks.values())clearTimeout(t.timer);tasks.clear();render()}};
 })();

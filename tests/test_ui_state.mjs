@@ -123,3 +123,35 @@ test('progress dialog withholds incomplete result rows and reveals them only on 
  assert.equal(el('progress-results').children.length,1);
  assert.equal(el('progress-results').children[0].children[1].textContent,'공시 미확인');
 });
+
+
+test('a superseded loading dialog does not cover the newer completed results',()=>{
+ const {p,el,flush}=progressHarness();
+ const earlier=p.begin('이전 조사',{delay:120});
+ const latest=p.begin('새 기업 조사',{delay:250});flush();
+ assert.equal(el('progress-title').textContent,'새 기업 조사');
+ p.end(latest);
+ assert.equal(el('analysis-progress').open,false);
+ assert.equal(el('progress-resume').hidden,false); // earlier job still accessible
+ p.end(earlier);
+ assert.equal(el('progress-resume').hidden,true);
+});
+test('successful manual collection keeps receipt accessible without a blocking popup',()=>{
+ const {p,el}=progressHarness();
+ const id=p.begin('공시 수집',{kind:'job'});
+ p.complete(id,{title:'수집 완료',minimized:true,rows:[{label:'2025년',value:'완료'}]});
+ assert.equal(el('analysis-progress').open,false);assert.equal(p.hasJob(),false);
+ assert.equal(el('progress-resume').span.textContent,'처리 결과 확인');
+ // A stale poll must not revive the completed spinner.
+ p.update(id,{status:'running'});assert.equal(p.hasJob(),false);
+ el('progress-resume').click();assert.equal(el('analysis-progress').dataset.status,'complete');
+ assert.equal(el('progress-results').children.length,1);
+ el('progress-dismiss').click();assert.equal(el('progress-resume').hidden,true);
+});
+test('minimizing current operation also hides delayed older modal',()=>{
+ const {p,el,flush}=progressHarness();
+ const a=p.begin('이전 조사',{delay:250});const b=p.begin('최신 조사');
+ el('progress-dismiss').click();flush();assert.equal(el('analysis-progress').open,false);
+ p.end(b);assert.equal(el('analysis-progress').open,false);p.end(a);
+ assert.equal(el('progress-resume').hidden,true);
+});
