@@ -35,7 +35,7 @@
       // A new foreground operation supersedes earlier dialogs, but earlier
       // jobs remain available in the resume control instead of being cancelled.
       const previous=[...tasks.values()].filter(other=>other!==t);
-      if(previous.some(other=>other.order>t.order&&other.shown&&!other.minimized))t.minimized=true;
+      if(t.order<sequence||previous.some(other=>other.order>t.order&&other.shown&&!other.minimized))t.minimized=true;
       else if(!t.minimized)for(const other of previous)if(other.order<t.order)other.minimized=true;
       t.shown=true;render();
     };
@@ -44,7 +44,7 @@
   }
   function update(id,values){const t=tasks.get(id);if(t&&t.status==='running'){Object.assign(t,values);render()}}
   function end(id){const t=tasks.get(id);if(t){clearTimeout(t.timer);tasks.delete(id);render()}}
-  function complete(id,values={}){const t=tasks.get(id);if(!t||t.status!=='running')return;clearTimeout(t.timer);Object.assign(t,{status:values.error?'error':'complete',shown:true},values);render()}
+  function complete(id,values={}){const t=tasks.get(id);if(!t||t.status!=='running')return;clearTimeout(t.timer);Object.assign(t,{status:values.error?'error':'complete',shown:true,...(!t.shown&&t.order<sequence?{minimized:true}:{})},values);render()}
   function dismiss(){const t=current();if(!t)return;if(t.status==='running'){for(const task of tasks.values())task.minimized=true;render()}else end(t.id)}
   async function run(title,work,detail=''){
     const id=begin(title,{detail,delay:120});

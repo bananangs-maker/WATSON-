@@ -447,3 +447,9 @@ test('fast jobs poll promptly and long jobs return to the prior bounded cadence'
  await render;
  assert.equal(h.progress.active.size,0);
 });
+
+test('fatal server replacement releases summary before unrelated pending work settles',async()=>{
+ const h=preparationHarness();
+ h.run("v2PrepareRequest=kind=>kind==='market'?Promise.reject(Object.assign(Error('서버 재시작'),{code:'server_changed'})):new Promise(()=>{})");
+ await assert.rejects(h.run("v2AutoPrepare(false,v2Context(),['business','market','debt'])"),e=>e.code==='server_changed');
+});

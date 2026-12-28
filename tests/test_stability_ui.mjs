@@ -65,9 +65,10 @@ test('manual collection releases the foreground popup before rendering the compl
  await h.run();
  assert.equal(h.current.status,'completed');
  assert.equal(h.events[0][1].minimized,true);
- assert.equal(h.events[1][0],'render');
- assert.equal(h.events[2][1].minimized,true);
- assert.equal(h.events[2][1].error,false);
+ assert.equal(h.events[1][0],'complete');
+ assert.equal(h.events[1][1].minimized,true);
+ assert.equal(h.events[1][1].error,false);
+ assert.equal(h.events[2][0],'render');
 });
 test('manual collection completion cannot force a refresh on a different company',async()=>{
  const h=collectionHarness({status:'completed',detail:{results:[]}},'B');
@@ -99,4 +100,41 @@ test('benchmark status waiting has a deadline and retains an unverified result',
  const done=events.find(e=>e[0]==='complete')[1];
  assert.equal(done.minimized,true);assert.equal(done.rows[0].error,true);
  assert.match(done.rows[0].value,/서버에서 계속 진행될 수/);
+});
+
+test('manual start retries only an explicit idempotency key',async()=>{
+ let calls=[];
+ const c=context(async(path,opt)=>{calls.push([path,opt.body]);return calls.length===1?{ok:false,status:503,json:async()=>({code:'database_busy',detail:'busy'})}:{ok:true,json:async()=>({job_id:1})}});
+ const result=await vm.runInContext("api('/api/dart/collect/start',{request_id:'retry-token'})",c);
+ assert.equal(result.job_id,1);assert.equal(calls.length,2);assert.equal(calls[0][1],calls[1][1]);
+ calls=[];await assert.rejects(vm.runInContext("api('/api/dart/collect/start',{})",c));assert.equal(calls.length,1);
+});
+
+test('a lost or replaced manual job reconnects using the exact original request',async()=>{
+ const payload={company_id:'A',start_year:2023,end_year:2025,scope:'OFS',as_of:'2026-12-28',request_id:'original-request'};
+ const current={id:7,operation:'original',startedAt:'first',payload,status:'running',company_id:'A',name:'A',detail:{results:[]},progressId:'p',total:3};
+ const calls=[],events=[];
+ const c=vm.createContext({state:{collection:current,company:'A'},api:async(path,body)=>{
+  calls.push([path,body]);
+  if(path==='/api/jobs/7')return {status:'completed',operation:'other',started_at:'new',detail:{request_id:'unrelated'}};
+  if(path==='/api/dart/collect/start')return {job_id:8,operation:'original',started_at:'second'};
+  return {status:'completed',operation:'original',started_at:'second',detail:{request_id:payload.request_id,results:[]}};
+ },ensureCompanyReady:async id=>({id}),clearTimeout,setTimeout,$:()=>null,window:{CIProgress:{end(){},begin(){return 'next'},update(){},complete(_id,v){events.push(v)}}},render:async()=>{},toast(){}});
+ vm.runInContext(code.slice(code.indexOf('async function pollCollection('),code.indexOf('const actions={')),c);
+ await vm.runInContext('pollCollection()',c);
+ assert.equal(current.status,'unverified');assert.equal(current.reconnect,true);
+ await vm.runInContext('resumeCollection()',c);
+ assert.equal(current.status,'completed');
+ assert.deepEqual(calls.map(x=>x[0]),['/api/jobs/7','/api/dart/collect/start','/api/jobs/8']);
+ assert.deepEqual(calls[1][1],payload);assert.equal(events.at(-1).error,false);
+});
+
+test('concurrent manual polling does not branch into duplicate status requests',async()=>{
+ const current={id:1,status:'running',company_id:'A',name:'A',detail:{},progressId:'p',total:1};
+ let resolve,calls=0;
+ const c=vm.createContext({state:{collection:current,company:'A'},api:()=>{calls++;return new Promise(r=>resolve=r)},clearTimeout,setTimeout,$:()=>null,window:{CIProgress:{update(){},complete(){}}},render:async()=>{},toast(){}});
+ vm.runInContext(code.slice(code.indexOf('async function pollCollection('),code.indexOf('const actions={')),c);
+ const a=vm.runInContext('pollCollection()',c);await vm.runInContext('pollCollection()',c);
+ assert.equal(calls,1);resolve({status:'completed',detail:{results:[]}});await a;
+ assert.equal(current.status,'completed');assert.equal(current.polling,false);
 });

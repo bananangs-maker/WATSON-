@@ -155,3 +155,16 @@ test('minimizing current operation also hides delayed older modal',()=>{
  p.end(b);assert.equal(el('analysis-progress').open,false);p.end(a);
  assert.equal(el('progress-resume').hidden,true);
 });
+
+test('an older delayed failure does not reopen the modal after newer results',()=>{
+ const {p,el,flush}=progressHarness();
+ const old=p.begin('이전 요청',{delay:250});
+ const newer=p.begin('현재 화면');
+ p.end(newer);
+ p.complete(old,{error:true,title:'이전 요청 오류'});
+ flush();
+ assert.equal(el('analysis-progress').open,false);
+ assert.equal(el('progress-resume').hidden,false);
+ el('progress-resume').click();
+ assert.equal(el('analysis-progress').dataset.status,'error');
+});

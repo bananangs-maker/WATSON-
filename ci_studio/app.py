@@ -167,7 +167,9 @@ def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_length=1
             job_id=old['id'] if old else conn.execute('INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)',
                 (db.now(),'OpenDART 기업 목록','running',json.dumps({'phase':'공식 기업 목록 다운로드 중','results':[]}))).lastrowid
         if not old:tasks.add_task(catalog_job,job_id)
-        return {'status':'indexing','job_id':job_id,'operation':'OpenDART 기업 목록','results':[],'source':'OpenDART 공식 기업 고유번호 목록'}
+        with db.connection() as conn:
+            started=conn.execute('SELECT started_at FROM jobs WHERE id=?',(job_id,)).fetchone()['started_at']
+        return {'status':'indexing','job_id':job_id,'operation':'OpenDART 기업 목록','started_at':started,'results':[],'source':'OpenDART 공식 기업 고유번호 목록'}
     escaped=term.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
     with db.connection() as conn:
         found=db.rows(conn,"""SELECT * FROM companies WHERE demo=0 AND corp_code IS NOT NULL
@@ -188,9 +190,12 @@ def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_length=1
 async def catalog_job(job_id):
     try:
         result=await asyncio.wait_for(DartClient().ensure_catalog(refresh_stale=True),timeout=180);status='completed'
+    except asyncio.CancelledError:
+        await db.finish_job_reliably(job_id,'interrupted',{'reason':'기업 목록 수집이 중단되었습니다. 다시 검색하십시오.'})
+        raise
     except Exception as e:
         result={'reason':str(e) if isinstance(e,(DartError,ValueError)) else '기업 목록 처리 오류. 다시 시도하십시오.'};status='failed'
-    await asyncio.to_thread(db.finish_job,job_id,status,result)
+    await db.finish_job_reliably(job_id,status,result)
 
 
 @app.get('/api/data-status')
@@ -713,24 +718,33 @@ class CollectRequest(StrictModel):
     recheck:bool=False
     as_of:date|None=None
     quarter:int=Field(default=4,ge=1,le=4)
+    request_id:str|None=Field(default=None,min_length=8,max_length=80,pattern=r'^[A-Za-z0-9_-]+$')
 
 
 async def collect_range(payload:CollectRequest,job_id=None):
+    from .v2_routes import PREPARE_LANES
+    # Manual and automatic collection must not sync the same legal entity
+    # simultaneously, even when scope and year differ.
+    async with PREPARE_LANES.hold(payload.company_id):
+        async with DartClient() as client:
+            return await _collect_range(payload,job_id,client)
+
+
+async def _collect_range(payload,job_id,client):
     if not 0<=payload.end_year-payload.start_year<=9:raise ValueError('최대 10개년 수집')
     company=context_company(payload.company_id,False)
     today=datetime.now(KST).date()
     if payload.as_of and payload.as_of>today:raise ValueError('공개 기준일은 오늘까지 선택하십시오.')
     as_of=(payload.as_of or today).isoformat()
-    client=DartClient()
     results=[]
     client.refresh=payload.recheck
     if not company['corp_code']:await client.ensure_catalog()
     for year in range(payload.start_year,payload.end_year+1):
         try:
             if job_id:
-                with db.connection() as conn:conn.execute('UPDATE jobs SET detail=? WHERE id=?',(json.dumps({'company_id':payload.company_id,'current_year':year,'results':results},ensure_ascii=False),job_id))
+                await asyncio.to_thread(db.update_job_detail,job_id,{'company_id':payload.company_id,'current_year':year,'results':results})
             coverage_args=(payload.company_id,year,payload.quarter,payload.scope,payload.include_notes,payload.include_business,as_of)
-            previous=client.period_coverage(*coverage_args)
+            previous=await asyncio.to_thread(client.period_coverage,*coverage_args)
             if payload.only_missing and not payload.recheck and not previous['gaps']:
                 results.append({'year':year,'status':'reused','coverage':previous,'receipt':previous['receipt']})
                 continue
@@ -741,7 +755,7 @@ async def collect_range(payload:CollectRequest,job_id=None):
             if payload.include_business and payload.quarter==4 and r.get('receipt') and r.get('basis')!='audit':
                 try:r['business']=await client.business_sections(payload.company_id,year,r['receipt'],payload.scope)
                 except (DartError,ValueError):r['business']={'document_ids':[], 'gaps':['사업보고서 원문 절 수집 실패']}
-            coverage=client.period_coverage(*coverage_args)
+            coverage=await asyncio.to_thread(client.period_coverage,*coverage_args)
             status=r['status']
             reason={'no_data':'공개 기준일까지 공시 미확인','scope_mismatch':'연결·별도 범위 불일치',
                     'after_cutoff':'기준일 이전 공시 버전 미확보','revision_pending':'정정공시 재무 수치 미확보'}.get(status)
@@ -757,6 +771,7 @@ async def collect_range(payload:CollectRequest,job_id=None):
             reason=str(error) if isinstance(error,DartError) else '재무 데이터 형식 검증 실패. 기존 수집 자료는 보존했습니다.'
             results.append({'year':year,'status':'failed','reason':reason})
             if isinstance(error,DartUnavailable):break
+    if job_id:await asyncio.to_thread(db.update_job_detail,job_id,{'company_id':payload.company_id,'results':results})
     credit=None
     if payload.include_credit and not any(r['status']=='failed' for r in results):
         try:
@@ -788,15 +803,18 @@ async def collect_job(job_id,payload):
     try:
         result=await asyncio.wait_for(collect_range(payload,job_id),timeout=720)
         status=result['status']
+    except asyncio.CancelledError:
+        reason='수집이 중단되었습니다. 완료된 자료는 유지됩니다.'
+        await db.finish_job_reliably(job_id,'interrupted',{'reason':reason,'errors':[reason]})
+        raise
     except Exception as e:
         def prior():
             with db.connection() as conn:return conn.execute('SELECT detail FROM jobs WHERE id=?',(job_id,)).fetchone()
         previous=await asyncio.to_thread(prior)
-        try:completed=json.loads(previous['detail']).get('results',[])
-        except (ValueError,TypeError):completed=[]
+        completed=db.job_detail(previous['detail']).get('results',[]) if previous else []
         result={'status':'partial_or_pending' if completed else 'failed','results':completed,'reason':str(e) if isinstance(e,DartError) else '수집 처리 오류. 완료된 자료는 보존했습니다.'}
         status=result['status']
-    await asyncio.to_thread(db.finish_job,job_id,status,result)
+    await db.finish_job_reliably(job_id,status,result)
 
 
 @app.post('/api/dart/collect/start')
@@ -804,15 +822,31 @@ def start_collect(payload:CollectRequest,tasks:BackgroundTasks):
     if not 0<=payload.end_year-payload.start_year<=9:raise ValueError('최대 10개년 수집')
     context_company(payload.company_id,False)
     if not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):raise DartError('실행 서버에 DART_API_KEY가 없습니다. Render에서 저장 후 재배포하십시오.')
+    operation='OpenDART 기간 수집 '+payload.company_id
+    fingerprint=hashlib.sha256(json.dumps(payload.model_dump(mode='json',exclude={'request_id'}),sort_keys=True).encode()).hexdigest()
+    def response(row):
+        return {'job_id':row['id'],'status':row['status'],'operation':operation,'started_at':row['started_at']}
     with db.connection() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        running=conn.execute("SELECT id FROM jobs WHERE operation=? AND status='running'",('OpenDART 기간 수집 '+payload.company_id,)).fetchone()
+        if payload.request_id:
+            # Same explicit request can be safely retried even after completion;
+            # never attach a changed as-of/scope/year range to another job.
+            match=conn.execute("""SELECT id,status,started_at,detail FROM jobs
+                WHERE operation=? AND json_extract(CASE WHEN json_valid(detail) THEN detail ELSE '{}' END,'$.request_id')=?
+                ORDER BY id DESC LIMIT 1""",(operation,payload.request_id)).fetchone()
+            if match is not None:
+                if db.job_detail(match['detail']).get('request_fingerprint')!=fingerprint:
+                    raise HTTPException(409,'수집 조건이 다른 요청입니다. 새 수집을 시작하십시오.')
+                return response(match)
+        running=conn.execute("SELECT id FROM jobs WHERE operation=? AND status='running'",(operation,)).fetchone()
         if running:raise HTTPException(409,'이 기업의 수집 작업이 진행 중입니다. 완료 후 다시 요청하십시오.')
+        detail={'company_id':payload.company_id,'results':[]}
+        if payload.request_id:detail.update(request_id=payload.request_id,request_fingerprint=fingerprint)
+        started_at=db.now()
         job=conn.execute('INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)',
-            (db.now(),'OpenDART 기간 수집 '+payload.company_id,'running',json.dumps({'company_id':payload.company_id,'results':[]}))).lastrowid
+            (started_at,operation,'running',json.dumps(detail))).lastrowid
     tasks.add_task(collect_job,job,payload)
-    with db.connection() as conn:started_at=conn.execute('SELECT started_at FROM jobs WHERE id=?',(job,)).fetchone()[0]
-    return {'job_id':job,'status':'running','operation':'OpenDART 기간 수집 '+payload.company_id,'started_at':started_at}
+    return {'job_id':job,'status':'running','operation':operation,'started_at':started_at}
 
 
 @app.get('/api/jobs/{job_id}')

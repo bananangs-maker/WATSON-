@@ -79,12 +79,16 @@ async def job_run(jid,func,*args):
     started=time.monotonic()
     try:
         detail=await asyncio.wait_for(func(*args),timeout=720);status='completed' if not detail.get('errors') else ('partial' if detail.get('collected') else 'failed')
+    except asyncio.CancelledError:
+        reason='수집이 중단되었습니다. 다시 확인하면 저장된 자료를 재사용합니다.'
+        await db.finish_job_reliably(jid,'interrupted',{'errors':[reason],'reason':reason})
+        raise
     except asyncio.TimeoutError:detail={'errors':['수집 대기 시간이 초과되었습니다. 기존 저장 자료를 유지하고 다시 확인하십시오.']};status='failed'
     except (ValueError,DartError,external_data.SourceError) as e:detail={'errors':[str(e)]};status='failed'
     except Exception as exc:
         logging.getLogger(__name__).error('ARGUS job %s failed: %s',jid,type(exc).__name__)
         detail={'errors':['시스템 처리 오류 · '+type(exc).__name__]};status='failed'
-    await asyncio.to_thread(db.finish_job,jid,status,detail)
+    await db.finish_job_reliably(jid,status,detail)
     operation=getattr(func,"__name__",type(func).__name__)
     if operation=="prepare_data" and len(args)>1:operation+=":"+str(args[1])
     logging.getLogger("uvicorn.error").info("ARGUS collection timing job=%s operation=%s status=%s elapsed_ms=%d",jid,operation,status,round((time.monotonic()-started)*1000))
@@ -850,10 +854,14 @@ async def prepare(kind:Literal['deep','deep-sources','financial','market','busin
     if existing:
         if existing['status']=='running':return {'job_id':existing['id'],'status':'running','operation':operation,'started_at':existing['started_at']}
         if not refresh and existing['status'] in (('completed','partial','failed') if kind=='deep-sources' else ('completed','partial')) and existing['finished_at']:
-            finished=datetime.fromisoformat(existing['finished_at'].replace('Z','+00:00'))
-            if finished.tzinfo is None:finished=finished.replace(tzinfo=timezone.utc)
-            if datetime.now(timezone.utc)-finished<timedelta(hours=6):
-                return {'job_id':existing['id'],'status':existing['status'],'detail':json.loads(existing['detail'] or '{}')}
+            try:finished=datetime.fromisoformat(existing['finished_at'].replace('Z','+00:00'))
+            except (ValueError,TypeError):finished=None
+            detail=db.job_detail(existing['detail'])
+            if finished is not None:
+                if finished.tzinfo is None:finished=finished.replace(tzinfo=timezone.utc)
+                age=datetime.now(timezone.utc)-finished
+                if detail and timedelta(0)<=age<timedelta(hours=6):
+                    return {'job_id':existing['id'],'status':existing['status'],'detail':detail}
     return await asyncio.to_thread(job_start,tasks,operation,prepare_data,ctx,kind)
 
 async def probe_collection_regression():

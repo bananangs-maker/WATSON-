@@ -560,10 +560,16 @@ function v2PrepareRequest(kind,context,refresh=false){
 async function v2AutoPrepare(refresh=false,context=v2Context(),kinds=v2PrepareKind()){
  if(context.demo||!context.company_id||!kinds.length)return [];
  // Wait for every required source, including multi-source summary pages.
- const results=await Promise.allSettled(kinds.map(k=>v2PrepareRequest(k,k==='staff-financial'?{...context,scope:'OFS',period:context.period==='annual'?'annual':'ytd'}:k.startsWith('staff')?{...context,scope:'OFS',period:context.period==='annual'?'annual':'ytd'}:context,refresh)));
+ const results=await Promise.all(kinds.map(async k=>{
+  try{return {status:'fulfilled',value:await v2PrepareRequest(k,k.startsWith('staff')?{...context,scope:'OFS',period:context.period==='annual'?'annual':'ytd'}:context,refresh)}}
+  catch(reason){
+   // A login expiry or replaced server invalidates the whole context,
+   // so fail fast rather than waiting for unrelated collection jobs.
+   if(reason.status===401||['server_changed','company_not_found'].includes(reason.code))throw reason;
+   return {status:'rejected',reason};
+  }
+ }));
  const rejected=results.filter(r=>r.status==='rejected');
- const fatal=rejected.find(r=>r.reason.status===401||['server_changed','company_not_found'].includes(r.reason.code));
- if(fatal)throw fatal.reason;
  if(rejected.length===results.length&&!kinds.every(k=>k==='patents'||k==='research-workforce'||k.startsWith('public-')))throw rejected[0].reason;
  return results.map((r,i)=>r.status==='fulfilled'?r.value:{kind:kinds[i],status:'unverified',detail:{errors:[(V2_PREPARE_LABELS[kinds[i]]||kinds[i])+' 수집 확인 실패: '+r.reason.message]}});
 }

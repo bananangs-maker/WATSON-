@@ -574,11 +574,11 @@ function deepHydrate(main,token){
 const deepSourceRuns=new Map();
 function deepAutoSources(main,token){
  if(state.demo||typeof v2PrepareRequest!=='function')return;
- const context=v2Context(),key=JSON.stringify(context);
+ const context=v2Context(),generation=state.serverGeneration,key=JSON.stringify([generation,context]);
  const slots=[...main.querySelectorAll('[data-deep-auto]')].filter(el=>!el.dataset.deepStarted&&+el.dataset.deepYear===context.year&&+el.dataset.deepQuarter===(context.period==='annual'?4:context.quarter)&&el.dataset.deepScope===context.scope);
  if(!slots.length||!context.company_id)return;
  slots.forEach(el=>el.dataset.deepStarted='1');
- const current=()=>token===renderId&&key===JSON.stringify(v2Context());
+ const current=()=>token===renderId&&key===JSON.stringify([state.serverGeneration,v2Context()]);
  const msg=(text)=>slots.forEach(slot=>{const p=slot.querySelector('[data-deep-search-status]');if(p&&main.contains(slot))p.textContent=text});
  let run=deepSourceRuns.get(key);
  if(!run||(!run.promise&&Date.now()-run.finished>6*60*60*1000)){

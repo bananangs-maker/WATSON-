@@ -1,5 +1,7 @@
 """Append-only evidence store. No network or secrets in persisted records."""
+import asyncio
 import json
+import logging
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -144,7 +146,43 @@ def recover_interrupted_jobs():
             db.execute("UPDATE jobs SET status='interrupted',finished_at=?,detail=? WHERE id=?",
                        (now(),json.dumps(detail,ensure_ascii=False),row['id']))
 
-def finish_job(job_id,status,detail):
+def job_detail(value):
+    try:detail=json.loads(value or '{}')
+    except (ValueError,TypeError):return {}
+    return detail if isinstance(detail,dict) else {}
+
+
+def update_job_detail(job_id,detail):
+    """Retain request identity while publishing partial progress."""
     with connection() as db:
-        db.execute('UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=?',
-                   (status,now(),json.dumps(detail,ensure_ascii=False),job_id))
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute("SELECT detail FROM jobs WHERE id=? AND status='running'",(job_id,)).fetchone()
+        if row is None:return False
+        merged={**job_detail(row['detail']),**detail}
+        db.execute("UPDATE jobs SET detail=? WHERE id=? AND status='running'",(json.dumps(merged,ensure_ascii=False),job_id))
+        return True
+
+
+def finish_job(job_id,status,detail):
+    """A late or repeated finalizer cannot change an already terminal job."""
+    with connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute("SELECT detail FROM jobs WHERE id=? AND status='running'",(job_id,)).fetchone()
+        if row is None:return False
+        old=job_detail(row['detail'])
+        preserved={k:old[k] for k in ('request_id','request_fingerprint','company_id') if k in old}
+        if 'results' not in detail and 'results' in old:preserved['results']=old['results']
+        db.execute("UPDATE jobs SET status=?,finished_at=?,detail=? WHERE id=? AND status='running'",
+                   (status,now(),json.dumps({**preserved,**detail},ensure_ascii=False),job_id))
+        return True
+
+
+async def finish_job_reliably(job_id,status,detail):
+    # A temporary SQLite writer conflict must not leave a finished job polling
+    # forever. Keep retries bounded and never overwrite a terminal transition.
+    for attempt in range(3):
+        try:return await asyncio.to_thread(finish_job,job_id,status,detail)
+        except sqlite3.OperationalError as exc:
+            if not any(word in str(exc).lower() for word in ('locked','busy')) or attempt==2:raise
+            logging.getLogger(__name__).warning('ARGUS job finalization retry id=%s',job_id)
+            await asyncio.sleep(.25*(2**attempt))

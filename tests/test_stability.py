@@ -1,8 +1,11 @@
-import asyncio,io,json,os,sqlite3,tempfile,unittest,zipfile
+import asyncio,io,json,os,sqlite3,tempfile,unittest,zipfile,threading
 from unittest.mock import patch,AsyncMock
 from fastapi.testclient import TestClient
+from fastapi import BackgroundTasks,HTTPException
 from ci_studio import db
-from ci_studio.app import app
+from ci_studio.app import app, CollectRequest, start_collect, collect_range, collect_job
+from ci_studio.v2_routes import job_run, PREPARE_LANES
+from ci_studio import dart
 from ci_studio.dart import DartClient,remember
 
 class StabilityTests(unittest.TestCase):
@@ -61,3 +64,108 @@ class StabilityTests(unittest.TestCase):
                 self.assertEqual(loader.await_count,1)
                 self.assertTrue(any(r.get('reused') for r in results))
         asyncio.run(scenario())
+
+    def test_manual_request_id_reconnects_running_and_terminal_job(self):
+        payload=CollectRequest(company_id='dongjin',start_year=2024,end_year=2025,scope='OFS',as_of='2026-12-28',request_id='request-12345678')
+        first_tasks,second_tasks=BackgroundTasks(),BackgroundTasks()
+        first=start_collect(payload,first_tasks)
+        again=start_collect(payload,second_tasks)
+        self.assertEqual(first,again)
+        self.assertEqual(len(first_tasks.tasks),1)
+        self.assertEqual(len(second_tasks.tasks),0)
+        for changed in (payload.model_copy(update={'scope':'CFS'}),payload.model_copy(update={'request_id':'another-12345678'})):
+            with self.assertRaises(HTTPException) as exc:start_collect(changed,BackgroundTasks())
+            self.assertEqual(exc.exception.status_code,409)
+        db.update_job_detail(first['job_id'],{'current_year':2025,'results':[{'year':2024,'status':'collected'}]})
+        db.finish_job(first['job_id'],'completed',{'results':[{'year':2025,'status':'collected'}]})
+        terminal=start_collect(payload,BackgroundTasks())
+        self.assertEqual(terminal['job_id'],first['job_id'])
+        self.assertEqual(terminal['status'],'completed')
+        record=self.client.get('/api/jobs/'+str(first['job_id'])).json()
+        self.assertEqual(record['detail']['request_id'],payload.request_id)
+        self.assertEqual(record['detail']['results'][0]['year'],2025)
+        self.assertFalse(db.finish_job(first['job_id'],'failed',{'reason':'late'}))
+        self.assertEqual(self.client.get('/api/jobs/'+str(first['job_id'])).json()['status'],'completed')
+
+    def test_idempotency_through_http_response_loss(self):
+        body={'company_id':'dongjin','start_year':2024,'end_year':2024,'scope':'CFS','as_of':'2026-12-28','request_id':'simulated-response-loss'}
+        result={'status':'completed','results':[{'year':2024,'status':'reused'}]}
+        with patch('ci_studio.app.collect_range',AsyncMock(return_value=result)) as collect:
+            a=self.client.post('/api/dart/collect/start',json=body).json()
+            b=self.client.post('/api/dart/collect/start',json=body).json()
+        self.assertEqual(a['job_id'],b['job_id'])
+        self.assertEqual(b['status'],'completed')
+        self.assertEqual(collect.await_count,1)
+
+
+class CancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.env=patch.dict(os.environ,{'CI_DATA_DIR':self.tmp.name})
+        self.env.start();db.init()
+
+    async def asyncTearDown(self):
+        self.env.stop();self.tmp.cleanup()
+
+    def insert_job(self):
+        with db.connection() as conn:
+            return conn.execute("INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)",
+                 (db.now(),'test','running',json.dumps({'request_id':'safe-request','results':[{'year':2024}]}))).lastrowid
+
+    def read_job(self,jid):
+        with db.connection() as conn:return dict(conn.execute('SELECT * FROM jobs WHERE id=?',(jid,)).fetchone())
+
+    async def test_transient_finalization_lock_retries_and_preserves_progress(self):
+        jid=self.insert_job();original=db.finish_job
+        with patch.object(db,'finish_job',side_effect=[sqlite3.OperationalError('database is locked'),True]) as writer:
+            self.assertTrue(await db.finish_job_reliably(jid,'completed',{}))
+            self.assertEqual(writer.call_count,2)
+        await db.finish_job_reliably(jid,'interrupted',{'reason':'cancelled'})
+        row=self.read_job(jid);self.assertEqual(row['status'],'interrupted')
+        self.assertEqual(json.loads(row['detail'])['results'],[{'year':2024}])
+
+    async def test_cancelled_auto_and_manual_jobs_are_terminal(self):
+        started=asyncio.Event()
+        async def work(*args):started.set();await asyncio.Event().wait()
+        jid=self.insert_job()
+        task=asyncio.create_task(job_run(jid,work));await started.wait();task.cancel()
+        with self.assertRaises(asyncio.CancelledError):await task
+        self.assertEqual(self.read_job(jid)['status'],'interrupted')
+        started.clear();jid=self.insert_job()
+        with patch('ci_studio.app.collect_range',side_effect=work):
+            task=asyncio.create_task(collect_job(jid,object()));await started.wait();task.cancel()
+            with self.assertRaises(asyncio.CancelledError):await task
+        row=self.read_job(jid);self.assertEqual(row['status'],'interrupted')
+        self.assertEqual(json.loads(row['detail'])['results'],[{'year':2024}])
+
+    async def test_manual_and_automatic_collection_share_company_lane(self):
+        payload=CollectRequest(company_id='a',start_year=2025,end_year=2025)
+        called=asyncio.Event()
+        async def collect(*args):called.set();return {'status':'completed','results':[]}
+        with patch('ci_studio.app._collect_range',side_effect=collect):
+            async with PREPARE_LANES.hold('a'):
+                task=asyncio.create_task(collect_range(payload))
+                await asyncio.sleep(.03)
+                self.assertFalse(called.is_set())
+                async with PREPARE_LANES.hold('b'):pass
+            self.assertEqual((await asyncio.wait_for(task,1))['status'],'completed')
+            self.assertTrue(called.is_set())
+
+    async def test_cancelled_save_holds_gate_until_real_write_settles(self):
+        entered=threading.Event();release=threading.Event();second=threading.Event()
+        def write(bundle):
+            if bundle=='first':
+                entered.set()
+                if not release.wait(3):raise RuntimeError('test deadline')
+            else:second.set()
+            return {'document_id':1}
+        with patch.object(dart,'save_bundle',side_effect=write),patch.object(dart,'DOCUMENT_GATE',asyncio.Lock()):
+            one=asyncio.create_task(dart.save_document('first'))
+            self.assertTrue(await asyncio.to_thread(entered.wait,1))
+            one.cancel();two=asyncio.create_task(dart.save_document('second'))
+            try:
+                await asyncio.sleep(.03)
+                self.assertFalse(second.is_set());self.assertFalse(one.done())
+            finally:release.set()
+            with self.assertRaises(asyncio.CancelledError):await one
+            await asyncio.wait_for(two,1)
+            self.assertTrue(second.is_set())

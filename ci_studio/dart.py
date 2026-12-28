@@ -26,7 +26,14 @@ VIEWER_GATE=asyncio.Semaphore(2)
 
 async def save_document(bundle):
     async with DOCUMENT_GATE:
-        return await asyncio.to_thread(save_bundle,bundle)
+        # to_thread cannot stop a write once started. Keep the persistence
+        # gate until it actually settles, even if the requesting job cancels.
+        write=asyncio.create_task(asyncio.to_thread(save_bundle,bundle))
+        try:return await asyncio.shield(write)
+        except asyncio.CancelledError:
+            try:await write
+            except Exception as exc:logging.getLogger(__name__).warning('Cancelled document write ended: %s',type(exc).__name__)
+            raise
 
 
 def heading_key(title):

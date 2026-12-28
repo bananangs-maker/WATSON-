@@ -80,3 +80,16 @@ test('unverified debt job does not discard the financial series',async()=>{
  assert.equal(out.financial.rows[0].values.revenue,3e8);assert.equal(out.risk,undefined);
  assert.match(out.errors[0],/채무상환 수집 확인 실패/);assert.equal(h.calls.length,1);assert.match(h.calls[0],/financial/);
 });
+
+test('company comparison refuses to combine results across server generations',async()=>{
+ const h=harness();h.state.serverGeneration='initial';
+ h.run("saveCompareSelection(['a','b']);compareLoad=async company=>{if(company.id==='b')state.serverGeneration='replacement';return {company,errors:[]}}");
+ await assert.rejects(h.run('comparePage()'),e=>e.code==='server_changed');
+ assert.equal(h.run('compareState.data'),null);
+});
+test('fatal authentication error cannot become an ordinary missing source',async()=>{
+ const h=harness();
+ h.run("v2PrepareRequest=async()=>{const e=Error('로그인 필요');e.status=401;throw e}");
+ await assert.rejects(h.run("compareLoad({id:'a',name:'A'},'summary',v2Context(),false)"),e=>e.status===401);
+ assert.equal(h.calls.length,0);
+});

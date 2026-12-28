@@ -58,14 +58,14 @@ async function compareLoad(company,tab,context,refresh){
   const jobs=await Promise.allSettled(tasks.map(kind=>v2PrepareRequest(kind==='staff-financial'?'financial':kind,kind.startsWith('staff')?staff:context,refresh)));
   jobs.forEach((r,i)=>{
    const kind=tasks[i],name=names[kind]||kind;
-   if(r.status==='rejected'){unverified.add(kind);errors.push(name+' 수집 확인 실패: '+r.reason.message)}
+   if(r.status==='rejected'){if(compareFatal(r.reason))throw r.reason;unverified.add(kind);errors.push(name+' 수집 확인 실패: '+r.reason.message)}
    else if(r.value.status!=='completed')errors.push(name+' 일부 미확인'+(r.value.detail?.errors?.length?': '+r.value.detail.errors.join(' · '):''));
   });
   // Failures are isolated by source; confirmed independent jobs remain visible.
  }
  const id=encodeURIComponent(company.id),q=compareQuery(context);
  const out={company,errors};
- const get=async(key,path,kind)=>{if(unverified.has(kind))return;try{out[key]=await (typeof uiRead==='function'?uiRead(path):api(path))}catch(e){errors.push((names[kind]||key)+' 조회 실패: '+e.message)}};
+ const get=async(key,path,kind)=>{if(unverified.has(kind))return;try{out[key]=await (typeof uiRead==='function'?uiRead(path):api(path))}catch(e){if(compareFatal(e))throw e;errors.push((names[kind]||key)+' 조회 실패: '+e.message)}};
  if(tab==='business'){
   await get('business','/api/v2/business/'+id+'?'+q+'&view='+(businessView==='production'?'production':'overview'),businessView==='production'?'production':'business');
  }else if(tab==='people'){
@@ -230,20 +230,25 @@ function comparePeople(all,context,view){
 
  return result.join('');
 }
-async function comparePage(refresh=false){
+function compareFatal(e){return e?.status===401||['server_changed','company_not_found'].includes(e?.code)}
+async function comparePage(refresh=false,isCurrent=()=>true){
  const companies=compareCompanies(),tab=compareState.tab,base=v2Context(),key=compareKey(companies,tab,base);
  let html=compareShell()+'<div class="compare-basis">'+esc(compareBasis(base))+'</div>';
  if(tab==='business')html+=compareSubtabs('business',[['segment','사업부문'],['geography','사업지역'],['rd','연구개발'],['production','생산·가동률']],compareState.businessView);
  if(tab==='people')html+=compareSubtabs('people',[['employee','직원·생산성'],['executive','경영진 비교']],compareState.peopleView);
  if(companies.length<2)return html+empty('비교 기업을 2개 이상 지정하십시오.','');
- const all=[];
+ const all=[];let generation=state.serverGeneration;
+ const current=()=>isCurrent()&&state.route==='compare'&&compareKey(compareCompanies(),compareState.tab)===key;
  // Sequential company groups avoid overloading the free service and DART API.
  for(const company of companies){
-  if(state.route!=='compare'||compareKey(compareCompanies(),compareState.tab)!==key)return html;
+  if(!current())return html;
   try{all.push(await compareLoad(company,tab,{...base,company_id:company.id},refresh))}
-  catch(e){all.push({company,errors:[e.message]})}
+  catch(e){if(compareFatal(e))throw e;all.push({company,errors:[e.message]})}
+  if(!current())return html;
+  if(generation&&state.serverGeneration&&generation!==state.serverGeneration){const e=Error('서버가 다시 시작되어 비교 자료를 다시 연결합니다.');e.code='server_changed';throw e}
+  generation=state.serverGeneration;
  }
- if(state.route!=='compare'||compareKey(compareCompanies(),compareState.tab)!==key)return html;
+ if(!current())return html;
  compareState.data={all,tab,key,base};
  const issues=all.filter(item=>item.errors.length);
  if(issues.length)html+='<details class="panel v2-proof"><summary>자료 확인 필요: '+esc(issues.map(i=>i.company.name).join(', '))+'</summary><div class="panel-body">'+issues.map(item=>'<p>'+esc(item.company.name+': '+item.errors.join(' · '))+'</p>').join('')+'</div></details>';
