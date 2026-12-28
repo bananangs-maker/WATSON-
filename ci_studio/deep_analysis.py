@@ -194,6 +194,9 @@ def debt(data,docs):
             when=h['published_on'];src=r([h['source_id']],h.get('locator') or '발행조건')
             parts=[f"{x['kind']} {x['round']}회 · 풋옵션 {h.get('put_status','미확인')}"]
             if fields.get('purpose'):parts.append('발행 목적 '+fields['purpose'])
+            if fields.get('issue_amount') is not None:parts.append('발행액 '+money(fields['issue_amount']))
+            if fields.get('coupon_rate') is not None and fields.get('maturity_rate') is not None:parts.append(f"표면·만기 이율 {fields['coupon_rate']}% / {fields['maturity_rate']}%")
+            if h.get('obligations'):parts.append('명시 매입·소각 일정 '+', '.join(f"{a['date']} {money(a['amount'])}" for a in h['obligations'][:5]))
             if h.get('pending_effect'):parts.append('효력 확정 대기')
             timeline.append({'published_on':when,'occurred_at':None,'text':' · '.join(parts),'sources':src})
     for n in data.get('notices',[]):

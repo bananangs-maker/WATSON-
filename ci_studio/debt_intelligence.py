@@ -131,8 +131,9 @@ def contract_fields(table,raw):
                 val=c[i+1].strip().removesuffix('%').strip()
                 if re.fullmatch(r'\d+(?:\.\d+)?',val):
                     fields['coupon_rate' if '표면' in label else 'maturity_rate']=float(val)
-            if '권면' in label and '총액' in label:
-                fields['issue_amount']=intwon(c[i+1])
+            if re.fullmatch(r'(?:\d+\.)?(?:사채의)?권면(?:\(전자등록\))?총액(?:\(원\))?',label):
+                value=intwon(c[i+1])
+                if value is not None:fields['issue_amount']=value
             if re.fullmatch(r'(?:\d+\.)?납입일',label):fields['issue_date']=day(c[i+1])
             for name,key in [('시설자금','facility_funds'),('운영자금','operating_funds')]:
                 if label.startswith(name) and '(원)' in label:fields[key]=intwon(c[i+1])
@@ -144,9 +145,18 @@ def contract_fields(table,raw):
     if purpose:fields['purpose']=' / '.join(dict.fromkeys(purpose))[:500]
     elif fields['facility_funds'] is not None or fields['operating_funds'] is not None:
         fields['purpose']=' / '.join(f'{label} {fields[k]:,}원' for k,label in [('facility_funds','시설자금'),('operating_funds','운영자금')] if fields[k] is not None)
+    # Prefer explicit amended clauses to a legacy empty summary-table cell.
+    # The latter often remains '-' even after the substantive clause changes.
     for field,pattern in [('call_option',r'매도청구권|콜옵션|Call[- ]?Option'),('redemption_premium',r'상환할증금|조기상환수익률'),('security',r'담보제공|지급보증'),('covenant',r'재무약정|재무비율')]:
         m=re.search(pattern,raw,re.I)
         if m:fields[field]=raw[max(0,m.start()-25):m.end()+170].strip()
+    security=re.search(r'\(\d+\)\s*담보\s*제공\s*(?:본건|본\s*사채|당사|발행회사)',raw)
+    if security:
+        end=re.search(r'\(\d+\)\s*(?:전환사채|기타|상환|매입)',raw[security.end():])
+        stop=security.end()+end.start() if end else security.start()+1800
+        fields['security']=raw[security.start():min(stop,security.start()+1800)].strip()
+    premium=re.search(r'잔여\s*사채.{0,40}상환할증금.{0,15}증액',raw)
+    if premium:fields['redemption_premium']=raw[premium.start():premium.end()+700].strip()
     return fields
 
 def terms_from(body,kind):

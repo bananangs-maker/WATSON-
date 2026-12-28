@@ -29,10 +29,12 @@ ROW_LABELS = {
 def classify(title):
     title=re.sub(r'\s|\[(?:기재정정|첨부정정|첨부추가)\]', '', title)
     title=re.sub(r'^주요사항보고서\((.+)\)$', r'\1', title)
+    # Exchange disclosures may append the explicitly identified bond round.
+    title=re.sub(r'\(제?\d{1,4}회(?:차)?\)$','',title)
     return TITLES.get(title)
 
 
-PARSER_VERSION=4
+PARSER_VERSION=5
 
 
 def row_heading(text):

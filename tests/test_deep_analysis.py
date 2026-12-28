@@ -43,6 +43,12 @@ class EffectiveChronology(unittest.TestCase):
         self.docs[4]['content']=self.docs[4]['content'].replace('14CB','15CB')
         r=self.run_at('2026-11-16')
         self.assertEqual(r['instruments'][0]['put_status'],'확인')
+    def test_substantive_collateral_clause_over_empty_summary(self):
+        html=NEW.replace('<tr><td>5. 사채만기일', '<tr><td>2. 사채의 권면(전자등록)총액 (원)</td><td>100,000,000,000</td></tr><tr><td>16. 담보제공에 관한 사항</td><td>-</td></tr><tr><td>5. 사채만기일')
+        html+='<p>(7) 담보제공 본건 사채에 자회사 지분을 제1순위 질권으로 설정한다.</p><p>(8) 전환사채 매입 및 상환할증금 지급</p>'
+        fields=di.terms_from(html,'CB')['contract_fields']
+        self.assertEqual(fields['issue_amount'],100_000_000_000)
+        self.assertIn('제1순위 질권',fields['security'])
     def test_applicable_contract_deadline(self):
         t=di.terms_from(NEW+'<p>매입소각일 하루 전까지 매입을 완료해야 한다.</p>','CB')
         self.assertEqual(t['obligations'][0]['payment_deadline'],'2026-11-28')
@@ -59,7 +65,7 @@ class Causes(unittest.TestCase):
         self.assertIsNone(da.claim('추정 수치',da.FACT,[]))
     def test_contract_reason_and_confirmed_link(self):
         h='<table>'+row('1. 상장채권명','표본 14CB')+row('3. 기한이익 상실 사유','회생절차 개시 신청')+row('4. 기한이익 상실 근거','사채관리계약 제19조의 즉시 상실 조항')+row('5. 기한이익 상실일','2026-12-09')+'</table>'
-        e=ce.parse('상장채권기한의이익상실',h)
+        e=ce.parse('상장채권기한의이익상실 (제14회차)',h)
         self.assertIn('제19조',e['debt_details']['trigger_clause'])
         events=[dict(event_type='covenant_breach',title='매입 의무 미이행',source_id=1,published_on='2026-12-01',occurred_at='2026-11-30'),
                 dict(event_type='rehabilitation',title='회생 신청',source_id=2,published_on='2026-12-09',occurred_at='2026-12-09'),
