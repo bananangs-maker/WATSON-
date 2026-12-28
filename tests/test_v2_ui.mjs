@@ -27,8 +27,8 @@ test('empty employee and dividend results render honest empty state',()=>{
 });
 test('dashboard navigation excludes retired pages but preserves analysis tabs',()=>{
  assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-people','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt']);
- assert.equal(js('V2_TABS["v2-business"].length'),8);
- assert.equal(js('V2_TABS["v2-people"].length'),7);
+ assert.deepEqual(Array.from(js('V2_TABS["v2-business"]')),['사업부문','사업지역','업황','가동률','연구개발비','연구인력','자회사·출자','지분구조','공공 기업개요','기업집단','생산시설']);
+ assert.deepEqual(Array.from(js('V2_TABS["v2-people"]')),['인력 구성','급여·생산성','연구인력','경영진 구성','학력·경력','임원 보수','임원 명단','공공 고용정보']);
  assert.equal(js('V2_TABS["v2-disclosures"].length'),6);
  const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
  const html=fs.readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
@@ -46,6 +46,12 @@ test('prepare target follows menu, not provider configuration',()=>{
  js("state.route='v2-debt'");assert.deepEqual(Array.from(js('v2PrepareKind()')),['debt']);
 });
 
+test('new public data tabs do not trigger disclosure collection',()=>{
+ for(const [route,tab] of [['v2-business','기업집단'],['v2-business','생산시설'],['v2-business','공공 기업개요'],['v2-people','공공 고용정보'],['v2-finance','공공 재무정보']]){
+  js('state.route='+JSON.stringify(route)+';v2State.tabs[state.route]='+JSON.stringify(tab));
+  assert.deepEqual(Array.from(js('v2PrepareKind()')),[]);
+ }
+});
 test('report preserves spans, tables, and escapes external content',()=>{
  const markup=js("v2ReportBlocks([{type:'paragraph',text:'<script>'},{type:'table',rows:[[{text:'품목',header:true,rowSpan:2,colSpan:1}],[{text:'전해액'}]]}])");
  assert.match(markup,/&lt;script&gt;/);assert.match(markup,/<th rowspan="2" colspan="1">품목/);assert.match(markup,/전해액/);assert.doesNotMatch(markup,/<script>/)

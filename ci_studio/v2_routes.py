@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce
+from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, public_data
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -85,6 +85,30 @@ async def job_run(jid,func,*args):
         detail={'errors':['시스템 처리 오류 · '+type(exc).__name__]};status='failed'
     await asyncio.to_thread(db.finish_job,jid,status,detail)
     logging.getLogger("uvicorn.error").info("ARGUS collection timing job=%s operation=%s status=%s elapsed_ms=%d",jid,getattr(func,"__name__",type(func).__name__),status,round((time.monotonic()-started)*1000))
+
+
+PublicGroup=Literal['profile','finance','groups','factories','employment']
+
+@router.get('/public-data/status')
+def public_sources(company_id:str|None=None,year:int=Query(default=date.today().year,ge=2015,le=2100),demo:bool=False):
+    sources=public_data.statuses()
+    if company_id:
+        company(company_id,demo)
+        if not demo:
+            for source in sources:
+                snap=public_data.snapshot(company_id,source['id'],year)
+                source.update({k:snap.get(k) for k in ('status','collected_at','reference','last_error')})
+    return sources
+
+@router.get('/public-data/{cid}/{group}')
+def public_snapshot(cid:str,group:PublicGroup,year:int=Query(ge=2015,le=2100),demo:bool=False):
+    company(cid,demo)
+    return {'sources':[] if demo else public_data.read(cid,group,year),'demo':demo}
+
+@router.post('/public-data/collect/{group}')
+def public_collect(group:PublicGroup,ctx:Context,tasks:BackgroundTasks):
+    c=actual(ctx)
+    return job_start(tasks,f'public-data:{ctx.company_id}:{group}:{ctx.year}',public_data.collect,ctx,c,group)
 
 async def collect_market(ctx,c):
     logger=logging.getLogger(__name__)

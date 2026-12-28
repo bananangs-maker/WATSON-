@@ -415,8 +415,15 @@ function comparisonTrend(all,key) {
 }
 async function researchPage(){const docs=await api(`/api/documents?company_id=${state.company}&${qs()}`);return heading('AI 심층 리서치','질문별 근거와 부족한 자료를 확인하고 보고서 항목을 갱신합니다.')+panel('조사 질문',`<div class="panel-body"><label>질문<textarea id="research-question" style="min-height:110px" placeholder="연구개발 인력, 차입금 만기, 지역별 매출 등 조사할 내용을 입력하십시오."></textarea></label><div class="form-line"><button class="primary" data-action="research">근거 및 조사 필요사항 찾기</button></div><div id="research-results"></div><div class="report-intro" style="margin-top:18px;margin-bottom:0">현재 외부 AI 모델과 자동 웹 조사는 연결되어 있지 않습니다. 저장된 원문을 검색하고 항목별 데이터 공백을 찾아줍니다.</div></div>`)+panel('조사 근거',sourceTable(docs.slice(-10).reverse()))}
 async function settingsPage(){
- const view=uiViews.settings,head=heading('설정','','<button data-action="company-add">기업 검색·등록</button>')+uiTabs('settings',[['collection','자료 수집'],['documents','자료·출처 관리'],['jobs','수집 이력'],['risk','위험 모델'],['display','화면 설정'],['backup','백업·복원']],view);
+ const view=uiViews.settings,head=heading('설정','','<button data-action="company-add">기업 검색·등록</button>')+uiTabs('settings',[['collection','자료 수집'],['documents','자료·출처 관리'],['publicSources','공공데이터 출처'],['jobs','수집 이력'],['risk','위험 모델'],['display','화면 설정'],['backup','백업·복원']],view);
  if(view==='documents'){const scope=state.company?uiViews.documentsScope:'all';return head+uiTabs('documentsScope',[['company','현재 기업'],['all','전체 기업']],scope)+uiDocumentLibrary(await api('/api/documents?'+qs(scope==='company'?{company_id:state.company}:{})))}
+ if(view==='publicSources'){
+  const context=ctx(),query=new URLSearchParams({year:context.year,demo:state.demo,...(state.company?{company_id:state.company}:{})});
+  const sources=await api('/api/v2/public-data/status?'+query);
+  return head+panel('공공데이터 연동',table(['기관','키 등록','현재 기업 수집 시각','참조 기준','확인 사항','출처'],sources.map(s=>[
+   esc(s.name),esc(s.configured?'등록':'미설정'),esc(s.collected_at||'—'),esc(s.reference||'—'),esc(s.last_error||'—'),'<a target="_blank" rel="noopener noreferrer" href="'+esc(s.source_url)+'">공공데이터포털</a>'
+  ]),true));
+ }
  if(view==='jobs'){const jobs=await api('/api/jobs');return head+panel('수집 이력','<div class="panel-body">'+uiSearchList('jobs','작업명 또는 상태 검색',jobs.map(j=>({...j,search:j.operation+' '+j.status})),j=>'<div class="ui-doc-row"><div><strong>'+esc(j.operation)+'</strong><small>'+esc(j.started_at.slice(0,16))+'</small></div>'+badge(j.status,j.status==='failed'?'red':j.status==='completed'?'green':'amber')+'</div>')+'</div>')}
  if(view==='risk'){const config=await api('/api/risk-config');state.config=config;return head+panel('위험 모델 설정','<div class="panel-body">'+table(['영역','가중치'],Object.entries(config.weights).map(([k,v])=>[k,v+'%']))+'<button class="form-line" data-action="risk-config">가중치·임계값 수정</button></div>')}
  if(view==='display')return head+panel('원문 근거 표시','<div class="panel-body">'+uiSourcesPreference()+'</div>');
