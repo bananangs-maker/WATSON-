@@ -325,3 +325,57 @@ test('research workforce UI separates official zero, estimates, scenario, and mi
  assert.match(html,/source1/);assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>|NaN|undefined명/);
  assert.match(html,/산출 근거 및 출처/);
 });
+
+function axisHarness(){
+ const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
+ const realNum=(v,d=1)=>Number(v).toLocaleString('ko-KR',{maximumFractionDigits:d});
+ const sandbox=vm.createContext({colors:['#1557e8','#222'],esc,num:realNum,empty:(a,b)=>a+' '+b});
+ vm.runInContext(code,sandbox);
+ vm.runInContext(app.slice(app.indexOf('function chart('),app.indexOf('function showModal(')),sandbox);
+ return src=>vm.runInContext(src,sandbox);
+}
+function axisTicks(markup){
+ return [...markup.matchAll(/<text class="axis-tick" data-axis="([^"]+)" x="([^"]+)" y="([^"]+)" text-anchor="([^"]+)">([^<]+)<\/text>/g)].map(([,axis,x,y,anchor,label])=>({axis,x:+x,y:+y,anchor,label}));
+}
+function assertTickBounds(markup){
+ const width=+markup.match(/viewBox="0 0 (\d+) \d+"/)[1];
+ const ticks=axisTicks(markup);
+ assert.ok(ticks.length>=5);
+ // Conservative bounding width for 12px SVG text, including digit grouping.
+ for(const t of ticks){
+  const labelWidth=[...t.label].reduce((w,c)=>w+(/[,.]/.test(c)?6:10),0);
+  const left=t.x-(t.anchor==='end'?labelWidth:t.anchor==='middle'?labelWidth/2:0);
+  const right=t.x+(t.anchor==='start'?labelWidth:t.anchor==='middle'?labelWidth/2:0);
+  assert.ok(left>=0 && right<=width,`${t.axis}: ${t.label} is outside the SVG`);
+ }
+ return ticks;
+}
+test('large executive compensation ticks show all leading digits and preserve ascending scale',()=>{
+ const run=axisHarness();
+ const markup=run("v2Chart(['2021','2022','2023','2024','2025'],[{name:'임원 급여총액',unit:'API 금액',values:[37856000000,34400000000,36500000000,35400000000,37000000000]}],'임원 급여총액','bar')");
+ const ticks=assertTickBounds(markup);
+ assert.deepEqual(ticks.map(t=>t.label),['0','9,464,000,000','18,928,000,000','28,392,000,000','37,856,000,000']);
+ assert.ok(ticks.every((t,i)=>i===0||t.y<ticks[i-1].y));
+ assert.match(markup,/<title>임원 급여총액 2021: 37,856,000,000 API 금액<\/title>/);
+ const rects=[...markup.matchAll(/<rect x="[^"]+" y="([^"]+)" width="[^"]+" height="([^"]+)"/g)];
+ assert.equal(rects.length,5);
+ assert.ok(rects.every(r=>Math.abs(+r[1]+ +r[2]-(ticks[0].y-4))<1e-6));
+});
+test('dual-axis financial ticks fit both margins for large positive and negative numbers',()=>{
+ const run=axisHarness();
+ const markup=run("v2Chart(['2024','2025'],[{name:'자산',unit:'A',values:[-123456789012,234567890123]},{name:'부채',unit:'B',values:[-987654321012,876543210123]}],'dual','bar')");
+ const ticks=assertTickBounds(markup);
+ assert.deepEqual(ticks.filter(t=>t.axis==='left').map(t=>t.label).filter((_,i)=>i===0||i===4),['-123,456,789,012','234,567,890,123']);
+ assert.deepEqual(ticks.filter(t=>t.axis==='right').map(t=>t.label).filter((_,i)=>i===0||i===4),['-987,654,321,012','876,543,210,123']);
+});
+test('scatter numeric axes fit long labels and legacy charts share the safe margin',()=>{
+ const run=axisHarness();
+ const scatter=run("v2Chart(['2024','2025'],[{name:'X',unit:'A',values:[123456789012,234567890123]},{name:'Y',unit:'B',values:[-987654321012,876543210123]}],'scatter','scatter')");
+ const ticks=assertTickBounds(scatter);
+ assert.equal(ticks.filter(t=>t.axis==='bottom').length,5);
+ assert.equal(ticks.filter(t=>t.axis==='left').length,5);
+ const legacy=run("chart(['2024','2025'],[{name:'금액',values:[-123456789012,37856000000]}],'legacy','원','bar')");
+ const oldTicks=assertTickBounds(legacy);
+ assert.equal(oldTicks[0].label,'-123,456,789,012');
+ assert.equal(oldTicks.at(-1).label,'37,856,000,000');
+});

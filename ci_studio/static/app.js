@@ -69,7 +69,7 @@ function chart(categories,series,title='추이',unit='억원',kind='line',option
   let pieces=vs.map((v,i)=>{if(v===null||v<0)return '';const angle=v/total*Math.PI*2;const a=at,b=at+angle;at=b;if(angle>=Math.PI*2-.0001)return `<circle cx="145" cy="120" r="85" fill="${colors[i%colors.length]}"><title>${esc(categories[i])}: ${num(v)}%</title></circle>`;return `<path d="M145 120 L${145+85*Math.cos(a)} ${120+85*Math.sin(a)} A85 85 0 ${angle>Math.PI?1:0} 1 ${145+85*Math.cos(b)} ${120+85*Math.sin(b)} Z" fill="${colors[i%colors.length]}"><title>${esc(categories[i])}: ${num(v)}%</title></path>`}).join('');
   return `<svg class="chart" role="img" aria-label="${esc(title)}" viewBox="0 0 620 250">${pieces}${categories.map((c,i)=>`<rect x="300" y="${45+i*24}" width="9" height="9" fill="${colors[i%colors.length]}"/><text x="320" y="${54+i*24}">${esc(c)} ${num(vs[i])}%</text>`).join('')}</svg>`;
  }
- const width=760,height=285,left=65,right=25,top=20,bottom=45;
+ const height=285,right=25,top=20,bottom=45;
  let min=Math.min(0,...all),max=Math.max(0,...all);if(kind==='stacked100'){min=0;max=100}if(max===min)max=min+1;if(kind==='waterfall'){let running=0;const sums=series[0].values.filter(v=>v!==null).map(v=>running+=v);min=Math.min(0,...sums);max=Math.max(1,...sums)}
  if(kind==='line' && options.tight){
   const low=Math.min(options.reference,...all),high=Math.max(options.reference,...all);
@@ -77,9 +77,10 @@ function chart(categories,series,title='추이',unit='억원',kind='line',option
   min=low-padding;max=high+padding;
  }
  const lineColor=index=>options.colors?.[index]||colors[index%colors.length];
- const x=i=>left+i*(width-left-right)/Math.max(1,categories.length-1),y=v=>height-bottom-(v-min)/(max-min)*(height-top-bottom);
  const tickDigits=options.tight && max-min<8 ? 1 : 0;
- let parts=[];for(let i=0;i<5;i++){const v=min+(max-min)*i/4;parts.push(`<line class="gridline" x1="${left}" y1="${y(v)}" x2="${width-right}" y2="${y(v)}"/><text x="${left-9}" y="${y(v)+4}" text-anchor="end">${num(v,tickDigits)}</text>`)}
+ const ticks=chartTickLabels(min,max,tickDigits),left=chartAxisMargin(ticks,65),width=Math.max(760,left+right+280);
+ const x=i=>left+i*(width-left-right)/Math.max(1,categories.length-1),y=v=>height-bottom-(v-min)/(max-min)*(height-top-bottom);
+ let parts=[];for(const {value:v,label} of ticks){parts.push(`<line class="gridline" x1="${left}" y1="${y(v)}" x2="${width-right}" y2="${y(v)}"/><text class="axis-tick" data-axis="left" x="${left-9}" y="${y(v)+4}" text-anchor="end">${label}</text>`)}
  if(kind==='line'&&Number.isFinite(options.reference)&&options.reference>=min&&options.reference<=max){
   const baseline=y(options.reference);
   parts.push(`<line class="trend-reference" x1="${left}" y1="${baseline}" x2="${width-right}" y2="${baseline}"><title>기준선 ${num(options.reference)}</title></line>`);

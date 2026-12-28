@@ -30,6 +30,14 @@ function v2ReportBase(){const c=ctx();return {company_id:state.company,as_of:c.a
 function v2Query(){const {company_id,...query}=v2Context();return qs(query)}
 function v2Subtabs(route){let tabs=V2_TABS[route]||[];return tabs.length?'<div class="v2-tabs" role="group" aria-label="분석 분야">'+tabs.map(t=>'<button data-v2="tab" data-value="'+esc(t)+'" aria-pressed="'+((v2State.tabs[route]||tabs[0])===t)+'" class="'+((v2State.tabs[route]||tabs[0])===t?'selected':'')+'">'+esc(t)+'</button>').join('')+'</div>':''}
 function v2Tools(){return '<div class="v2-controls"><button data-v2="mode" class="'+(v2State.mode==='chart'?'selected':'')+'">차트</button><button data-v2="mode" class="'+(v2State.mode==='table'?'selected':'')+'">표</button><button data-v2="edit">'+(v2State.edit?'편집 완료':'화면 편집')+'</button><button data-v2="reset">기본 배열</button><button data-v2="feed">'+(v2State.feed?'공시 피드 닫기':'공시 피드')+'</button></div>'}
+// Reserve room for the formatted tick labels before laying out the SVG.
+// The chart uses 12px text; conservative glyph widths avoid clipping without
+// DOM measurements, extra renders, or any change to the underlying values.
+function chartTickLabels(min,max,digits=1){
+ return Array.from({length:5},(_,i)=>{const value=min+(max-min)*i/4;return {value,label:num(value,digits)}});
+}
+function chartLabelWidth(label){return [...String(label)].reduce((width,c)=>width+(/[,.]/.test(c)?6:10),0)}
+function chartAxisMargin(ticks,minimum){return Math.max(minimum,...ticks.map(t=>chartLabelWidth(t.label)+18))}
 function v2Chart(labels,series,title,kind='line'){
  // Scale each explicit unit independently; no interpolation across missing points.
  const units=[...new Set(series.map(s=>s.unit))];
@@ -40,8 +48,12 @@ function v2Chart(labels,series,title,kind='line'){
   let minX=Math.min(...points.map(p=>p.x)),maxX=Math.max(...points.map(p=>p.x)),minY=Math.min(...points.map(p=>p.y)),maxY=Math.max(...points.map(p=>p.y));
   if(minX===maxX){const pad=Math.max(0.1,Math.abs(minX)*.05);minX-=pad;maxX+=pad}
   if(minY===maxY){const pad=Math.max(0.1,Math.abs(minY)*.05);minY-=pad;maxY+=pad}
-  const x=v=>75+(v-minX)/(maxX-minX)*590,y=v=>255-(v-minY)/(maxY-minY)*225;
-  return '<svg class="chart" viewBox="0 0 700 310" role="img" aria-label="'+esc(title)+'"><path d="M75 30V255H665" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+[0,1,2,3,4].map(i=>'<text x="'+(75+i*147.5)+'" y="276" text-anchor="middle">'+num(minX+(maxX-minX)*i/4)+'</text><text x="66" y="'+(259-i*56.25)+'" text-anchor="end">'+num(minY+(maxY-minY)*i/4)+'</text>').join('')+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="6" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="370" y="303" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="75" y="18">'+esc(b.name+' ('+b.unit+')')+'</text></svg>';
+  const xTicks=chartTickLabels(minX,maxX),yTicks=chartTickLabels(minY,maxY);
+  const L=Math.max(chartAxisMargin(yTicks,75),Math.ceil(chartLabelWidth(xTicks[0].label)/2+12));
+  const R=Math.max(35,Math.ceil(chartLabelWidth(xTicks.at(-1).label)/2+12));
+  const w=Math.max(700,L+R+280,L+R+4*(Math.max(...xTicks.map(t=>chartLabelWidth(t.label)))+12));
+  const x=v=>L+(v-minX)/(maxX-minX)*(w-L-R),y=v=>255-(v-minY)/(maxY-minY)*225;
+  return '<svg class="chart" viewBox="0 0 '+w+' 310" role="img" aria-label="'+esc(title)+'"><path d="M'+L+' 30V255H'+(w-R)+'" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+xTicks.map((t,i)=>'<text class="axis-tick" data-axis="bottom" x="'+x(t.value)+'" y="276" text-anchor="middle">'+t.label+'</text><text class="axis-tick" data-axis="left" x="'+(L-9)+'" y="'+(y(yTicks[i].value)+4)+'" text-anchor="end">'+yTicks[i].label+'</text>').join('')+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="6" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="'+(L+(w-L-R)/2)+'" y="303" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="'+L+'" y="18">'+esc(b.name+' ('+b.unit+')')+'</text></svg>';
  }
  if(kind==='pie'){
    const values=series[0]?.values||[],total=values.reduce((a,b)=>a+(b??0),0);if(total<=0)return empty('구성비 미확인','');
@@ -50,15 +62,17 @@ function v2Chart(labels,series,title,kind='line'){
    return '<svg class="chart" viewBox="0 0 700 310" role="img" aria-label="'+esc(title)+'">'+pieces+'</svg><div class="legend">'+labels.map((n,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(n)+' '+num(values[i],1)+'%</span>').join('')+'</div>';
  }
  if(units.length>2)return units.map(u=>v2Chart(labels,series.filter(s=>s.unit===u),title+' · '+u,kind)).join('');
- const w=700,h=310,L=80,R=units.length>1?82:38,T=25,B=42,plot=w-L-R;
  const scales=Object.fromEntries(units.map(u=>{
    const ss=series.filter(s=>s.unit===u),v=ss.flatMap(s=>s.values).filter(x=>x!=null&&Number.isFinite(x));let min=Math.min(0,...v),max=Math.max(0,...v);
    if(kind==='stack'){min=Math.min(min,...labels.map((_,i)=>ss.reduce((s,r)=>s+Math.min(0,r.values[i]??0),0)));max=Math.max(max,...labels.map((_,i)=>ss.reduce((s,r)=>s+Math.max(0,r.values[i]??0),0)))}
    if(min===max)max=min+1;return [u,{min,max}]
  }));
+ const ticks=Object.fromEntries(units.map(u=>[u,chartTickLabels(scales[u].min,scales[u].max)]));
+ const L=chartAxisMargin(ticks[units[0]],80),R=units.length>1?chartAxisMargin(ticks[units[1]],82):38;
+ const w=Math.max(700,L+R+280),h=310,T=25,B=42,plot=w-L-R;
  const y=(v,u)=>h-B-(v-scales[u].min)/(scales[u].max-scales[u].min)*(h-T-B);
  const step=plot/Math.max(1,labels.length),x=i=>L+step*(i+.5);
- let p=[];units.forEach((u,j)=>{const {min,max}=scales[u];p.push('<text x="'+(j?w-R:L)+'" y="12" text-anchor="'+(j?'end':'start')+'">'+esc(u)+'</text>');for(let i=0;i<5;i++){let v=min+(max-min)*i/4,yy=y(v,u);if(!j)p.push('<line class="gridline" x1="'+L+'" x2="'+(w-R)+'" y1="'+yy+'" y2="'+yy+'"/>');p.push('<text x="'+(j?w-R+8:L-8)+'" y="'+(yy+4)+'" text-anchor="'+(j?'start':'end')+'">'+num(v,1)+'</text>')}});
+ let p=[];units.forEach((u,j)=>{p.push('<text x="'+(j?w-R:L)+'" y="12" text-anchor="'+(j?'end':'start')+'">'+esc(u)+'</text>');for(const t of ticks[u]){const yy=y(t.value,u);if(!j)p.push('<line class="gridline" x1="'+L+'" x2="'+(w-R)+'" y1="'+yy+'" y2="'+yy+'"/>');p.push('<text class="axis-tick" data-axis="'+(j?'right':'left')+'" x="'+(j?w-R+8:L-8)+'" y="'+(yy+4)+'" text-anchor="'+(j?'start':'end')+'">'+t.label+'</text>')}});
  labels.forEach((l,i)=>{if(i%Math.max(1,Math.ceil(labels.length/9))===0||i===labels.length-1)p.push('<text x="'+x(i)+'" y="'+(h-15)+'" text-anchor="middle">'+esc(l)+'</text>')});
  const barSeries=series.filter((s,i)=>kind==='stack'||kind==='bar'&&s.unit===units[0]);
  const stacks={};
