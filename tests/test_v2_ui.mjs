@@ -27,8 +27,8 @@ test('empty employee and dividend results render honest empty state',()=>{
 });
 test('dashboard navigation excludes retired pages but preserves analysis tabs',()=>{
  assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-people','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt']);
- assert.equal(js('V2_TABS["v2-business"].length'),7);
- assert.equal(js('V2_TABS["v2-people"].length'),6);
+ assert.equal(js('V2_TABS["v2-business"].length'),8);
+ assert.equal(js('V2_TABS["v2-people"].length'),7);
  assert.equal(js('V2_TABS["v2-disclosures"].length'),6);
  const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
  const html=fs.readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
@@ -303,4 +303,25 @@ test('summary retains confirmed financial data when one independent source rejec
  assert.match(h.main.innerHTML,/채무상환·공시 위험 수집 확인 실패/);
  assert.match(h.main.innerHTML,/결과 미확인/);
  assert.doesNotMatch(h.main.innerHTML,/요청을 완료하지 못했습니다/);
+});
+
+test('research workforce tab uses its focused collector from both menus',()=>{
+ js("state.route='v2-business';v2State.tabs['v2-business']='연구인력'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['research-workforce']);
+ js("state.route='v2-people';v2State.tabs['v2-people']='연구인력'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['research-workforce']);
+});
+test('research workforce UI separates official zero, estimates, scenario, and missing',()=>{
+ ctx.badge=(t)=>esc(t);ctx.state.company='a';ctx.state.companies=[{id:'a',name:'A'},{id:'b',name:'<script>'}];
+ ctx.rdData={scope:'OFS',points:[
+  {year:2022,value:0,status:'공시',scope:'OFS',as_of:'2022-12-31',method:'원문',source_ids:[1]},
+  {year:2023,value:55,status:'추정',scope:'OFS',lower:50,upper:60,method:'과거 인당 연구개발비',samples:[{name:'<script>',year:2022,headcount:40,cost:10000000000,rate:250000000}],source_ids:[1,2]},
+  {year:2024,value:60,status:'시나리오',scope:'OFS',method:'급여 대용치',caution:'가정치',source_ids:[3]},
+  {year:2025,value:null,status:'미확인',scope:'OFS',method:'자료 미확인',source_ids:[]}
+ ],peers:[],note:'공시 구분'};
+ const html=js('researchWorkforcePanel(rdData)');
+ assert.match(html,/공시 · 별도/);assert.match(html,/추정 · 별도/);assert.match(html,/시나리오 · 별도/);
+ assert.match(html,/0명/);assert.match(html,/50~60명/);assert.match(html,/미확인/);
+ assert.match(html,/source1/);assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>|NaN|undefined명/);
+ assert.match(html,/산출 근거 및 출처/);
 });

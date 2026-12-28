@@ -3,10 +3,10 @@ const scopeFallbackCompanies=new Set();
 // V2 dashboard: explicit units, null gaps, period-aligned financial and market series.
 const V2_ROUTES=['v2-summary','v2-business','v2-people','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt'];
 const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-people':'인력·경영진','v2-disclosures':'공시 자료','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션','v2-debt':'채무상환'};
-const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','자회사·출자','지분구조'],
- 'v2-people':['인력 구성','급여·생산성','경영진 구성','학력·경력','임원 보수','임원 명단'], 'v2-disclosures':['사업의 내용','매출 상세','수주·투자','생산·연구개발','정정 이력','임직원 원문'], 'v2-debt':['상환 개요','만기 일정','계약·풋옵션','현금흐름 시나리오','위험·검증'],
+const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','연구인력','자회사·출자','지분구조'],
+ 'v2-people':['인력 구성','급여·생산성','연구인력','경영진 구성','학력·경력','임원 보수','임원 명단'], 'v2-disclosures':['사업의 내용','매출 상세','수주·투자','생산·연구개발','정정 이력','임직원 원문'], 'v2-debt':['상환 개요','만기 일정','계약·풋옵션','현금흐름 시나리오','위험·검증'],
  'v2-finance':['손익계산서','재무상태표','현금흐름표','만기·현금화','공시 원문'],'v2-fundamental':['수익성','성장성','안정성','효율성','유동성 갭']};
-const v2State={tabs:{},mode:'chart',hidden:new Set(),edit:false,feed:false,forecast:false,industryResults:[],industryData:[],category:'',reportSection:'',reportContext:null,jobs:{},prepared:new Map()};
+const v2State={tabs:{},mode:'chart',hidden:new Set(),edit:false,feed:false,forecast:false,industryResults:[],industryData:[],category:'',reportSection:'',reportContext:null,jobs:{},prepared:new Map(),researchPeers:new Map()};
 const V2_GROUPS={
  'v2-summary':[['실적',['revenue','operating_profit','sga','cogs','market_cap'],'bar'],['재무현황',['equity','liabilities','debt_ratio'],'bar'],['현금흐름',['fcf','cfo','cfi','cff'],'bar'],['이익률',['gross_margin','operating_margin','net_margin','revenue']],['매출 성장률',['revenue_growth','gross_profit_growth','price_return']],['ROE 듀퐁 분석',['roe','dupont_margin','asset_turnover','leverage']]],
  '손익계산서':[['실적',['revenue','operating_profit','net_income','market_cap'],'bar'],['매출액',['revenue'],'bar'],['영업이익',['operating_profit'],'bar'],['매출액 구성',['revenue','cogs','gross_profit'],'bar'],['매출액 성장률',['revenue_growth','price_return']],['매출총이익',['gross_profit'],'bar'],['영업이익 성장률',['operating_profit_growth']],['매출총이익 성장률',['gross_profit_growth']],['순이익',['net_income'],'bar'],['순이익 성장률',['net_income_growth']],['비용 구조',['cogs','sga','rd_expense'],'bar'],['비용 증가율',['cogs_growth','sga_growth','revenue_growth']],['비용률',['cogs_ratio','sga_ratio','cost_ratio','revenue']],['이익률',['gross_margin','operating_margin','net_margin','ebitda_margin']],['금융손익',['finance_income','finance_cost'],'bar'],['기타손익',['other_income','other_cost'],'bar'],['세전이익과 법인세',['pretax_profit','tax'],'bar'],['EBITDA와 감가상각',['ebitda','da'],'bar']],
@@ -136,6 +136,46 @@ function v2Production(data){
  panel('생산 공시 데이터 · '+(data.production_basis||'연간'),table(['기준기간','사업부문','품목','사업소','지표','수치','검산 가동률','구분','공시 범위','확인 상태','근거'],raw,true));
 }
 
+function researchScope(scope){return scope==='CFS'?'연결':scope==='OFS'?'별도':'범위 미명시'}
+function researchPeerIds(){const known=new Set((state.companies||[]).map(c=>c.id));return (v2State.researchPeers.get(state.company)||[]).filter(id=>known.has(id)&&id!==state.company).slice(0,4)}
+function researchPeerControls(data){
+ const selected=new Set(researchPeerIds()),peers=(state.companies||[]).filter(c=>c.id!==state.company);
+ return panel('비교 기준', '<div class="panel-body"><details><summary>비교기업 선택 ('+selected.size+'/4)</summary><p class="small muted">유사한 연구개발 구조의 기업을 선택하십시오. 최소 2개 기업의 같은 연도·범위 실제 공시가 있어야 인당 비교 추정이 가능합니다. 각 기업의 연구인력 탭에서 수집한 보관 자료만 사용합니다.</p>'+
+ (peers.length?'<div class="compare-company-list">'+peers.map(c=>'<label class="compare-company"><input type="checkbox" name="research-peer" value="'+esc(c.id)+'" '+(selected.has(c.id)?'checked':'')+'>'+esc(c.name)+'</label>').join('')+'</div><div class="form-line"><button data-v2="research-peers" class="primary">비교 기준 적용</button></div>':empty('비교기업 미등록','기업 검색 후 연구인력 자료를 확인하면 비교할 수 있습니다.'))+'</details>'+
+ ((data.peers||[]).length?'<div class="chip-row">'+data.peers.map(p=>badge(p.name+' · 비교 가능 '+p.matched_years+'년',p.matched_years?'green':'amber')).join('')+'</div>':'')+'</div>');
+}
+function researchWorkforcePanel(data){
+ const points=data.points||[],labels=points.map(p=>String(p.year)),current=points.at(-1);
+ const format=p=>p?.value==null?'미확인':num(p.value,0)+'명';
+ const money=p=>p?.value==null?'—':v2Amount(p.value,'원')+' ('+researchScope(p.scope)+')';
+ const status=p=>p.status==='공시'?badge('공시','green'):p.status==='추정'?badge('추정','amber'):p.status==='시나리오'?badge('시나리오','amber'):badge('미확인');
+ const range=p=>p.lower!=null&&p.upper!=null?num(p.lower,0)+'~'+num(p.upper,0)+'명':'—';
+ const metric=(title,value,sub)=>'<div class="v2-card"><div class="v2-card-head"><h3>'+esc(title)+'</h3></div><div class="panel-body"><div class="kpi"><div class="value">'+value+'</div></div><p class="small muted">'+esc(sub)+'</p></div></div>';
+ const chartSeries=[
+  ...['CFS','OFS',null].map(scope=>({name:'공시 · '+researchScope(scope),unit:'명',values:points.map(p=>p.status==='공시'&&p.scope===scope?p.value:null)})),
+  ...['추정','시나리오'].flatMap(status=>['CFS','OFS'].map(scope=>({name:status+' · '+researchScope(scope),unit:'명',values:points.map(p=>p.status===status&&p.scope===scope?p.value:null)})))
+ ].filter(s=>s.values.some(v=>v!=null));
+ const summary=current?'<div class="v2-grid">'+metric(current.year+'년 연구인력',esc(format(current))+' '+status(current),researchScope(current.scope)+(current.value!=null&&current.scope&&current.scope!==data.scope?' (선택 범위와 다름)':'')+' · '+(current.as_of||'인원 기준일 미명시'))+
+  metric('추정 범위',esc(range(current)),current.lower!=null?'비교 근거의 관측 최저·최고 인당 비용 적용':'범위 산출 근거가 없는 경우 미표시')+
+  metric('전체 직원 대비 비중',current.share==null?'미확인':esc(num(current.share,1)+'%'),current.share!=null?(current.status==='공시'?'동일 법인·기준일 공시':'추정 인원 기준'):'범위와 기준일이 일치할 때만 산출')+
+  metric('공시 인당 연구개발비',current.rd_per_person==null?'미확인':esc(v2Amount(current.rd_per_person,'원')), '실제 공시 인원과 동일 범위 비용 기준')+'</div>':'';
+ const chart=chartSeries.length?v2Card('연도별 연구인력 · 공시 / 추정 / 시나리오',labels,chartSeries,'bar','서로 다른 공시 범위는 분리 표시'):empty('확인 가능한 연구인력 자료 없음','공시 또는 비교 가능한 근거 확인 후 표시합니다.');
+ const rows=points.map(p=>[esc(p.year),esc(format(p)),status(p),esc(researchScope(p.scope)),esc(p.as_of||'미명시'),esc(range(p)),esc(money(p.rd_total)),esc(money(p.rd_personnel)),esc(p.method||'미확인'),esc(p.confidence||'미확인')]);
+ const detail=points.filter(p=>p.samples?.length||p.source_ids?.length||p.caution||p.parse_error).slice().reverse().map(p=>'<details class="v2-values"><summary>'+esc(p.year+'년 · '+p.method)+'</summary><div class="panel-body">'+
+ (p.published_at?'<p class="small muted">보관 원문 공개일: '+esc(p.published_at)+'</p>':'')+(p.benchmark_rate!=null?'<p class="small">적용 인당 기준: '+esc(v2Amount(p.benchmark_rate,'원'))+'</p>':'')+
+ (p.caution?'<p class="small muted">'+esc(p.caution)+'</p>':'')+(p.range_capped?'<p class="small muted">추정 범위의 상한은 동일 범위 전체 직원 수로 제한했습니다.</p>':'')+(p.parse_error?'<p class="negative small">일부 원문 구조를 해석하지 못했습니다.</p>':'')+
+ (p.samples?.length?table(['비교 근거','연도','공시 인원','비용','인당 기준','인건비 비중'],p.samples.map(s=>[s.name,s.year,s.headcount==null?'—':s.headcount+'명',s.cost==null?'—':v2Amount(s.cost,'원'),v2Amount(s.rate,'원'),s.share==null?'—':num(s.share*100,1)+'%'].map(esc)),true):'')+
+ (p.source_ids?.length?'<div class="chip-row">'+[...new Set(p.source_ids)].map(sourceBtn).join(' ')+'</div>':'')+'</div></details>').join('');
+ return '<p class="small muted">'+esc(data.note||'연간 공시 및 추정 근거 기준')+'</p>'+summary+'<div class="v2-grid">'+chart+'</div>'+
+  panel('연구인력 연도별 현황',table(['연도','인원','구분','공시 범위','기준일','추정 범위','연구개발비','인건비','산출 기준','신뢰도'],rows,true))+
+  researchPeerControls(data)+panel('산출 근거 및 출처',detail||empty('산출 근거 미확인','확인 가능한 공시 원문을 기준으로 합니다.'));
+}
+async function researchWorkforcePage(){
+ const peerQuery=researchPeerIds().map(id=>'&peer_ids='+encodeURIComponent(id)).join('');
+ const data=await uiRead('/api/v2/research-workforce/'+encodeURIComponent(state.company)+'?'+v2Query()+peerQuery);
+ return researchWorkforcePanel(data);
+}
+
 const V2_FIELDS={
  employees:{fo_bbm:'사업부문',sexdstn:'성별',sm:'인원수',rgllbr_co:'정규직',cnttk_co:'기간제',avrg_cnwk_sdytrn:'평균근속',fyer_salary_totamt:'급여 총액',jan_salary_am:'평균 급여',rm:'비고'},
  executives:{nm:'성명',sexdstn:'성별',ofcps:'직위',rgist_exctv_at:'등기 여부',fte_at:'상근 여부',chrg_job:'담당업무'},
@@ -246,8 +286,9 @@ async function v2Page(preparation=""){
  let html=v2Shell()+preparation;
  if((route==='v2-finance'&&tab==='만기·현금화')||(route==='v2-fundamental'&&tab==='유동성 갭')){const d=await uiRead('/api/v2/debt/'+encodeURIComponent(state.company)+'?'+new URLSearchParams({as_of:v2Context().as_of,demo:state.demo}));return html+liquidityPanel(d.dynamic,route==='v2-finance'?'structure':'analysis')}
  if(route==='v2-debt'){let d=await uiRead('/api/v2/debt/'+encodeURIComponent(state.company)+'?'+new URLSearchParams({as_of:v2Context().as_of,demo:state.demo}));return html+debtPanel(d,tab)}
- if(v2State.forecast&&!['v2-people','v2-disclosures','v2-debt'].includes(route))html+=panel('예상실적',empty('확정 공시만 표시','검증된 회사 전망 수치 또는 별도 컨센서스 제공자의 이용 권한이 필요합니다. 현재 추정값을 생성하지 않습니다.'));
+ if(v2State.forecast&&tab!=='연구인력'&&!['v2-people','v2-disclosures','v2-debt'].includes(route))html+=panel('예상실적',empty('확정 공시만 표시','검증된 회사 전망 수치 또는 별도 컨센서스 제공자의 이용 권한이 필요합니다. 현재 추정값을 생성하지 않습니다.'));
  if(v2State.feed&&!['v2-people','v2-disclosures','v2-debt'].includes(route)){let docs=await api('/api/documents?company_id='+encodeURIComponent(state.company)+'&'+qs());html+=panel('공시 피드',table(['공개일','공시 제목','원문'],docs.slice(-15).reverse().map(d=>[esc(d.published_at.slice(0,10)),esc(d.title),sourceBtn(d.id)]),true))}
+ if((route==='v2-business'||route==='v2-people')&&tab==='연구인력')return html+await researchWorkforcePage();
  if(route==='v2-people')return html+'<p class="small muted">해당 공시 법인 기준 · 직원 생산성은 별도 재무제표 기준</p>'+await peoplePage(tab);
  if(route==='v2-disclosures'){
   if(tab==='매출 상세')return html+filingBusiness(await loadFilingAnalysis(),'sales');
@@ -308,6 +349,7 @@ async function v2WaitJob(response){
 }
 async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(action==='liquidity-run'){await liquidityRun();return}
  if(action==='tab'){v2State.tabs[state.route]=key;v2State.category=''}
+ else if(action==='research-peers'){const ids=$$('input[name="research-peer"]:checked').map(el=>el.value);if(ids.length>4){toast('비교기업은 최대 4개까지 선택하십시오.');return}v2State.researchPeers.set(state.company,ids)}
  else if(action==='report-section')v2State.reportSection=key;
  else if(action==='report-period'){v2State.reportContext={key:JSON.stringify(v2ReportBase()),year:Number($('#v2-report-year').value),quarter:Number($('#v2-report-quarter').value)};v2State.reportSection=''}
  else if(action==='mode')v2State.mode=el.textContent.trim()==='표'?'table':'chart';
@@ -329,6 +371,7 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(a
 
 function v2PrepareKind(){
  const route=state.route,tab=v2State.tabs[route]||V2_TABS[route]?.[0];
+ if((route==='v2-business'||route==='v2-people')&&tab==='연구인력')return ['research-workforce'];
  if(route==='v2-people')return tab==='급여·생산성'?['staff-employees','staff-financial']:tab==='인력 구성'?['staff-employees']:tab==='임원 보수'?['staff-pay']:['staff-executives'];
  if(route==='v2-disclosures')return tab==='임직원 원문'?['staff-originals']:tab==='사업의 내용'?['narrative']:['business'];
  if(route==='v2-business'){
@@ -348,7 +391,7 @@ function v2PrepareKind(){
 }
 function v2PrepareKey(kind,context=v2Context()){return kind+':'+JSON.stringify(context)}
 function v2Shell(){return heading(V2_NAMES[state.route],companyName(),['v2-people','v2-disclosures','v2-debt'].includes(state.route)?'<button data-v2="retry">자료 갱신</button>':v2Tools())+v2Subtabs(state.route)}
-const V2_PREPARE_LABELS={business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원','staff-employees':'직원','staff-executives':'경영진','staff-pay':'임원 보수','staff-originals':'임직원 원문','staff-financial':'별도 재무정보',investments:'자회사·출자',ownership:'지분구조',narrative:'사업의 내용',debt:'채무상환·공시 위험'};
+const V2_PREPARE_LABELS={'research-workforce':'연구인력·연구개발 공시',business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원','staff-employees':'직원','staff-executives':'경영진','staff-pay':'임원 보수','staff-originals':'임직원 원문','staff-financial':'별도 재무정보',investments:'자회사·출자',ownership:'지분구조',narrative:'사업의 내용',debt:'채무상환·공시 위험'};
 function v2PreparationStatus(jobs){
  const failed=jobs.some(j=>['failed','partial','partial_or_pending','unverified'].includes(j.status));
  if(!failed)return '';

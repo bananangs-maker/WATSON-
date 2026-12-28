@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence
+from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -550,6 +550,75 @@ async def _collect_production(ctx,client):
             errors.append(f'{y}.{q*3:02d} {e}')
     return {'collected':count,'errors':errors}
 
+@router.get('/research-workforce/{cid}')
+def research_workforce_view(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),
+                            period:Period='annual',scope:Scope='CFS',start_year:int=Query(ge=2015,le=2100),
+                            demo:bool=False,peer_ids:list[str]=Query(default=[],max_length=4)):
+    return research_workforce.build(cid,as_of,year,quarter,period,scope,start_year,demo,peer_ids)
+
+
+async def collect_research_workforce(ctx):
+    """Only the annual R&D section and, when necessary, the entity staff source.
+    No peer network collection, no concurrent external requests.
+    """
+    c=actual(ctx);count=0;errors=[];receipts={}
+    last=research_workforce.last_year(ctx.year,ctx.quarter,ctx.period,ctx.as_of)
+    if last<ctx.start_year:return {'collected':0,'errors':[]}
+    async with DartClient() as client:
+        if not c.get('corp_code'):
+            await client.ensure_catalog();c=store.company(ctx.company_id)
+        if not c.get('corp_code'):return {'collected':0,'errors':['기업 고유번호 미확인']}
+        for y in range(last,ctx.start_year-1,-1):
+            try:
+                filing=await client.periodic_filing(c['corp_code'],y,4,ctx.as_of.strftime('%Y%m%d'))
+                receipt=str(filing.get('rcept_no','')) if filing else ''
+                if not re.fullmatch(r'\d{14}',receipt) or receipt[:8]>ctx.as_of.strftime('%Y%m%d'):
+                    errors.append(f'{y}년 사업보고서 미확인');continue
+                receipts[y]=receipt
+                # Reuse other-scope copies of the identical receipt: the
+                # actual scope is determined from the report, not its saved label.
+                with db.connection() as conn:
+                    saved=conn.execute("""SELECT id FROM documents WHERE company_id=? AND provider='DART 사업보고서'
+                        AND source_type='기업 공시' AND external_id=? AND published_at<=? LIMIT 1""",
+                        (ctx.company_id,receipt+':business:'+research_workforce.SECTION,timestamp(str(ctx.as_of)))).fetchone()
+                if saved:count+=1;continue
+                result=await client.business_sections(ctx.company_id,y,receipt,ctx.scope,4,(research_workforce.SECTION,))
+                count+=len(result['document_ids'])
+                errors.extend(f'{y}년 {e}' for e in result['gaps'])
+            except DartUnavailable as e:
+                errors.append(str(e));return {'collected':count,'errors':errors}
+            except (DartError,ValueError) as e:errors.append(f'{y}년 연구개발 원문 미확인: {e}')
+        if ctx.scope=='OFS':
+            history=await asyncio.to_thread(research_workforce.saved_inputs,ctx.company_id,max(2015,ctx.start_year-3),last,ctx.as_of,ctx.scope,ctx.demo)
+            for y,receipt in receipts.items():
+                info=history.get(y,{})
+                if info.get('actual') or info.get('conflict'):continue
+                # An existing valid historical estimate needs no additional
+                # payroll source. Otherwise look for the actual research job family first.
+                if research_workforce.calculate(info,history,[],ctx.scope)['value'] is not None:continue
+                try:
+                    annual=ctx.model_copy(update={'year':y,'quarter':4,'period':'annual','start_year':y})
+                    staff=await _collect_disclosures(annual,c,'staff-employees',client)
+                    count+=staff['collected']
+                    # If employee data established a research count, stop.
+                    current=await asyncio.to_thread(research_workforce.saved_inputs,ctx.company_id,y,y,ctx.as_of,ctx.scope,ctx.demo)
+                    point=current.get(y,{})
+                    if point.get('actual') or point.get('conflict') or point.get('salary'):continue
+                    if not any(point.get(k) and point[k]['scope']=='OFS' and point[k]['value']>0 for k in ('rd_personnel','rd_total')):continue
+                    # Use the original salary table only, not undocumented
+                    # monetary units in the staff API. Prefer the narrow section.
+                    nodes=await client.viewer_nodes(receipt)
+                    heading=next((h for h in ('직원현황','임원및직원등의현황') if sum(t==h for t,_ in nodes)==1),None)
+                    if heading:
+                        ret=await client.business_sections(ctx.company_id,y,receipt,'OFS',4,(heading,),detail=True)
+                        count+=len(ret['document_ids'])
+                except DartUnavailable as e:
+                    errors.append(str(e));break
+                except (DartError,ValueError) as e:
+                    errors.append(f'{y}년 직원 자료 보완 미확인: {e}')
+    return {'collected':count,'errors':errors}
+
+
 async def prepare_data(ctx,kind):
     if kind=='market':
         # Market prices and monetary denominators are independent; retain partial results.
@@ -559,6 +628,9 @@ async def prepare_data(ctx,kind):
         financial,market=await asyncio.gather(safe(prepare_filing_data(ctx,'financial')),safe(collect_market(ctx,store.company(ctx.company_id))))
         return {'collected':financial['collected']+market['collected'],
                 'errors':financial['errors']+market['errors'],'results':financial.get('results',[])}
+    if kind=='research-workforce':
+        async with PREPARE_LOCK:
+            return await collect_research_workforce(ctx)
     if kind=='debt':
         async with PREPARE_LOCK:
             return await debt_intelligence.collect(ctx.company_id,ctx.as_of)
@@ -580,7 +652,7 @@ async def prepare_data(ctx,kind):
     return await prepare_filing_data(ctx,kind)
 
 @router.post('/prepare/{kind}')
-async def prepare(kind:Literal['financial','market','business','narrative','staff','staff-employees','staff-executives','staff-pay','staff-originals','investments','industry','production','ownership','debt'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
+async def prepare(kind:Literal['financial','market','business','narrative','staff','staff-employees','staff-executives','staff-pay','staff-originals','investments','industry','production','ownership','debt','research-workforce'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     actual(ctx)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
     operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v3' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
