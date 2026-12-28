@@ -27,8 +27,8 @@ test('empty employee and dividend results render honest empty state',()=>{
 });
 test('dashboard navigation excludes retired pages but preserves analysis tabs',()=>{
  assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-people','v2-patents','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt']);
- assert.deepEqual(Array.from(js('V2_TABS["v2-business"]')),['사업부문','사업지역','업황','가동률','연구개발비','연구인력','자회사·출자','지분구조','공공 기업개요','기업집단','생산시설']);
- assert.deepEqual(Array.from(js('V2_TABS["v2-people"]')),['인력 구성','급여·생산성','연구인력','경영진 구성','학력·경력','임원 보수','임원 명단','공공 고용정보']);
+ assert.deepEqual(Array.from(js('V2_TABS["v2-business"]')),['사업부문','사업지역','업황','가동률','연구개발비','연구인력','자회사·출자','지분구조','기업개요','기업집단','생산시설']);
+ assert.deepEqual(Array.from(js('V2_TABS["v2-people"]')),['인력 구성','급여·생산성','연구인력','경영진 구성','학력·경력','임원 보수','임원 명단','고용정보']);
  assert.equal(js('V2_TABS["v2-disclosures"].length'),6);
  const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
  const html=fs.readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
@@ -46,10 +46,10 @@ test('prepare target follows menu, not provider configuration',()=>{
  js("state.route='v2-debt'");assert.deepEqual(Array.from(js('v2PrepareKind()')),['debt']);
 });
 
-test('new public data tabs do not trigger disclosure collection',()=>{
- for(const [route,tab] of [['v2-business','기업집단'],['v2-business','생산시설'],['v2-business','공공 기업개요'],['v2-people','공공 고용정보'],['v2-finance','공공 재무정보']]){
+test('public tabs prepare only the explicitly automatic groups, not disclosures',()=>{
+ for(const [route,tab,expected] of [['v2-business','기업집단',[]],['v2-business','생산시설',['public-factories']],['v2-business','기업개요',['public-profile']],['v2-people','고용정보',['public-employment']],['v2-finance','기관 재무정보',['public-finance']]]){
   js('state.route='+JSON.stringify(route)+';v2State.tabs[state.route]='+JSON.stringify(tab));
-  assert.deepEqual(Array.from(js('v2PrepareKind()')),[]);
+  assert.deepEqual(Array.from(js('v2PrepareKind()')),expected);
  }
 });
 test('report preserves spans, tables, and escapes external content',()=>{
@@ -405,4 +405,22 @@ test('a rendering setup failure clears an existing inline loading state',async()
  await h.run('render()');
  assert.match(h.main.innerHTML,/화면 초기화 실패/);
  assert.equal(h.main.attrs['aria-busy'],'false');assert.equal(h.progress.active.size,0);
+});
+
+
+test('long Korean category labels stay in their own axis slots and preserve complete names',()=>{
+ const labels=['RY KFT (주)엔켐','오랫동안성장하는아주긴회사주식회사','차세대모빌리티기업가치투자펀드','<script>삼성전자</script>','긴이름의기업투자조합'];ctx.longLabels=labels;
+ const markup=js("chartCategoryLabels(longLabels,i=>80+i*90,500,280)");
+ assert.match(markup,/…/);assert.match(markup,/차세대모빌리티기업가치투자펀드/);assert.doesNotMatch(markup,/<script>/);
+ const positions=[...markup.matchAll(/<text class="axis-category" x="([\d.]+)"[^>]*><title>.*?<\/title>(.*?)<\/text>/g)].map(m=>({x:Number(m[1]),label:m[2]}));
+ for(let i=1;i<positions.length;i++){
+  const a=positions[i-1],b=positions[i];ctx.aLabel=a.label;ctx.bLabel=b.label;
+  assert.ok(js('chartCategoryWidth(aLabel)+chartCategoryWidth(bLabel)')/2<=b.x-a.x);
+ }
+});
+test('dense category labels are sampled evenly without adjacent final label',()=>{
+ const markup=js("chartCategoryLabels(Array.from({length:43},(_,i)=>String(i)),i=>80+i*10,540,280)");
+ const positions=[...markup.matchAll(/<text class="axis-category" x="([\d.]+)"/g)].map(m=>Number(m[1]));
+ assert.equal(positions[0],80);assert.equal(positions.at(-1),500);
+ assert.ok(positions.every((x,i)=>!i||x-positions[i-1]>=60));
 });

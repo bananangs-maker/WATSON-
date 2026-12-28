@@ -21,12 +21,27 @@ test('patent abstracts and titles are escaped and evidence keywords retained',()
  ctx.company=company;const markup=js('patentDocumentCards(company)');
  assert.match(markup,/&lt;script&gt;/);assert.doesNotMatch(markup,/<script>|<iframe>/);assert.match(markup,/고순도/);
 });
-test('patent route and public collect use explicit activation',async()=>{
+test('patent route auto-prepares but public collect remains explicit',async()=>{
  // Run v2 script in a fresh VM: no dashboard side effects.
  const calls=[];const ux=vm.createContext({state:{route:'v2-patents'},api:async(path,body)=>{calls.push([path,body]);return {job_id:1}}});
  vm.runInContext(v2,ux);
- assert.equal(vm.runInContext('v2PrepareKind().length',ux),0);
+ assert.deepEqual(Array.from(vm.runInContext('v2PrepareKind()',ux)),['patents']);
  vm.runInContext("v2Context=()=>({company_id:'a'}); v2WaitJob=async()=>{};",ux);
  await vm.runInContext("v2Action({disabled:true,dataset:{v2:'public-collect',value:'profile'}})",ux);
  assert.equal(calls[0][0],'/api/v2/public-data/collect/profile');
+});
+
+test('patent preparation error does not prevent displaying saved results',async()=>{
+ const ux=vm.createContext({state:{route:'v2-patents'},api:async()=>{throw Error('connection failed')}});
+ vm.runInContext(v2,ux);
+ const result=await vm.runInContext("v2AutoPrepare(false,{company_id:'a'},['patents'])",ux);
+ assert.equal(result[0].status,'unverified');
+ assert.match(result[0].detail.errors[0],/connection failed/);
+});
+test('patent preparation rechecks server cache instead of using six-hour UI cache',async()=>{
+ const calls=[];const ux=vm.createContext({state:{route:'v2-patents'},api:async(path)=>{calls.push(path);return {status:'completed',detail:{}}}});
+ vm.runInContext(v2,ux);
+ await vm.runInContext("v2AutoPrepare(false,{company_id:'a'},['patents'])",ux);
+ await vm.runInContext("v2AutoPrepare(false,{company_id:'a'},['patents'])",ux);
+ assert.deepEqual(calls,['/api/v2/prepare/patents','/api/v2/prepare/patents']);
 });

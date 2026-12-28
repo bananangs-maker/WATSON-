@@ -1,5 +1,5 @@
 'use strict';
-// KIPRIS collection is always user-initiated; navigation only reads saved snapshots.
+// The selected company is auto-prepared on entry; comparison companies remain opt-in.
 const patentPeersByCompany=new Map();
 function patentPeerIds(){
  const known=new Set((state.companies||[]).map(c=>c.id));
@@ -39,7 +39,7 @@ function patentDocumentCards(c){
 function patentPanel(data){
  if(data.demo)return panel('기술 동향',empty('가상 자료에서는 특허 API를 조회하지 않습니다.',''));
  const c=data.company,period=data.start_year+'~'+data.year+'년 출원 · '+data.as_of+' 공개 기준';
- const action='<button class="primary" data-v2="patent-collect" data-value="'+esc(c.id)+'" '+(data.configured?'':'disabled')+'>특허 수집</button>';
+ const action='<button class="primary" data-v2="patent-collect" data-value="'+esc(c.id)+'" '+(data.configured?'':'disabled')+'>'+(c.has_snapshot?'특허 다시 수집':'특허 수집')+'</button>';
  const note='국내 공개·등록공보에서 출원인이 일치한 특허만 집계합니다. 동명 법인 가능성, 미공개 출원과 공개 시차가 있어 실제 출원 전량·기술력·양산 여부를 확정하지 않습니다.';
  let html=panel('기술 경쟁정보', '<div class="panel-body"><p class="small muted">'+esc(period)+' · '+esc(patentStatus(c))+'</p><p>'+esc(note)+'</p>'+
   (!data.configured?'<p role="status">KIPRIS 키 미설정</p>':'')+
@@ -80,5 +80,5 @@ async function patentSaveRules(){
 }
 async function patentSaveAliases(){
  const aliases=$('#patent-aliases').value.split('\n').map(x=>x.trim()).filter(Boolean);
- await api('/api/v2/patents/aliases/'+encodeURIComponent(state.company),{aliases},'PUT');toast('출원인 별칭 저장 완료 · 다시 수집하십시오.');await render();
+ await api('/api/v2/patents/aliases/'+encodeURIComponent(state.company),{aliases},'PUT');toast('출원인 별칭 저장 완료 · 기술 동향에서 자동 확인합니다.');await render();
 }

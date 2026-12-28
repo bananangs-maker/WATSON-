@@ -108,7 +108,7 @@ def public_snapshot(cid:str,group:PublicGroup,year:int=Query(ge=2015,le=2100),de
 @router.post('/public-data/collect/{group}')
 def public_collect(group:PublicGroup,ctx:Context,tasks:BackgroundTasks):
     c=actual(ctx)
-    return job_start(tasks,f'public-data:{ctx.company_id}:{group}:{ctx.year}',public_data.collect,ctx,c,group)
+    return job_start(tasks,public_data.operation_key(ctx,group),public_data.collect,ctx,c,group)
 
 
 @router.get('/patents/config')
@@ -713,8 +713,27 @@ async def prepare_data(ctx,kind):
     return await prepare_filing_data(ctx,kind)
 
 @router.post('/prepare/{kind}')
-async def prepare(kind:Literal['financial','market','business','narrative','staff','staff-employees','staff-executives','staff-pay','staff-originals','investments','industry','production','ownership','debt','research-workforce'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
-    actual(ctx)
+async def prepare(kind:Literal['financial','market','business','narrative','staff','staff-employees','staff-executives','staff-pay','staff-originals','investments','industry','production','ownership','debt','research-workforce','patents','public-profile','public-factories','public-employment','public-finance'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
+    c=actual(ctx)
+    if kind=='patents':
+        # Automatic and explicit collection use the same operation key so they
+        # cannot overlap for a company and patent search range.
+        operation=f'patent:{ctx.company_id}:{ctx.start_year}:{ctx.year}'
+        with db.connection() as conn:
+            running=conn.execute("SELECT id,started_at FROM jobs WHERE operation=? AND status='running'",(operation,)).fetchone()
+        if running:return {'job_id':running['id'],'status':'running','operation':operation,'started_at':running['started_at']}
+        reused=patent_intelligence.auto_reuse(ctx,c)
+        if reused is not None:return reused
+        return await asyncio.to_thread(job_start,tasks,operation,patent_intelligence.collect_auto,ctx,c)
+    if kind.startswith('public-'):
+        group=kind.removeprefix('public-')
+        operation=public_data.operation_key(ctx,group)
+        with db.connection() as conn:
+            running=conn.execute("SELECT id,started_at FROM jobs WHERE operation=? AND status='running'",(operation,)).fetchone()
+        if running:return {'job_id':running['id'],'status':'running','operation':operation,'started_at':running['started_at']}
+        due,errors=public_data.auto_plan(ctx,c,group)
+        if not due:return {'status':'failed' if errors else 'completed','detail':{'collected':0,'errors':errors}}
+        return await asyncio.to_thread(job_start,tasks,operation,public_data.collect_auto,ctx,c,group)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
     operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v3' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
     with db.connection() as conn:

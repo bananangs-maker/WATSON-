@@ -95,7 +95,7 @@ function chart(categories,series,title='추이',unit='억원',kind='line',option
   const baseline=y(options.reference);
   parts.push(`<line class="trend-reference" x1="${left}" y1="${baseline}" x2="${width-right}" y2="${baseline}"><title>기준선 ${num(options.reference)}</title></line>`);
  }
- categories.forEach((c,i)=>parts.push(`<text x="${x(i)}" y="${height-18}" text-anchor="middle">${esc(c)}</text>`));
+ parts.push(chartCategoryLabels(categories,x,width,height-18));
  if(kind==='stacked100'){
   const barWidth=Math.min(60,(width-left-right)/categories.length*.6);categories.forEach((c,i)=>{let sum=0;series.forEach((s,j)=>{const v=s.values[i];if(v===null||v<0)return;parts.push(`<rect x="${x(i)-barWidth/2}" y="${y(sum+v)}" width="${barWidth}" height="${Math.max(0,y(sum)-y(sum+v))}" fill="${colors[j%colors.length]}"><title>${esc(s.name)} ${esc(c)}: ${num(v)}%</title></rect>`);sum+=v})});
  }else if(kind==='bar'||kind==='waterfall'){

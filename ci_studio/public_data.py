@@ -1,6 +1,6 @@
-"""Isolated, opt-in official public-data collection. Never replaces DART facts."""
+"""Isolated official public-data collection. Never replaces DART facts."""
 import asyncio, json, os, re
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote
 import httpx
 from lxml import etree
@@ -27,6 +27,11 @@ SOURCES={
 }
 GROUPS={g:tuple(n for n,s in SOURCES.items() if s[4]==g) for g in ('profile','finance','groups','factories','employment')}
 GATE=asyncio.Semaphore(2)
+LATEST_GROUPS=frozenset(('profile','factories','employment'))
+AUTO_GROUPS=LATEST_GROUPS|{'finance'}
+AUTO_FRESH=timedelta(days=7)
+AUTO_ERROR_COOLDOWN=timedelta(hours=1)
+AUTO_TIMEOUT=120
 class PublicError(Exception): pass
 
 def key(n): return os.getenv(f'DATA{n}_API_KEY','').strip()
@@ -40,6 +45,47 @@ def snapshot_key(cid,n,year):
 def snapshot(cid,n,year): return db.setting(snapshot_key(cid,n,year),{})
 def read(cid,group,year):
     return [{'source':s,'snapshot':snapshot(cid,s['id'],year)} for s in statuses() if s['group']==group]
+
+def recent(timestamp,window):
+    if not timestamp:return False
+    try:
+        at=datetime.fromisoformat(timestamp.replace('Z','+00:00'))
+        if at.tzinfo is None:at=at.replace(tzinfo=timezone.utc)
+        return timedelta(0)<=datetime.now(timezone.utc)-at<window
+    except (ValueError,TypeError,AttributeError):return False
+
+def operation_key(ctx,group):
+    # These three sources are latest-only. Changing the financial period must
+    # not schedule an overlapping collection for the same source snapshot.
+    period='latest' if group in LATEST_GROUPS else ctx.year
+    return f'public-data:{ctx.company_id}:{group}:{period}'
+
+def auto_plan(ctx,c,group):
+    if group not in AUTO_GROUPS:raise ValueError('자동 수집 대상이 아닙니다.')
+    due=set();errors=[]
+    for n in GROUPS[group]:
+        if not key(n):continue
+        old=snapshot(c['id'],n,ctx.year)
+        if old.get('last_error') and recent(old.get('attempted_at'),AUTO_ERROR_COOLDOWN):
+            errors.append(SOURCES[n][0]+': '+old['last_error']);continue
+        if old.get('status') in ('matched','candidate','empty') and recent(old.get('collected_at'),AUTO_FRESH):continue
+        due.add(n)
+    return due,errors
+
+async def collect_auto(ctx,c,group):
+    due,cached_errors=auto_plan(ctx,c,group)
+    if not due:return {'collected':0,'errors':cached_errors}
+    try:
+        result=await asyncio.wait_for(collect(ctx,c,group,only=due),timeout=AUTO_TIMEOUT)
+        return {**result,'errors':cached_errors+result['errors']}
+    except asyncio.TimeoutError:
+        still_due,errors=auto_plan(ctx,c,group)
+        reason='자동 수집 대기 시간 초과 · 기존 자료 유지'
+        for n in due&still_due:
+            k=snapshot_key(c['id'],n,ctx.year)
+            setting_set(k,{**snapshot(c['id'],n,ctx.year),'last_error':reason,'attempted_at':db.now()})
+            errors.append(SOURCES[n][0]+': '+reason)
+        return {'collected':0,'errors':errors or [reason]}
 
 def reserve_call(n):
     k=f'public-data-usage:{n}:{date.today().isoformat()}'
@@ -166,7 +212,7 @@ async def identity(c):
         return {'crno':cr if len(cr)==13 and set(cr)!={'0'} else '', 'biz':biz if len(biz)==10 and set(biz)!={'0'} else ''},str(d.get('corp_name') or c['name'])
     except Exception:return {},''
 
-async def collect(ctx,c,group):
+async def collect(ctx,c,group,*,only=None):
     ids,official=await identity(c)
     cr,biz=ids.get('crno'),ids.get('biz')
     nm=official or c['name']
@@ -175,6 +221,7 @@ async def collect(ctx,c,group):
     async with httpx.AsyncClient(timeout=10,follow_redirects=False,limits=httpx.Limits(max_connections=2,max_keepalive_connections=2)) as client:
         async def save(n,params=None,*,body=None,filter_fn=None,candidate=False,limit=3,rows=100,reference=None):
             nonlocal collected
+            if only is not None and n not in only:return []
             old=snapshot(c['id'],n,year)
             k=snapshot_key(c['id'],n,year)
             try:

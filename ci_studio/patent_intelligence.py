@@ -1,7 +1,7 @@
-"""KIPRIS Plus domestic published-patent intelligence; opt-in and separate from DART."""
+"""KIPRIS Plus domestic published-patent intelligence; separate from DART."""
 import asyncio, json, os, re, unicodedata
 from collections import Counter
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote
 import httpx
 from lxml import etree
@@ -15,6 +15,11 @@ GATE=asyncio.Semaphore(1)
 PAGE_SIZE=100
 MAX_PAGES=8
 MAX_CALLS=12
+AUTO_FRESH=timedelta(days=7)
+AUTO_PARTIAL_FRESH=timedelta(hours=24)
+AUTO_ERROR_COOLDOWN=timedelta(hours=1)
+AUTO_TIMEOUT=150
+PARTIAL_NOTICE='일부 검색 결과만 확인했습니다. 호출 상한 또는 페이지 일관성 확인이 필요합니다.'
 RULE_KEY='patent:technology-rules:v1'
 DEFAULT_RULES=[
  {'name':'정제·분리','keywords':['고순도','초고순도','증류','정제용제','불순물 제거','분리막 정제','purification','distillation']},
@@ -142,6 +147,40 @@ async def request(client,applicant,start,end,page):
 def snapshot_key(cid,start,year):return f'patent:snapshot:{cid}:{start}:{year}'
 def snapshot(cid,start,year):return db.setting(snapshot_key(cid,start,year),{})
 
+def recent(timestamp,window):
+    if not timestamp:return False
+    try:
+        at=datetime.fromisoformat(timestamp.replace('Z','+00:00'))
+        if at.tzinfo is None:at=at.replace(tzinfo=timezone.utc)
+        return timedelta(0)<=datetime.now(timezone.utc)-at<window
+    except (ValueError,TypeError,AttributeError):return False
+
+def auto_reuse(ctx,c):
+    """Return a terminal preparation response or None when collection is due.
+
+    Only patent search inputs determine reuse; financial filters and as-of dates
+    do not affect KIPRIS collection. Explicit collection can bypass freshness.
+    """
+    if not configured():return {'status':'completed','detail':{'collected':0,'errors':[]}}
+    old=snapshot(c['id'],ctx.start_year,ctx.year)
+    if old.get('last_error') and recent(old.get('attempted_at'),AUTO_ERROR_COOLDOWN):
+        return {'status':'failed','detail':{'collected':0,'errors':[old['last_error']]}}
+    if old.get('names')==applicant_names(c) and recent(old.get('collected_at'),AUTO_FRESH if old.get('complete') else AUTO_PARTIAL_FRESH):
+        return {'status':'completed' if old.get('complete') else 'partial','detail':{'collected':0,'errors':[] if old.get('complete') else [PARTIAL_NOTICE]}}
+    return None
+
+async def collect_auto(ctx,c):
+    # Recheck after job creation to cover an overlapping manual completion.
+    reused=auto_reuse(ctx,c)
+    if reused is not None:return reused['detail']
+    try:
+        return await asyncio.wait_for(collect(ctx,c),timeout=AUTO_TIMEOUT)
+    except asyncio.TimeoutError:
+        reason='특허 자동 수집 대기 시간 초과 · 기존 자료를 유지합니다.'
+        k=snapshot_key(c['id'],ctx.start_year,ctx.year)
+        public_data.setting_set(k,{**snapshot(c['id'],ctx.start_year,ctx.year),'last_error':reason,'attempted_at':db.now()})
+        return {'collected':0,'errors':[reason]}
+
 async def collect(ctx,c):
     start,year=ctx.start_year,ctx.year
     store_key=snapshot_key(c['id'],start,year);old=snapshot(c['id'],start,year)
@@ -174,7 +213,7 @@ async def collect(ctx,c):
                     if count>=total:break
                     if not rows or len(rows)<PAGE_SIZE:complete=False;break
                 if expected is None or count<expected:complete=False
-        if not complete:errors.append('일부 검색 결과만 확인했습니다. 호출 상한 또는 페이지 일관성 확인이 필요합니다.')
+        if not complete:errors.append(PARTIAL_NOTICE)
         if not collected and matched_seen:raise PatentError('출원일이 확인되지 않아 연도별 집계를 보류했습니다.')
         value={'collected_at':db.now(),'start':start,'year':year,'names':names,'complete':complete,
                'raw_count':raw_total,'rows':list(collected.values()),'last_error':None}

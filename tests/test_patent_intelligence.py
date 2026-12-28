@@ -80,3 +80,54 @@ class PatentTests(unittest.TestCase):
                 self.assertIsNone(r.json()['company']['known_count'])
                 self.assertNotIn('secret-value',r.text)
                 self.assertEqual(client.get('/api/v2/patents/config').status_code,200)
+
+    def context(self,**changes):
+        return {'company_id':'a','as_of':'2025-12-31','year':2025,'start_year':2021,'quarter':4,'period':'annual','scope':'CFS','demo':False,**changes}
+    def test_auto_route_collects_once_reuses_zero_across_filters_and_manual_bypasses(self):
+        req=AsyncMock(return_value=([],0))
+        with patch.object(p,'request',req),TestClient(app) as client:
+            r=client.post('/api/v2/prepare/patents',json=self.context())
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(r.json()['status'],'running');self.assertGreater(req.await_count,0)
+            first=req.await_count
+            r=client.post('/api/v2/prepare/patents?refresh=true',json=self.context(scope='OFS',as_of='2025-06-30'))
+            self.assertEqual(r.json()['status'],'completed');self.assertEqual(req.await_count,first)
+            self.assertEqual(self.summary()['known_count'],0)
+            self.assertFalse(p.snapshot('b',2021,2025))
+            r=client.post('/api/v2/patents/collect',json=self.context())
+            self.assertEqual(r.json()['status'],'running');self.assertGreater(req.await_count,first)
+    def test_auto_cooldown_and_manual_retry(self):
+        req=AsyncMock(side_effect=p.PatentError('응답 오류'))
+        with patch.object(p,'request',req),TestClient(app) as client:
+            self.assertEqual(client.post('/api/v2/prepare/patents',json=self.context()).json()['status'],'running')
+            first=req.await_count
+            self.assertEqual(client.post('/api/v2/prepare/patents',json=self.context()).json()['status'],'failed')
+            self.assertEqual(req.await_count,first)
+            self.assertIsNone(self.summary()['known_count'])
+            client.post('/api/v2/patents/collect',json=self.context())
+            self.assertGreater(req.await_count,first)
+    def test_auto_freshness_aliases_and_missing_key(self):
+        self.assertIsNone(p.auto_reuse(self.ctx,self.c))
+        key=p.snapshot_key('a',2021,2025)
+        value={'collected_at':db.now(),'names':p.applicant_names(self.c),'complete':False,'rows':[]}
+        public_data.setting_set(key,value)
+        self.assertEqual(p.auto_reuse(self.ctx,self.c)['status'],'partial')
+        p.save_aliases('a',p.AliasesIn(aliases=['예시 전 상호']))
+        self.assertIsNone(p.auto_reuse(self.ctx,self.c))
+        public_data.setting_set(key,{**value,'names':p.applicant_names(self.c),'collected_at':'2000-01-01T00:00:00+00:00','complete':True})
+        self.assertIsNone(p.auto_reuse(self.ctx,self.c))
+        with patch.dict(os.environ,{'KIPRIS_API_KEY':''}):
+            self.assertEqual(p.auto_reuse(self.ctx,self.c)['status'],'completed')
+    def test_manual_and_auto_share_running_job(self):
+        with db.connection() as conn:
+            jid=conn.execute("INSERT INTO jobs(started_at,operation,status,detail) VALUES(?,?,?,?)",(db.now(),'patent:a:2021:2025','running','{}')).lastrowid
+        with patch.object(p,'request',AsyncMock(side_effect=AssertionError('unexpected network'))),TestClient(app) as client:
+            # TestClient startup may mark pre-existing jobs interrupted; register after start.
+            with db.connection() as conn:conn.execute("UPDATE jobs SET status='running' WHERE id=?",(jid,))
+            for url in ('/api/v2/prepare/patents','/api/v2/patents/collect'):
+                r=client.post(url,json=self.context());self.assertEqual(r.json()['job_id'],jid)
+    def test_auto_timeout_is_bounded_and_records_failure(self):
+        async def slow(*args):await asyncio.sleep(1)
+        with patch.object(p,'collect',slow),patch.object(p,'AUTO_TIMEOUT',0.01):
+            r=asyncio.run(p.collect_auto(self.ctx,self.c))
+        self.assertTrue(r['errors']);self.assertEqual(p.auto_reuse(self.ctx,self.c)['status'],'failed')

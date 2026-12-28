@@ -3,9 +3,9 @@ const scopeFallbackCompanies=new Set();
 // V2 dashboard: explicit units, null gaps, period-aligned financial and market series.
 const V2_ROUTES=['v2-summary','v2-business','v2-people','v2-patents','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt'];
 const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-people':'인력·경영진','v2-patents':'기술 동향','v2-disclosures':'공시 자료','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션','v2-debt':'채무상환'};
-const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','연구인력','자회사·출자','지분구조','공공 기업개요','기업집단','생산시설'],
- 'v2-people':['인력 구성','급여·생산성','연구인력','경영진 구성','학력·경력','임원 보수','임원 명단','공공 고용정보'], 'v2-disclosures':['사업의 내용','매출 상세','수주·투자','생산·연구개발','정정 이력','임직원 원문'], 'v2-debt':['상환 개요','만기 일정','계약·풋옵션','현금흐름 시나리오','위험·검증'],
- 'v2-finance':['손익계산서','재무상태표','현금흐름표','만기·현금화','공시 원문','공공 재무정보'],'v2-fundamental':['수익성','성장성','안정성','효율성','유동성 갭']};
+const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','연구인력','자회사·출자','지분구조','기업개요','기업집단','생산시설'],
+ 'v2-people':['인력 구성','급여·생산성','연구인력','경영진 구성','학력·경력','임원 보수','임원 명단','고용정보'], 'v2-disclosures':['사업의 내용','매출 상세','수주·투자','생산·연구개발','정정 이력','임직원 원문'], 'v2-debt':['상환 개요','만기 일정','계약·풋옵션','현금흐름 시나리오','위험·검증'],
+ 'v2-finance':['손익계산서','재무상태표','현금흐름표','만기·현금화','공시 원문','기관 재무정보'],'v2-fundamental':['수익성','성장성','안정성','효율성','유동성 갭']};
 const v2State={tabs:{},mode:'chart',hidden:new Set(),edit:false,feed:false,forecast:false,industryResults:[],industryData:[],category:'',reportSection:'',reportContext:null,jobs:{},prepared:new Map(),researchPeers:new Map()};
 const V2_GROUPS={
  'v2-summary':[['실적',['revenue','operating_profit','sga','cogs','market_cap'],'bar'],['재무현황',['equity','liabilities','debt_ratio'],'bar'],['현금흐름',['fcf','cfo','cfi','cff'],'bar'],['이익률',['gross_margin','operating_margin','net_margin','revenue']],['매출 성장률',['revenue_growth','gross_profit_growth','price_return']],['ROE 듀퐁 분석',['roe','dupont_margin','asset_turnover','leverage']]],
@@ -38,6 +38,26 @@ function chartTickLabels(min,max,digits=1){
 }
 function chartLabelWidth(label){return [...String(label)].reduce((width,c)=>width+(/[,.]/.test(c)?6:10),0)}
 function chartAxisMargin(ticks,minimum){return Math.max(minimum,...ticks.map(t=>chartLabelWidth(t.label)+18))}
+// Keep category labels within their own horizontal slots. Conservative widths
+// cover Korean and Latin text at the 12px chart font, with no DOM measuring.
+function chartCategoryWidth(text){return [...String(text)].reduce((sum,c)=>sum+(/\s/.test(c)?5:/[\x21-\x7e]/.test(c)?10:14),0)}
+function chartShortLabel(text,budget){
+ const full=String(text??'');if(chartCategoryWidth(full)<=budget)return full;
+ const suffix='…',suffixWidth=chartCategoryWidth(suffix);if(budget<suffixWidth)return '';
+ let result='',used=0;for(const c of full){const width=chartCategoryWidth(c);if(used+width+suffixWidth>budget)break;result+=c;used+=width}
+ return result.trimEnd()+suffix;
+}
+function chartCategoryLabels(labels,x,width,y){
+ if(!labels.length)return '';
+ const n=labels.length,span=x(n-1)-x(0);
+ const count=Math.min(n,9,Math.max(2,Math.floor(span/64)+1));
+ const indices=Array.from({length:count},(_,i)=>count===1?0:Math.round(i*(n-1)/(count-1)));
+ return indices.map((i,k)=>{
+  const at=x(i),left=k?(x(indices[k-1])+at)/2:3,right=k<count-1?(x(indices[k+1])+at)/2:width-3;
+  const budget=2*Math.max(0,Math.min(at-left,right-at)-6),full=String(labels[i]??''),label=chartShortLabel(full,budget);
+  return label?'<text class="axis-category" x="'+at+'" y="'+y+'" text-anchor="middle"><title>'+esc(full)+'</title>'+esc(label)+'</text>':'';
+ }).join('');
+}
 function v2Chart(labels,series,title,kind='line'){
  // Scale each explicit unit independently; no interpolation across missing points.
  const units=[...new Set(series.map(s=>s.unit))];
@@ -73,7 +93,7 @@ function v2Chart(labels,series,title,kind='line'){
  const y=(v,u)=>h-B-(v-scales[u].min)/(scales[u].max-scales[u].min)*(h-T-B);
  const step=plot/Math.max(1,labels.length),x=i=>L+step*(i+.5);
  let p=[];units.forEach((u,j)=>{p.push('<text x="'+(j?w-R:L)+'" y="12" text-anchor="'+(j?'end':'start')+'">'+esc(u)+'</text>');for(const t of ticks[u]){const yy=y(t.value,u);if(!j)p.push('<line class="gridline" x1="'+L+'" x2="'+(w-R)+'" y1="'+yy+'" y2="'+yy+'"/>');p.push('<text class="axis-tick" data-axis="'+(j?'right':'left')+'" x="'+(j?w-R+8:L-8)+'" y="'+(yy+4)+'" text-anchor="'+(j?'start':'end')+'">'+t.label+'</text>')}});
- labels.forEach((l,i)=>{if(i%Math.max(1,Math.ceil(labels.length/9))===0||i===labels.length-1)p.push('<text x="'+x(i)+'" y="'+(h-15)+'" text-anchor="middle">'+esc(l)+'</text>')});
+ p.push(chartCategoryLabels(labels,x,w,h-15));
  const barSeries=series.filter((s,i)=>kind==='stack'||kind==='bar'&&s.unit===units[0]);
  const stacks={};
  series.forEach((s,j)=>{const color=s.color||colors[j%colors.length],isBar=barSeries.includes(s);let path='',open=false;
@@ -295,21 +315,25 @@ function summaryBusiness(data){
  return panel('사업별 매출 구성',table(['구분','공시 기간','사업·지역','매출액','비중','근거'],rows,true),'<button data-route="v2-business">사업정보</button>');
 }
 const PUBLIC_GROUP_TABS={
- '공공 기업개요':'profile','공공 재무정보':'finance','기업집단':'groups','생산시설':'factories','공공 고용정보':'employment'
+ '기업개요':'profile','기관 재무정보':'finance','기업집단':'groups','생산시설':'factories','고용정보':'employment'
 };
-const PUBLIC_GROUP_LABELS={profile:'공공 기업개요',finance:'공공 재무정보',groups:'기업집단',factories:'생산시설',employment:'공공 고용정보'};
+const AUTO_PUBLIC_GROUPS=new Set(['profile','factories','employment','finance']);
+const PUBLIC_GROUP_LABELS={profile:'기업개요',finance:'기관 재무정보',groups:'기업집단',factories:'생산시설',employment:'고용정보'};
 async function publicDataPanel(group){
  const context=v2Context(),d=await uiRead('/api/v2/public-data/'+encodeURIComponent(context.company_id)+'/'+group+'?'+new URLSearchParams({year:context.year,demo:context.demo}));
  if(d.demo)return panel(PUBLIC_GROUP_LABELS[group],empty('가상 기업에는 외부 자료를 조회하지 않습니다.',''));
  const status={candidate:'기업 일치 확인 필요',matched:'식별정보 일치',empty:'일치 자료 미확인'};
- const notes={profile:'DART 기업개황과 별도로 조회한 최신 공공자료입니다.',finance:'기관 원문 단위와 재무제표 구분을 유지합니다. DART 수치를 변경하지 않습니다.',groups:'선택 사업연도의 공개년월 및 법인등록번호를 기준으로 조회합니다.',factories:'회사명으로 찾은 공장 후보입니다. 동일 법인 여부 확인 전 합산하지 않습니다.',employment:'가입 사업장과 상시인원은 공시 직원 수와 범위가 다릅니다. 국민연금 후보를 합산하거나 급여로 환산하지 않습니다.'};
- const action='<button data-v2="public-collect" data-value="'+esc(group)+'">공공자료 수집</button>';
+ const notes={profile:'DART 기업개황을 보완하는 최신 기관 자료입니다.',finance:'기관 원문 단위와 재무제표 구분을 유지합니다. DART 수치를 변경하지 않습니다.',groups:'선택 사업연도의 공개년월 및 법인등록번호를 기준으로 조회합니다.',factories:'회사명으로 찾은 공장 후보입니다. 동일 법인 여부 확인 전 합산하지 않습니다.',employment:'가입 사업장과 상시인원은 공시 직원 수와 범위가 다릅니다. 국민연금 후보를 합산하거나 급여로 환산하지 않습니다.'};
+ const action='<button data-v2="public-collect" data-value="'+esc(group)+'">자료 다시 수집</button>';
  let content=panel(PUBLIC_GROUP_LABELS[group],'<p class="muted">'+esc(notes[group])+'</p>',action);
  for(const {source,snapshot:s} of d.sources||[]){
   const rows=s.rows||[],fields=[...new Set(rows.flatMap(r=>Object.keys(r)))];
   const stateLabel=s.status?status[s.status]||'확인 필요':source.configured?'수집 전':'키 미설정';
+  const metrics=fields.filter(k=>['종업원 수','등록 고용인원','가입자 수','상시인원','신규 취득자 수','상실 가입자 수','당월 고지금액'].includes(k));
+  const other=fields.filter(k=>!metrics.includes(k));
+  const body=rows.length===1&&AUTO_PUBLIC_GROUPS.has(group)?(metrics.length?uiMetrics(metrics.map(k=>[k,rows[0][k]??'—'])):'')+(other.length?table(['항목','내용'],other.map(k=>[k,rows[0][k]??'—'])):''):rows.length?table(fields,rows.map(r=>fields.map(k=>r[k]??'—'))):empty('자료 미확인','');
   const detail=(s.reference?'<p class="muted">'+esc(s.reference)+'</p>':'')+(s.last_error?'<p role="status">'+esc((s.collected_at?'기존 자료 유지 · ':'')+s.last_error)+'</p>':'')+
-   (s.truncated?'<p class="muted">표시 상한 250행</p>':'')+(rows.length?table(fields,rows.map(r=>fields.map(k=>r[k]??'—'))):empty('자료 미확인',''));
+   (s.truncated?'<p class="muted">표시 상한 250행</p>':'')+body;
   content+=panel(source.name+(rows.length?' · '+rows.length+'건':''),detail,badge(stateLabel,s.status==='candidate'?'amber':''));
  }
  return content;
@@ -410,7 +434,8 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(a
 
 function v2PrepareKind(){
  const route=state.route,tab=v2State.tabs[route]||V2_TABS[route]?.[0];
- if(route==='v2-patents'||PUBLIC_GROUP_TABS[tab])return [];
+ if(route==='v2-patents')return ['patents'];
+ if(PUBLIC_GROUP_TABS[tab]){const group=PUBLIC_GROUP_TABS[tab];return AUTO_PUBLIC_GROUPS.has(group)?['public-'+group]:[]}
  if((route==='v2-business'||route==='v2-people')&&tab==='연구인력')return ['research-workforce'];
  if(route==='v2-people')return tab==='급여·생산성'?['staff-employees','staff-financial']:tab==='인력 구성'?['staff-employees']:tab==='임원 보수'?['staff-pay']:['staff-executives'];
  if(route==='v2-disclosures')return tab==='임직원 원문'?['staff-originals']:tab==='사업의 내용'?['narrative']:['business'];
@@ -431,7 +456,7 @@ function v2PrepareKind(){
 }
 function v2PrepareKey(kind,context=v2Context()){return kind+':'+JSON.stringify(context)}
 function v2Shell(){return heading(V2_NAMES[state.route],companyName(),['v2-people','v2-disclosures','v2-debt','v2-patents'].includes(state.route)?'<button data-v2="retry">자료 갱신</button>':v2Tools())+v2Subtabs(state.route)}
-const V2_PREPARE_LABELS={'research-workforce':'연구인력·연구개발 공시',business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원','staff-employees':'직원','staff-executives':'경영진','staff-pay':'임원 보수','staff-originals':'임직원 원문','staff-financial':'별도 재무정보',investments:'자회사·출자',ownership:'지분구조',narrative:'사업의 내용',debt:'채무상환·공시 위험'};
+const V2_PREPARE_LABELS={'public-profile':'기업개요','public-factories':'생산시설','public-employment':'고용정보','public-finance':'기관 재무정보',patents:'특허·기술 동향','research-workforce':'연구인력·연구개발 공시',business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원','staff-employees':'직원','staff-executives':'경영진','staff-pay':'임원 보수','staff-originals':'임직원 원문','staff-financial':'별도 재무정보',investments:'자회사·출자',ownership:'지분구조',narrative:'사업의 내용',debt:'채무상환·공시 위험'};
 function v2PreparationStatus(jobs){
  const failed=jobs.some(j=>['failed','partial','partial_or_pending','unverified'].includes(j.status));
  if(!failed)return '';
@@ -444,7 +469,7 @@ function v2PreparationStatus(jobs){
 function v2PrepareRequest(kind,context,refresh=false){
  const key=v2PrepareKey(kind,context),existing=v2State.prepared.get(key);
  if(existing?.promise)return existing.promise;
- if(existing&&!refresh&&!existing.error&&['completed','partial'].includes(existing.status)&&Date.now()-existing.finished<6*60*60*1000)return Promise.resolve(existing);
+ if(kind!=='patents'&&!kind.startsWith('public-')&&existing&&!refresh&&!existing.error&&['completed','partial'].includes(existing.status)&&Date.now()-existing.finished<6*60*60*1000)return Promise.resolve(existing);
  const entry={kind,status:'starting',finished:0};v2State.prepared.set(key,entry);
  entry.promise=(async()=>{
   try{
@@ -491,7 +516,7 @@ async function v2AutoPrepare(refresh=false,context=v2Context(),kinds=v2PrepareKi
  const rejected=results.filter(r=>r.status==='rejected');
  const fatal=rejected.find(r=>r.reason.status===401||['server_changed','company_not_found'].includes(r.reason.code));
  if(fatal)throw fatal.reason;
- if(rejected.length===results.length)throw rejected[0].reason;
+ if(rejected.length===results.length&&!kinds.every(k=>k==='patents'||k.startsWith('public-')))throw rejected[0].reason;
  return results.map((r,i)=>r.status==='fulfilled'?r.value:{kind:kinds[i],status:'unverified',detail:{errors:[(V2_PREPARE_LABELS[kinds[i]]||kinds[i])+' 수집 확인 실패: '+r.reason.message]}});
 }
 
