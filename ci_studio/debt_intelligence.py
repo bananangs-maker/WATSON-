@@ -117,11 +117,12 @@ def mandatory(text_):
         if re.search(r'예정|제안|협의\s*중|인가\s*신청\s*예정',context) and not re.search(r'인가\s*(?:결정|확정)',context):continue
         for d in ds:
             result.setdefault(d,set()).add(amount)
-    return [{'date':d,'amount':next(iter(a)),'basis':'매입·소각 약정'} for d,a in sorted(result.items()) if len(a)==1]
+    earlier=bool(re.search(r'매입\s*소각일\s*(?:하루|1일)\s*전까지\s*매입',text_))
+    return [{'date':d,'amount':next(iter(a)),'basis':'매입·소각 약정',**({'payment_deadline':str(date.fromisoformat(d)-timedelta(days=1))} if earlier else {})} for d,a in sorted(result.items()) if len(a)==1]
 
 def contract_fields(table,raw):
     """Only explicitly labelled values; raw text preserved for review."""
-    fields={k:None for k in ('issue_amount','coupon_rate','maturity_rate','call_option','redemption_premium','security','covenant')}
+    fields={k:None for k in ('issue_amount','coupon_rate','maturity_rate','call_option','redemption_premium','security','covenant','purpose','facility_funds','operating_funds','issue_date')}
     for tr in table.xpath('.//tr'):
         c=[text(x) for x in tr.xpath('./td|./th|./te')]
         for i,label in enumerate(c[:-1]):
@@ -132,6 +133,17 @@ def contract_fields(table,raw):
                     fields['coupon_rate' if '표면' in label else 'maturity_rate']=float(val)
             if '권면' in label and '총액' in label:
                 fields['issue_amount']=intwon(c[i+1])
+            if re.fullmatch(r'(?:\d+\.)?납입일',label):fields['issue_date']=day(c[i+1])
+            for name,key in [('시설자금','facility_funds'),('운영자금','operating_funds')]:
+                if label.startswith(name) and '(원)' in label:fields[key]=intwon(c[i+1])
+    purpose=[]
+    for tr in table.xpath('following::tr'):
+        c=[text(x) for x in tr.xpath('./td|./th|./te')]
+        if len(c)>=2 and any(re.search(r'자금\s*사용\s*목적|세부\s*사용\s*내역|사용\s*용도',x) for x in c[:-1]):
+            purpose.append(c[-1][:350])
+    if purpose:fields['purpose']=' / '.join(dict.fromkeys(purpose))[:500]
+    elif fields['facility_funds'] is not None or fields['operating_funds'] is not None:
+        fields['purpose']=' / '.join(f'{label} {fields[k]:,}원' for k,label in [('facility_funds','시설자금'),('operating_funds','운영자금')] if fields[k] is not None)
     for field,pattern in [('call_option',r'매도청구권|콜옵션|Call[- ]?Option'),('redemption_premium',r'상환할증금|조기상환수익률'),('security',r'담보제공|지급보증'),('covenant',r'재무약정|재무비율')]:
         m=re.search(pattern,raw,re.I)
         if m:fields[field]=raw[max(0,m.start()-25):m.end()+170].strip()
@@ -195,23 +207,38 @@ def terms_from(body,kind):
     obligations=mandatory(raw)
     return {'round':round_,'kind':kind,'maturity':maturity,'put_status':'삭제' if deleted else '확인' if first_put else '미확인',
             'first_put':first_put,'repeat_months':repeat_months,'obligations':obligations,'locator':tree.getpath(anchor),
-             'terms_text':raw[:1500], 'eod_clauses':debt_stress.clause_candidates(raw),
+             'terms_text':raw[:1500], 'court_amendment':bool(re.search(r'사채권자\s*집회.{0,30}법원\s*인가.{0,20}정정',text(root)[:30000])), 'eod_clauses':debt_stress.clause_candidates(raw),
             'contract_fields':contract_fields(table,raw)}
 
 def notice_info(title,body):
     t=plain_title(title)
     if t not in ('사채권자집회소집','사채권자집회결의','상장채권관련기타주요사항'):return None
-    s=text(root_of(body))
+    root=root_of(body);s=text(root)
     if not re.search(r'사채|채권',s):return None
-    m=re.search(r'(\d{1,4})\s*(CB|BW|EB)\b',s,re.I)
-    round_=int(m[1]) if m else None
-    kind=m[2].upper() if m else None
-    # A notice is not itself a legally effective change unless confirmed.
-    changed=bool(re.search(r'조기\s*상환\s*청구권.{0,30}삭제|사채\s*조건\s*변경|매입.{0,12}소각',s))
+    rows={}
+    for row in root.xpath('//tr'):
+        cells=[text(c) for c in row.xpath('./td|./th|./te')]
+        if len(cells)>=2:
+            rows[re.sub(r'^\d+\.|\s','',cells[0])]=(cells[1],root.getroottree().getpath(row))
+    # Use only the body of this notice, not its links to related notices.
+    main=' '.join(v[0] for k,v in rows.items() if k in ('주요내용','결의사항','기타투자판단에참고할사항'))
+    main=main or s
+    bond=rows.get('상장채권명',(s,''))[0]
+    m=re.search(r'(\d{1,4})\s*(CB|BW|EB)\b',bond,re.I)
+    round_=int(m[1]) if m else None;kind=m[2].upper() if m else None
+    changed=bool(re.search(r'조기\s*상환\s*청구권.{0,40}삭제|사채\s*(?:일부\s*)?조건\s*변경|매입.{0,15}소각',main))
     if not changed:return None
-    breach=bool(re.search(r'매입\s*의무를\s*이행하지\s*못',s))
-    label='채권 매입 의무 미이행' if breach else '사채권자집회 소집' if t=='사채권자집회소집' else '사채권자집회 결의' if t=='사채권자집회결의' else '사채 조건 변경 관련 공시'
-    return {'round':round_,'kind':kind,'title':label,'breach':breach,'summary':s[:1000]}
+    breach=bool(re.search(r'매입\s*의무를\s*이행하지\s*못',main))
+    pending=bool(re.search(r'인가.{0,40}확정.{0,30}(?:예정|후\s*발생)|인가.{0,20}신청.{0,10}예정',main))
+    final=bool(re.search(r'인가.{0,180}확정.{0,50}(?:효력|발생)|확정되어.{0,30}효력',main) and not pending)
+    approval=bool(re.search(r'인가(?:하였|했|\s*결정)|법원.{0,20}인가',main))
+    status='finalized' if final else 'pending' if pending or approval or t=='사채권자집회결의' else 'meeting' if t=='사채권자집회소집' else 'unknown'
+    if breach:status='breach'
+    label='채권 매입 의무 미이행' if breach else '사채권자집회 소집' if t=='사채권자집회소집' else '사채권자집회 결의' if t=='사채권자집회결의' else '사채 조건 변경 효력 확정' if final else '사채 조건 변경 관련 공시'
+    occurred=next((day(rows[k][0]) for k in ('결정(확인)일자','확인일자','집회일자') if k in rows and day(rows[k][0])),None)
+    return {'round':round_,'kind':kind,'title':label,'breach':breach,'summary':main[:1000],
+            'status':status,'occurred_at':occurred,'locator':rows.get('주요내용',rows.get('결의사항',('', '공시 주요내용')))[1],
+            'obligations':mandatory(main),'put_deleted':bool(re.search(r'조기\s*상환\s*청구권.{0,40}삭제',main))}
 
 def next_exercise(first,repeat,cutoff,maturity):
     if not first:return None
@@ -229,7 +256,7 @@ def next_exercise(first,repeat,cutoff,maturity):
 
 def source(doc):
     return {'source_id':doc['id'],'url':doc['url'],'receipt':doc['external_id'].split(':')[0],
-            'published_on':doc['published_at'][:10],'reference_date':doc['reference_date']}
+            'published_on':doc['published_at'][:10],'reference_date':doc['reference_date'],'title':doc['title']}
 
 def stored(cid,cutoff,*,include_content=True,provider=None):
     # Stream original filings, rather than materializing all large bodies
@@ -270,20 +297,59 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None,settings=None,include_
     docs=[d for d in prepared if d['published_at']<=timestamp(str(cutoff))]
     # Latest periodic report only. If its inventory cannot be parsed, do not
     # quietly assume zero or revive a previously redeemed instrument.
-    inventories=[d for d in docs if d['provider']==INVENTORY]
+    inventories=[d for d in docs if d['provider']==INVENTORY and d['reference_date']<=str(cutoff)]
     inv=max(inventories,key=lambda d:(d['reference_date'],d['published_at'],d['id']),default=None)
     instruments=[x|source(inv) for x in (inv['parsed'] or [])] if inv else []
-    terms={}
-    notices=[]
-    for doc in sorted(docs,key=lambda d:(d['published_at'],d['id'])):
-        if doc['provider']==TERMS:
-            kind=KINDS.get(plain_title(doc['title']))
-            if kind and (term:=doc['parsed']):
-                k=(kind,term['round'])
-                previous=terms.get(k)
-                terms[k]=term|source(doc)|{'history':((previous or {}).get('history',[])+[source(doc)])}
+    terms={};histories=defaultdict(list);pending={};notices=[]
+    ordered=sorted(docs,key=lambda d:(d['published_at'],d['id']))
+    # Same-day approval notices must be considered before a corrected issuance
+    # document; publication ordering within a day is not reliably available.
+    for doc in ordered:
         if doc['provider']==NOTICE and (n:=doc['parsed']):
             notices.append(n|source(doc))
+    for doc in ordered:
+        if doc['provider']!=TERMS:continue
+        kind=KINDS.get(plain_title(doc['title']))
+        if not kind or not (term:=doc['parsed']):continue
+        k=(kind,term['round'])
+        previous=terms.get(k)
+        # A correction cannot be made effective solely by a pending meeting
+        # or court approval. Match the exact instrument and preceding notice.
+        prior=[n for n in notices if (n['kind'],n['round'])==k and n['published_on']<=doc['published_at'][:10] and n['status'] in ('pending','finalized')]
+        last=max(prior,key=lambda n:(n['published_on'],n['source_id']),default=None)
+        changed=bool(previous and (previous.get('put_status')!=term.get('put_status') or previous.get('obligations')!=term.get('obligations') or previous.get('contract_fields')!=term.get('contract_fields')))
+        awaiting=bool((last and last['status']=='pending' or term.get('court_amendment') and not (last and last['status']=='finalized')) and changed)
+        if not previous and (last and last['status']=='pending' or term.get('court_amendment') and not (last and last['status']=='finalized')) and term.get('put_status')=='삭제':awaiting=True
+        version=term|source(doc)|{'pending_effect':awaiting}
+        histories[k].append(source(doc)|{f:version.get(f) for f in ('locator','put_status','first_put','obligations','contract_fields','pending_effect')})
+        if awaiting:
+            pending[k]=version
+        else:
+            terms[k]=version
+            pending.pop(k,None)
+    # Apply amendments only after an explicitly final notice for the same round.
+    for k,v in pending.items():
+        finals=[n for n in notices if (n['kind'],n['round'])==k and n['status']=='finalized' and n['published_on']>=v['published_on']]
+        if finals:
+            n=min(finals,key=lambda n:(n['published_on'],n['source_id']))
+            terms[k]=v|{'pending_effect':False,'effective_on':n.get('occurred_at') or n['published_on'],'effective_source_id':n['source_id']}
+    for k,term in terms.items():
+        term['history']=histories[k]
+        # Later actual breach confirms the annual obligation when the amended
+        # issuance extraction lacked the schedule: no obligation on mere proposal.
+        for n in notices:
+            if (n['kind'],n['round'])!=k or n['status'] not in ('finalized','breach'):continue
+            if n['published_on']<term['published_on']:continue
+            if n['obligations'] and not term.get('obligations'):
+                term['obligations']=[ob|{'source_id':n['source_id'],'published_on':n['published_on']} for ob in n['obligations']]
+    # A bare finalized notice confirms deletion, but cannot invent the
+    # missing amendment amounts. Invalidate any stale put option separately.
+    for n in notices:
+        k=(n['kind'],n['round'])
+        if k not in terms or n['status']!='finalized' or not n.get('put_deleted'):continue
+        current=terms[k]
+        if n['published_on']>=current['published_on']:
+            current.update(put_status='삭제',first_put=None,repeat_months=None,effective_source_id=n['source_id'],effective_on=n.get('occurred_at') or n['published_on'])
     # Use the confirmed current inventory as the issuer's balance. A missing
     # or older term filing must not invent a new bond balance.
     credit=credit_events.confirmed([r for r in store.records(cid,str(cutoff),True,demo) if r['published_at']<=timestamp(str(cutoff))])
@@ -325,12 +391,20 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None,settings=None,include_
             past.append(base|entry|{'basis':'신용사건 공시','status':'기한이익 상실·미지급 확인 · 잔존 여부 미확인'})
             continue
         for ob in (term or {}).get('obligations',[]):
-            item=base|ob|{'source_id':term['source_id'],'published_on':term['published_on']}
-            if ob['date']<str(cutoff):past.append(item|{'status':'이행 여부 별도 확인'});continue
+            item=base|ob|{'source_id':ob.get('source_id',term['source_id']),'published_on':ob.get('published_on',term['published_on'])}
+            breach=next((n for n in reversed(notices) if n['breach'] and (n['kind'],n['round'])==(x['kind'],x['round']) and n['occurred_at'] and ob['date']<=n['occurred_at'] and ob['date'][:4]==n['occurred_at'][:4] and any(a['date']==ob['date'] and a['amount']==ob['amount'] for a in n['obligations'])),None)
+            if ob['date']<str(cutoff):
+                if breach and amount:
+                    unpaid=min(amount,ob['amount'])
+                    immediate.append(item|{'amount':unpaid,'total':unpaid,'principal':unpaid,'source_id':breach['source_id'],'published_on':breach['published_on'],'event_type':'covenant_breach','basis':'매입·소각 의무 미이행 공시','status':'후속 이행 미확인'})
+                    amount-=unpaid
+                    past.append(item|{'source_id':breach['source_id'],'status':'공시 미이행 확인 · 후속 이행 미확인'})
+                else:past.append(item|{'status':'이행 여부 별도 확인'})
+                continue
             if ob['date']>x['maturity']:continue
             remaining=min(amount,ob['amount'])
             if remaining:
-                scheduled.append(item|{'amount':remaining});amount-=remaining
+                scheduled.append(item|{'amount':remaining,'date':max(str(cutoff),ob.get('payment_deadline',ob['date']))});amount-=remaining
         if amount and x['maturity']>=str(cutoff):
             scheduled.append(base|{'date':x['maturity'],'amount':amount,'basis':'잔존 원금 만기 (미래 약정 매입 차감)','source_id':x['source_id'],'published_on':x['published_on']})
         elif amount:past.append(base|{'date':x['maturity'],'amount':amount,'basis':'공시 만기 경과','source_id':x['source_id'],'status':'이행 여부 별도 확인'})
@@ -414,6 +488,12 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None,settings=None,include_
     result['grade']=max((s['level'] for s in signals),key=order.get,default=result['grade'])
     result['dynamic']=dynamic
     if replay:
+        from . import deep_analysis
+        try:
+            result['deep_analysis']=deep_analysis.debt(result,store.documents(cid,str(cutoff),True,demo))
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError) as exc:
+            LOG.warning('Deep debt analysis unavailable: %s',type(exc).__name__)
+            result['deep_analysis']={'status':'unverified','message':'심층 사건 구조화 실패 · 기존 채무 분석 유지','as_of':str(cutoff),'scope':'OFS'}
         ds={d['published_at'][:10] for d in docs}
         ds|={o['published_on'] for o in eventlist}
         # UTC day is the same for normal KST end-of-day publication timestamps.

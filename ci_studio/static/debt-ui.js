@@ -14,6 +14,7 @@ function debtPanel(d,view="all"){
  const c=d.cash||{},cc=d.consolidated||{},b=d.bands||[],latest=b[0]||{},si=d.inventory_source;
  const kpi=(label,value,meta='',danger=false)=>'<article class="debt-kpi"><span>'+esc(label)+'</span><strong class="'+(danger?'debt-danger':'')+'">'+esc(value)+'</strong><small>'+esc(meta)+'</small></article>';
  const money=debtMoney, pct=debtPercent;
+ const deep=typeof deepPanel==='function'?deepPanel(d.deep_analysis,['risk']):'';
  const title='<div class="debt-context"><div>'+debtGrade(d.grade)+' <strong>공개 기준일 '+esc(d.as_of)+'</strong><small>발행회사 별도 기준 · 재무 기준일 '+esc(c.date||'미확인')+'</small></div><div><button data-route="risk">재무위험 보기</button> <button data-v2="retry">공시 갱신</button></div></div>';
  const kpis='<div class="debt-kpis">'+kpi('본사 현금성자산',money(c.cash),c.date||'',c.cash!=null&&latest.due!=null&&c.cash<latest.due)+kpi('연결 현금성자산',money(cc.cash),cc.date||'')+kpi('30일 공시 확인분 상환액',money(latest.due),'정상 일정 + 즉시 상환 공시액',latest.coverage!=null&&latest.coverage<100)+kpi('30일 현금 충당률',pct(latest.coverage),c.available_cash!=null?'사용가능현금':'현금성자산 상한',latest.coverage!=null&&latest.coverage<100)+kpi('30일 확인분 현금 부족액',money(latest.cash_gap),latest.status||'현금과 확인된 채무 비교',latest.cash_gap>0)+kpi('본사 유동비율',pct(c.current_ratio),c.date||'',c.current_ratio!=null&&c.current_ratio<50)+'</div>';
  const signals=d.signals?.length?panel('위험 신호','<div class="panel-body debt-signals">'+d.signals.map(s=>'<div class="debt-signal">'+debtGrade(s.level)+'<strong>'+esc(s.title)+'</strong><span>'+debtSources(s.source_ids)+'</span></div>').join('')+'</div>'):'';
@@ -36,7 +37,7 @@ function debtPanel(d,view="all"){
  const timeline=panel('수시공시 조기경보',events.length?table(['공개일','발생일','공시','등급','내용','근거'],events.map(x=>[esc(x.date),esc(x.occurred||'미확인'),esc(x.name),debtGrade(x.level),esc(x.detail),sourceBtn(x.source_id)]),true):empty('확인된 위험 공시 없음',''));
  const replay=panel('과거 시점 검증 · 당시 공개 자료만 사용',d.replay?.length?table(['공개 기준일','위험 판정','본사 현금','90일 내 상환액','충당률','30일 확인분 부족액','단일 사채 민감도 부족액','부분 추정 최초 부족일','부분 추정 최대 부족액','위험 신호'],d.replay.map(r=>[esc(r.date),debtGrade(r.grade),money(r.cash),money(r.due_90),pct(r.coverage_90),money(r.gap_30),money(r.stress_gap_30),esc(r.dynamic?.first_gap||'미탐지 / 미확인'),money(r.dynamic?.max_gap),r.signals.map(s=>esc(s.title)+' '+debtSources(s.source_ids)).join('<br>')]),true):empty('검증 가능한 보존 공시 없음',''));
  const limits='<details class="panel debt-limits"><summary>자료 범위 및 산출 기준</summary><div class="panel-body"><p>회차별 미상환 자료 '+esc(d.coverage.count)+'건 · 발행 조건 '+esc(d.coverage.terms)+'건 · 풋옵션 확인 '+esc(d.coverage.put_known)+'건</p>'+d.limitations.map(t=>'<p>'+esc(t)+'</p>').join('')+'</div></details>';
- if(view==='상환 개요')return title+kpis+signals+immediate+chart+horizon+limits;
+ if(view==='상환 개요')return title+deep+kpis+signals+immediate+chart+horizon+limits;
  if(view==='만기 일정'){
   const items=(d.instruments||[]).filter(x=>x.balance!=null),top=[...items].sort((a,b)=>b.balance-a.balance).slice(0,12);
   const months=d.schedule_groups?.month||[];
@@ -49,8 +50,8 @@ function debtPanel(d,view="all"){
   return title+(items.length?'<div class="v2-grid">'+v2Card('조기상환청구권 원금 노출',items.map(x=>x.kind+' '+x.round+'회'),[{name:'잔여 원금 노출',unit:'억원',values:items.map(x=>x.amount/1e8)}],'bar','행사 가능액이며 실제 행사 확정액 아님 · 세부 일정은 표 참고')+'</div>':'')+puts+clauses+cross+termFields+limits;
  }
  if(view==='현금흐름 시나리오')return title+liquidityPanel(d.dynamic)+scenarios+cashflow+limits;
- if(view==='위험·검증')return title+signals+immediate+(events.length?panel('수시공시 조기경보','<div class="panel-body ui-timeline">'+events.map(x=>'<article><time>'+esc(x.date||'미확인')+'</time><div><h3>'+esc(x.name)+'</h3>'+debtGrade(x.level)+(x.occurred?'<small>발생일 '+esc(x.occurred)+'</small>':'')+(x.detail?'<details><summary>공시 내용</summary><p>'+esc(x.detail)+'</p></details>':'')+sourceBtn(x.source_id)+'</div></article>').join('')+'</div>'):timeline)+replay+limits;
- return title+liquidityPanel(d.dynamic)+kpis+signals+immediate+horizon+chart+scenarios+cashflow+loan+inventory+schedule+scheduleGroups+puts+clauses+cross+termFields+past+timeline+replay+limits;
+ if(view==='위험·검증')return title+deep+signals+immediate+(events.length?panel('수시공시 조기경보','<div class="panel-body ui-timeline">'+events.map(x=>'<article><time>'+esc(x.date||'미확인')+'</time><div><h3>'+esc(x.name)+'</h3>'+debtGrade(x.level)+(x.occurred?'<small>발생일 '+esc(x.occurred)+'</small>':'')+(x.detail?'<details><summary>공시 내용</summary><p>'+esc(x.detail)+'</p></details>':'')+sourceBtn(x.source_id)+'</div></article>').join('')+'</div>'):timeline)+replay+limits;
+ return title+deep+liquidityPanel(d.dynamic)+kpis+signals+immediate+horizon+chart+scenarios+cashflow+loan+inventory+schedule+scheduleGroups+puts+clauses+cross+termFields+past+timeline+replay+limits;
 }
 
 

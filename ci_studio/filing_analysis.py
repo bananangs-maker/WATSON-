@@ -5,6 +5,7 @@ fiscal period is linked through its receipt to financial facts, not filing date.
 Ambiguous periods, currencies, classifications and duplicate values are withheld.
 """
 import hashlib
+import logging
 import json
 import math
 import re
@@ -17,7 +18,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.11-argus-collection'
+VERSION='filings-2.12-causal'
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -526,6 +527,13 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
         'gaps':gaps,'checks':current['checks'],'source_ids':sorted({e['document_id'] for e in evidence.values()}),
         'limits':['분석 해석은 수치 관계에 대한 조건부 설명입니다. 원인·사업 전망을 확정하지 않습니다.',
                   '분기·누적·TTM 선택 시 재무제표는 해당 기준, 주석 비교는 동일 분기 공시의 당기·전기 표시 기준입니다.']}
+    from . import deep_analysis
+    try:
+        result['deep_analysis']=deep_analysis.build(result,notes+business_by_year.get(year,[]),docs)
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError) as exc:
+        logging.getLogger(__name__).warning('Deep filing analysis unavailable: %s',type(exc).__name__)
+        result['deep_analysis']={'status':'unverified','message':'심층 원인 구조화 실패 · 기존 분석 유지','as_of':as_of,'scope':scope}
+        return result
     with db.connection() as conn:
         conn.execute('DELETE FROM cache WHERE key LIKE ? AND expires_at<?',('filing-analysis:%',time.time()))
         conn.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',(cache_key,time.time()+3600,json.dumps(result,ensure_ascii=False)))

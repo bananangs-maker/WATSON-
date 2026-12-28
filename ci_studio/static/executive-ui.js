@@ -117,7 +117,7 @@ async function peoplePage(tab){
  const data=d.data||{};
  if(profile){
   const mode=tab==='경영진 구성'?'composition':tab==='학력·경력'?'education':'directory';
-  return executiveIntelligence(d.executive_intelligence,mode)+(mode==='composition'?v2Executive(data,'roster'):'')+(mode==='directory'?peopleRaw(data,['executives']):'');
+  return (typeof deepPanel==='function'?deepPanel(d.deep_analysis,['governance']):'')+executiveIntelligence(d.executive_intelligence,mode)+(mode==='composition'?v2Executive(data,'roster'):'')+(mode==='directory'?peopleRaw(data,['executives']):'');
  }
  if(employee){
   let f=null,warning='';

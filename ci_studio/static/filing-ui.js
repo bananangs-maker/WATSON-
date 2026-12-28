@@ -241,7 +241,7 @@ function filingCore(data) {
  </details>`;
  const narrative = data.narratives.length ? panel('함께 확인할 공시 문장', data.narratives.slice(0, 5).map(note =>
   `<details class="filing-finding"><summary><span class="finding-title">${esc(note.title)}</span></summary><div class="finding-detail"><p>${esc(note.excerpt)}</p><p class="small muted">${esc(note.status)}</p>${sourceBtn(note.document_id)}</div></details>`).join('')) : '';
- return filingScorecard(data) + checks + filingBridge(data) + trend + narrative + coverage;
+ return deepPanel(data.deep_analysis,['financial','risk'],true) + filingScorecard(data) + checks + filingBridge(data) + trend + narrative + coverage;
 }
 
 function filingEvidencePeriod(cell) {
@@ -520,4 +520,47 @@ function filingCommercial(data){
   (deals.length?'<h3>수주·시설투자</h3>'+table(['공시연도','공시 항목','금액 유형','공시 기준','기간','금액'],deals,true)+
   '<p class="small muted">수주총액과 수주잔고는 별개입니다. 개별 시설투자액은 사업보고서 집계 기준입니다.</p>':'');
  return panel('판매 구조·주요계약·투자',`<div class="panel-body">${views||'<p class="small muted">선택 범위와 합계가 대조되는 내수·수출표 또는 금액과 단위가 표시된 수주·투자표를 확보하면 표시합니다.</p>'}</div>`);
+}
+
+// Evidence is grouped once per analysis case; each assertion references the
+// numbered sources below instead of repeating source buttons on every line.
+function deepPanel(data,domains=['financial'],refresh=false){
+ if(data?.status==='unverified')return panel('심층 원인 분석',empty(esc(data.message||'심층 근거 미확인'),'','<button data-v2="retry">다시 확인</button>'));
+ if(!data?.cases)return '';
+ const stages=[['phenomenon','핵심 현상'],['direct_causes','직접 원인·설명'],['root_causes','근본 원인'],['relationships','인과관계'],['structural','구조적 판단'],['impacts','파급효과'],['prospects','향후 변수'],['gaps','추가 탐색']];
+ const cases=domains.map(k=>data.cases[k]).filter(Boolean);if(!cases.length)return '';
+ const cards=cases.map(c=>{
+  const sources=new Map(),sourceKey=s=>s.document_id+'|'+s.locator;
+  for(const [k] of stages)for(const item of c[k]||[])for(const s of item.sources||[])if(!sources.has(sourceKey(s)))sources.set(sourceKey(s),{...s,index:sources.size+1});
+  const blocks=stages.filter(([k])=>c[k]?.length).map(([k,label])=>'<section class="deep-stage"><h4>'+esc(label)+'</h4>'+c[k].map(item=>{
+   const ids=(item.sources||[]).map(s=>sources.get(sourceKey(s))?.index).filter(Boolean);
+   const tone=item.classification==='확인된 사실 및 원인'?'green':item.classification==='합리적 추론'?'amber':'';
+   return '<div class="deep-claim">'+badge(item.classification,tone)+'<p>'+esc(item.text)+(ids.length?' <small class="muted">['+ids.join(', ')+']</small>':'')+'</p></div>';
+  }).join('')+'</section>').join('');
+  const proof=sources.size?'<details class="deep-proof"><summary>근거 자료 · '+sources.size+'개 항목</summary>'+[...sources.values()].map(s=>'<article><strong>['+s.index+'] '+esc(s.title)+'</strong><small>공개 '+esc(s.published_on)+' · '+esc(s.locator)+'</small>'+sourceBtn(s.document_id)+'</article>').join('')+'</details>':'';
+  return '<article class="deep-case"><h3>'+esc(c.title)+'</h3><div class="deep-stages">'+blocks+'</div>'+proof+'</article>';
+ }).join('');
+ const timeline=(data.timeline||[]).length?'<details class="deep-proof"><summary>공시 사건·계약 변경 타임라인</summary><div class="ui-timeline">'+data.timeline.slice(-60).map(t=>'<article><time>'+esc(t.occurred_at||t.published_on)+'</time><div><small>공개 '+esc(t.published_on)+(t.occurred_at?' · 사건일 확인':' · 사건일 별도 미확인')+'</small><p>'+esc(t.text)+'</p>'+[...new Set((t.sources||[]).map(s=>s.document_id))].map(sourceBtn).join(' ')+'</div></article>').join('')+'</div></details>':'';
+ return panel('심층 원인 분석','<div class="panel-body deep-analysis"><small class="muted">공개 기준일 '+esc(data.as_of)+' · '+(data.scope==='OFS'?'별도·공시 법인':'연결')+(data.year?' · '+esc(data.year)+'년':'')+'</small>'+cards+timeline+'<p class="small muted">'+esc(data.method||'')+'</p></div>',refresh&&!state.demo?'<button data-v2="deep-refresh">관련 공시 추가 확인</button>':'');
+}
+// The optional layer must not hold the page's loading overlay open. The
+// ordinary financial/technology/production results render first.
+function deepOptional(domains){
+ return '<section class="panel deep-optional" data-deep-domains="'+esc(domains.join(','))+'"><div class="panel-header"><h2>심층 원인 분석</h2></div><p class="panel-body small muted" role="status">저장된 근거 분석 중</p></section>';
+}
+function deepHydrate(main,token){
+ const slots=[...main.querySelectorAll('[data-deep-domains]')];if(!slots.length)return;
+ const company=state.company,query=qs({start_year:filingStartYear(ctx().year)});
+ const current=()=>token===renderId&&company===state.company&&query===qs({start_year:filingStartYear(ctx().year)});
+ loadFilingAnalysis().then(data=>{
+  if(!current())return;
+  for(const slot of slots)if(main.contains(slot)){
+   const html=deepPanel(data.deep_analysis,slot.dataset.deepDomains.split(','),true);
+   if(html){slot.outerHTML=html}else slot.innerHTML='<div class="panel-header"><h2>심층 원인 분석</h2></div>'+empty('심층 근거 미확인','','<button data-v2="deep-refresh">관련 공시 추가 확인</button>');
+  }
+  if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
+ }).catch(e=>{
+  if(!current())return;
+  for(const slot of slots)if(main.contains(slot))slot.innerHTML='<div class="panel-header"><h2>심층 원인 분석</h2></div>'+empty('심층 근거 확인 실패','기존 분석 자료는 유지됩니다.','<button data-v2="deep-refresh">관련 공시 추가 확인</button>');
+ });
 }

@@ -32,7 +32,7 @@ def classify(title):
     return TITLES.get(title)
 
 
-PARSER_VERSION=3
+PARSER_VERSION=4
 
 
 def row_heading(text):
@@ -53,7 +53,7 @@ def missed_payment(root):
     detail={}
     for table in root.xpath('//table'):
         rows=[[row_heading(' '.join(cell.itertext())) if n==0 else re.sub(r'\s+','',' '.join(cell.itertext()))
-               for n,cell in enumerate(row.xpath('./th|./td'))] for row in table.xpath('.//tr')]
+               for n,cell in enumerate(row.xpath('./th|./td|./te'))] for row in table.xpath('.//tr')]
         if any('미지급금액' in row for row in rows) and any('미지급발생일자' in row for row in rows):
             for row in rows:
                 if len(row)>1 and row[-2] in metrics:
@@ -96,9 +96,14 @@ def detail_for(kind,label,root,rows):
         balance=won(rows.get('상장잔액(원)',rows.get('상장잔액','')))
         if balance is not None:
             detail['listed_balance']=balance
-        reason=rows.get('기한이익상실사유')
+        reason=rows.get('기한이익상실사유') or rows.get('기한의이익상실사유')
         if reason:
             detail['cause']=reason[:600]
+        clause=rows.get('기한이익상실근거') or rows.get('기한의이익상실근거') or rows.get('기한이익상실관련계약조항')
+        if clause:detail['trigger_clause']=clause[:800]
+    if kind in ('rehabilitation','bankruptcy'):
+        reason=rows.get('신청사유') or rows.get('신청이유')
+        if reason:detail['cause']=reason[:600]
     if kind=='bond_notice':
         terms=rows.get('주요내용','')
         payment=re.findall(r'금\s*([0-9,]+(?:\.[0-9]+)?)\s*억\s*원\s*규모\s*(?:전환사채\s*)?매입',terms)
@@ -121,7 +126,7 @@ def parse(title, body):
         tree=root.getroottree()
         rows={}
         for row in root.xpath('//tr'):
-            cells=[' '.join(' '.join(cell.itertext()).split()) for cell in row.xpath('./th|./td')]
+            cells=[' '.join(' '.join(cell.itertext()).split()) for cell in row.xpath('./th|./td|./te')]
             for pos,cell in enumerate(cells[:-1]):
                 heading=row_heading(cell)
                 rows[heading]=cells[pos+1]
@@ -136,9 +141,9 @@ def parse(title, body):
                         pass
         detail=detail_for(kind,label,root,rows)
         if kind=='bond_notice':
-            for cell in root.xpath('//td[not(.//td)]'):
+            for cell in root.xpath('//*[self::td or self::te][not(.//td or .//te)]'):
                 sentence=' '.join(' '.join(cell.itertext()).split())
-                match=re.search(r'[^.。]{0,130}?(?:장내\s*)?매입\s*의무를\s*이행하지\s*못(?:하였|했)습니다',sentence)
+                match=re.search(r'[^.。]{0,180}?(?:장내\s*)?매입\s*의무를\s*이행하지\s*못(?:하였|했)습니다',sentence)
                 if match:
                     evidence=match[0].strip()
                     locator=tree.getpath(cell)

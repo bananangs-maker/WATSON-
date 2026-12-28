@@ -371,6 +371,7 @@ def risk_result(cid,as_of,year,quarter,scope,demo,with_review=False):
     result['integrated_grade']='심각' if result.get('event_state') else max(grades,key=order.index)
     if '미판정' in grades and result['integrated_grade']=='안정':result['integrated_grade']='미판정'
     if with_review:
+        result['deep_analysis']=analysis.get('deep_analysis')
         result['note_review']=[f for f in analysis['findings'] if f['tone']=='negative' and f['topic']!='financial']
     return result
 

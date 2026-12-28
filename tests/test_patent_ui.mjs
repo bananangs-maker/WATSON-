@@ -21,14 +21,16 @@ test('patent abstracts and titles are escaped and evidence keywords retained',()
  ctx.company=company;const markup=js('patentDocumentCards(company)');
  assert.match(markup,/&lt;script&gt;/);assert.doesNotMatch(markup,/<script>|<iframe>/);assert.match(markup,/고순도/);
 });
-test('patent route auto-prepares but public collect remains explicit',async()=>{
+test('patent route auto-prepares and only production facility collection remains available',async()=>{
  // Run v2 script in a fresh VM: no dashboard side effects.
  const calls=[];const ux=vm.createContext({state:{route:'v2-patents'},api:async(path,body)=>{calls.push([path,body]);return {job_id:1}}});
  vm.runInContext(v2,ux);
  assert.deepEqual(Array.from(vm.runInContext('v2PrepareKind()',ux)),['patents']);
  vm.runInContext("v2Context=()=>({company_id:'a'}); v2WaitJob=async()=>{};",ux);
  await vm.runInContext("v2Action({disabled:true,dataset:{v2:'public-collect',value:'profile'}})",ux);
- assert.equal(calls[0][0],'/api/v2/public-data/collect/profile');
+ assert.equal(calls.length,0);
+ await vm.runInContext("v2Action({dataset:{v2:'public-collect',value:'factories'}})",ux);
+ assert.equal(calls[0][0],'/api/v2/public-data/collect/factories');
 });
 
 test('patent preparation error does not prevent displaying saved results',async()=>{

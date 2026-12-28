@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, research_import, public_data, public_analysis, patent_intelligence
+from . import db, store, deep_analysis, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, research_import, public_data, public_analysis, patent_intelligence
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -219,7 +219,7 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
     last=min(year,as_of.year)
     if period!='annual' and quarter<4:last=min(last,year-1)
     data=filing_analysis.build(cid,str(as_of),last,4,'annual',scope,demo,start_year) if last>=start_year and (view!='production' or demo) else {}
-    result={k:data.get(k) for k in ('business','operations','rd_labels','business_metrics','evidence','cash_details','cash_labels','note_tables','financials','year','scope')}
+    result={k:data.get(k) for k in ('business','operations','rd_labels','business_metrics','evidence','cash_details','cash_labels','note_tables','financials','year','scope','deep_analysis')}
     for k in ('business','operations','business_metrics','cash_details','note_tables','financials'):
         if result[k] is None:result[k]=[]
     for k in ('rd_labels','evidence','cash_labels'):
@@ -242,7 +242,7 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
     if view=='overview':
         # The charts use only these groups. Do not ship note tables, cash
         # details or every other analysis evidence record to business tabs.
-        result={k:result[k] for k in ('business','operations','rd_labels','evidence','note','year','scope')}
+        result={k:result[k] for k in ('business','operations','rd_labels','evidence','note','year','scope','deep_analysis')}
         def evidence_ids(value):
             if isinstance(value,dict):
                 for k,v in value.items():
@@ -427,7 +427,8 @@ def disclosures(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Q
         originals.append({'section':section,'date':d['reference_date'],'source_id':d['id'],'blocks':blocks(original_raw[d['id']]) if d['id'] in original_raw else None,'url':d['url'],
             'receipt':d['external_id'].split(':')[0],'published_at':d['published_at']})
     intelligence=executive_intelligence.build(result,originals,period) if not ownership_only and view in ('all','executives','staff') else None
-    return {'data':result,'originals':originals,'executive_intelligence':intelligence,'note':'정기보고서에 공시된 해당 법인 기준 · 연결 지표와 직접 합산하지 않습니다.'}
+    deep=deep_analysis.governance(intelligence,store.documents(cid,str(as_of),True,demo),str(as_of)) if intelligence else None
+    return {'data':result,'originals':originals,'executive_intelligence':intelligence,'deep_analysis':deep,'note':'정기보고서에 공시된 해당 법인 기준 · 연결 지표와 직접 합산하지 않습니다.'}
 
 @router.get('/ownership/{cid}')
 def ownership_graph(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),
@@ -577,17 +578,31 @@ async def _prepare_filing_data(ctx,kind,client):
                 else:
                     results.append({'year':y,'quarter':q,'status':'reused','receipt':receipt})
                 if not receipt or receipt[:8]>ctx.as_of.strftime('%Y%m%d'):continue
-                if kind in ('business','narrative'):
-                    headings=BUSINESS_SECTIONS if kind=='narrative' else ('주요제품및서비스','매출및수주상황','원재료및생산설비','주요계약및연구개발활동') if q==4 else ('주요제품및서비스','매출및수주상황','원재료및생산설비')
+                if kind in ('business','narrative','deep'):
+                    headings=BUSINESS_SECTIONS if kind in ('narrative','deep') else ('주요제품및서비스','매출및수주상황','원재료및생산설비','주요계약및연구개발활동') if q==4 else ('주요제품및서비스','매출및수주상황','원재료및생산설비')
                     section=await client.business_sections(ctx.company_id,y,receipt,ctx.scope,q,headings)
                     count+=len(section['document_ids'])
                     errors.extend(f'{y}.{q*3:02d} {x}' for x in section['gaps'])
-                    if kind=='business':
+                    if kind in ('business','deep'):
                         notes=await asyncio.to_thread(client.period_coverage,ctx.company_id,y,q,ctx.scope,True,False,str(ctx.as_of))
                         if not notes.get('notes'):
                             try:
                                 await client.document(ctx.company_id,receipt,ctx.scope,prefer_viewer=True);count+=1
                             except (DartError,ValueError):errors.append(f'{y}.{q*3:02d} 주석 미확인')
+                    if kind=='business' and (y,q)==periods[0]:
+                        # Fill narrative gaps only for the focal filing. The
+                        # standard receipt cache skips sections already saved.
+                        with db.connection() as conn:
+                            cached=conn.execute("""SELECT n.body,n.locator,n.document_id FROM notes n JOIN documents d ON d.id=n.document_id
+                                WHERE d.company_id=? AND d.scope=? AND d.provider='DART 사업보고서'
+                                AND d.external_id LIKE ? AND d.published_at<=? LIMIT 35""",
+                                (ctx.company_id,ctx.scope,receipt+':business:%',timestamp(str(ctx.as_of)))).fetchall()
+                        if not any(deep_analysis.REASON.search(row['body']) and deep_analysis.CHANGE.search(row['body']) for row in cached):
+                            additional=tuple(k for k in ('사업의개요','기타참고사항') if k not in headings)
+                            if additional:
+                                extra=await client.business_sections(ctx.company_id,y,receipt,ctx.scope,q,additional)
+                                count+=len(extra['document_ids'])
+                                errors.extend(f'{y}.{q*3:02d} 심층 문맥 {x}' for x in extra['gaps'])
             except DartUnavailable as e:
                 errors.append(str(e));break
             except (DartError,ValueError) as e:
@@ -709,6 +724,11 @@ async def collect_research_workforce(ctx):
 
 
 async def prepare_data(ctx,kind):
+    if kind=='deep':
+        # Bound supplementary investigation to the focal period and comparable
+        # prior period. Reuse receipts and the existing collection lock.
+        focused=ctx.model_copy(update={'start_year':max(ctx.start_year,ctx.year-1)})
+        return await prepare_filing_data(focused,'deep')
     if kind=='market':
         # Market prices and monetary denominators are independent; retain partial results.
         async def safe(operation):
@@ -741,7 +761,7 @@ async def prepare_data(ctx,kind):
     return await prepare_filing_data(ctx,kind)
 
 @router.post('/prepare/{kind}')
-async def prepare(kind:Literal['financial','market','business','narrative','staff','staff-employees','staff-executives','staff-pay','staff-originals','investments','industry','production','ownership','debt','research-workforce','patents','public-profile','public-factories','public-employment','public-finance'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
+async def prepare(kind:Literal['deep','financial','market','business','narrative','staff','staff-employees','staff-executives','staff-pay','staff-originals','investments','industry','production','ownership','debt','research-workforce','patents','public-profile','public-factories','public-employment','public-finance'],ctx:Context,tasks:BackgroundTasks,refresh:bool=False):
     c=actual(ctx)
     if kind=='patents':
         # Automatic and explicit collection use the same operation key so they
@@ -763,7 +783,7 @@ async def prepare(kind:Literal['financial','market','business','narrative','staf
         if not due:return {'status':'failed' if errors else 'completed','detail':{'collected':0,'errors':errors}}
         return await asyncio.to_thread(job_start,tasks,operation,public_data.collect_auto,ctx,c,group)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v3' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v4' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,started_at,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:

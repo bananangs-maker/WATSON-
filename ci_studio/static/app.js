@@ -223,6 +223,7 @@ async function render({refresh=false,recovery=0}={}){
     setPageLoading(shell+loadingView('공시 수집 중'));return;
    }
    main.innerHTML=html;if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
+   if(typeof deepHydrate==='function')deepHydrate(main,token);
   }
   })();
   // This limits the visible page wait, not the server-side collection itself.
@@ -390,7 +391,7 @@ async function riskPage(){
  const timeline=r.credit_timeline.length?panel('신용사건 공시','<div class="panel-body ui-timeline">'+r.credit_timeline.map(event=>'<article><time>'+esc(event.published_on||'—')+'</time><div><h3>'+esc(event.title)+'</h3><small>발생일 '+esc(event.occurred_at||'미확인')+'</small>'+((event.debt_rows||[]).length?'<dl class="credit-debt-details">'+event.debt_rows.map(([label,value])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>':'')+(event.document_id?sourceBtn(event.document_id):'')+'</div></article>').join('')+'</div>'):empty('확인된 신용사건 공시 없음','');
 
  const base=heading('재무위험',dateLabel,actions)+uiTabs('risk',[['overview','위험 개요'],['rules','판정 지표'],['history','사건·경보 이력'],['stress','스트레스·검증']],view)+syncNote;
- if(view==='overview')return base+notice+summary+(r.debt_intelligence?debtRiskSummary(r.debt_intelligence):'')+panel('발견된 위험신호',signals);
+ if(view==='overview')return base+notice+summary+(typeof deepPanel==='function'?deepPanel(r.deep_analysis,['risk'],true):'')+(r.debt_intelligence?debtRiskSummary(r.debt_intelligence):'')+panel('발견된 위험신호',signals);
  if(view==='rules')return base+summary+panel('전체 판단 근거 · 재무지표 확보율 '+r.coverage+'%','<div class="panel-body">'+uiSearchList('risk-rules','위험신호 · 판정 기준 검색',r.rules.map(rule=>({...rule,search:[rule.title,rule.criterion,rule.level,!rule.evaluable?'자료 부족':rule.triggered?'탐지':'미탐지'].join(' ')})),rule=>'<article class="ui-rule-card"><div><h3>'+esc(rule.title)+'</h3>'+ (rule.level?gradeBadge(rule.level):badge(!rule.evaluable?'자료 부족':rule.triggered?'탐지':'미탐지',rule.triggered?'amber':''))+'</div><dl><dt>판단 기준</dt><dd>'+esc(rule.criterion)+'</dd><dt>관측값</dt><dd>'+esc(riskObservation(rule))+'</dd></dl>'+source(rule)+'</article>')+'</div>');
 
  if(view==='history')return base+notice+timeline+riskAlertPanel(log,r.note_coverage);

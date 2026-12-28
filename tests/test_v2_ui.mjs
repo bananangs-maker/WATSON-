@@ -27,8 +27,8 @@ test('empty employee and dividend results render honest empty state',()=>{
 });
 test('dashboard navigation excludes retired pages but preserves analysis tabs',()=>{
  assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-people','v2-patents','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt']);
- assert.deepEqual(Array.from(js('V2_TABS["v2-business"]')),['사업부문','사업지역','업황','가동률','연구개발비','연구인력','자회사·출자','지분구조','기업개요','기업집단','생산시설']);
- assert.deepEqual(Array.from(js('V2_TABS["v2-people"]')),['인력 구성','급여·생산성','연구인력','경영진 구성','학력·경력','임원 보수','임원 명단','고용정보']);
+ assert.deepEqual(Array.from(js('V2_TABS["v2-business"]')),['사업부문','사업지역','업황','가동률','연구개발비','자회사·출자','지분구조','생산시설']);
+ assert.deepEqual(Array.from(js('V2_TABS["v2-people"]')),['인력 구성','급여·생산성','경영진 구성','학력·경력','임원 보수','임원 명단']);
  assert.equal(js('V2_TABS["v2-disclosures"].length'),6);
  const app=fs.readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
  const html=fs.readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
@@ -46,8 +46,8 @@ test('prepare target follows menu, not provider configuration',()=>{
  js("state.route='v2-debt'");assert.deepEqual(Array.from(js('v2PrepareKind()')),['debt']);
 });
 
-test('public tabs prepare only the explicitly automatic groups, not disclosures',()=>{
- for(const [route,tab,expected] of [['v2-business','기업집단',[]],['v2-business','생산시설',['public-factories']],['v2-business','기업개요',['public-profile']],['v2-people','고용정보',['public-employment']],['v2-finance','기관 재무정보',['public-finance']]]){
+test('only production facilities remain; retired tabs fall back to normal collectors',()=>{
+ for(const [route,tab,expected] of [['v2-business','기업집단',['business']],['v2-business','생산시설',['public-factories']],['v2-business','기업개요',['business']],['v2-people','고용정보',['staff-employees']],['v2-finance','기관 재무정보',['market']]]){
   js('state.route='+JSON.stringify(route)+';v2State.tabs[state.route]='+JSON.stringify(tab));
   assert.deepEqual(Array.from(js('v2PrepareKind()')),expected);
  }
@@ -311,11 +311,11 @@ test('summary retains confirmed financial data when one independent source rejec
  assert.doesNotMatch(h.main.innerHTML,/요청을 완료하지 못했습니다/);
 });
 
-test('research workforce tab uses its focused collector from both menus',()=>{
+test('retired research workforce tab falls back to normal collection in both menus',()=>{
  js("state.route='v2-business';v2State.tabs['v2-business']='연구인력'");
- assert.deepEqual(Array.from(js('v2PrepareKind()')),['research-workforce']);
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['business']);
  js("state.route='v2-people';v2State.tabs['v2-people']='연구인력'");
- assert.deepEqual(Array.from(js('v2PrepareKind()')),['research-workforce']);
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['staff-employees']);
 });
 test('research workforce UI separates official zero, estimates, scenario, and missing',()=>{
  ctx.badge=(t)=>esc(t);ctx.state.company='a';ctx.state.companies=[{id:'a',name:'A'},{id:'b',name:'<script>'}];
