@@ -424,3 +424,13 @@ test('dense category labels are sampled evenly without adjacent final label',()=
  assert.equal(positions[0],80);assert.equal(positions.at(-1),500);
  assert.ok(positions.every((x,i)=>!i||x-positions[i-1]>=60));
 });
+
+test('research imported data are separate from company series; CSV includes selected company',()=>{
+ ctx.state.company='a';ctx.state.companies=[{id:'a',name:'A'}];ctx.state.demo=false;
+ ctx.registeredRD={scope:'OFS',points:[{year:2024,value:null,registered:[{as_of:'2024-12-31',coverage:'연구소',institute:'<Lab>',total:7,dedicated:5,assistant:2,student:0,public_date:'2025-12-01',source:'공식 사이트',document_id:99}]}]};
+ const html=js('researchRegisteredPanel(registeredRD)');
+ assert.match(html,/&lt;Lab&gt;/);assert.match(html,/7명/);assert.match(html,/0명/);assert.match(html,/CSV 양식/);assert.match(html,/법인전체/);
+ assert.doesNotMatch(html,/<Lab>/);
+ const csv=js("researchCsvTemplate('A, B')");
+ assert.ok(csv.startsWith('\uFEFF회사명'));assert.match(csv,/"A, B","연구소"/);
+});

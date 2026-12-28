@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, public_data, public_analysis, patent_intelligence
+from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, research_import, public_data, public_analysis, patent_intelligence
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -636,6 +636,14 @@ def research_workforce_view(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),q
                             period:Period='annual',scope:Scope='CFS',start_year:int=Query(ge=2015,le=2100),
                             demo:bool=False,peer_ids:list[str]=Query(default=[],max_length=4)):
     return research_workforce.build(cid,as_of,year,quarter,period,scope,start_year,demo,peer_ids)
+
+class ResearchImport(StrictModel):
+    csv_text:str=Field(min_length=1,max_length=250_000)
+    confirmed:bool=False
+
+@router.post('/research-workforce/{cid}/import')
+def register_research_workforce(cid:str,payload:ResearchImport):
+    return research_import.register(cid,payload.csv_text,payload.confirmed)
 
 
 async def collect_research_workforce(ctx):

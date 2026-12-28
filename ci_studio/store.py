@@ -1,15 +1,16 @@
 import hashlib,json,uuid
+from contextlib import nullcontext
 from .db import connection,rows,now
 from .models import timestamp
 from .finance import Financials
 from .parsing import parse_notes
 
 
-def save_bundle(bundle,demo=False):
+def save_bundle(bundle,demo=False,*,conn=None):
     d=bundle.document.model_dump()
     # Parse before taking the SQLite write lock so progress reads stay responsive.
     notes=parse_notes(d['content'],d['scope']) if bundle.parse_notes and d['content'] else []
-    with connection() as db:
+    with (connection() if conn is None else nullcontext(conn)) as db:
         company=db.execute('SELECT * FROM companies WHERE id=?',(d['company_id'],)).fetchone()
         if not company: raise ValueError('등록된 기업을 선택하십시오.')
         if bool(company['demo'])!=demo: raise ValueError('실제/가상 데이터 영역이 일치하지 않습니다.')

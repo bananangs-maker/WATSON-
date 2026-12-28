@@ -105,3 +105,10 @@
 @media(min-width:1800px){.v2-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:1050px){.v2-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){.v2-report-content,.v2-report-heading{padding:12px}.v2-card{padding:12px}}
+
+.research-import-form{display:grid;gap:12px;margin-top:14px;max-width:850px}
+.research-import-form p,.research-import-form .form-line{margin:0}
+.research-import-form .form-line{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.research-import-form .check{white-space:normal;align-items:flex-start}
+.research-import-form .check input{flex:0 0 auto;margin-top:3px}
+.research-import-form input[type=file]{width:auto;max-width:100%}

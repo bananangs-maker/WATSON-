@@ -1,6 +1,6 @@
 """Annual research headcount: reported counts first, non-recursive estimates second.
 
-Only stored official filings are used. Unstated scope or dates remain unstated;
+Only stored official filings and explicitly registered evidence are used. Unstated scope or dates remain unstated;
 an estimate never becomes a benchmark for another estimate.
 """
 import json
@@ -357,6 +357,8 @@ def saved_inputs(cid,first,last,as_of,scope,demo,*,include_salary=True):
         sections=latest_sections(conn,cid,first,last,as_of,scope,demo)
         employees=employee_info(conn,cid,first,last,as_of,demo)
         manual=manual_counts(conn,cid,first,last,as_of,demo)
+        from . import research_import
+        registered=research_import.observations(conn,cid,first,last,as_of,demo)
         for y in range(first,last+1):
             doc=sections.get(y)
             info={'year':y,'counts':[],'source_id':None,'receipt':None,'rd_total':None,'rd_personnel':None,'labor_per_head':None}
@@ -379,6 +381,14 @@ def saved_inputs(cid,first,last,as_of,scope,demo,*,include_salary=True):
             info['employee_total']=employee.get('employee_total')
             info['salary']=None
             counts=info.pop('counts');actual,conflict=pick(counts,scope,prefer_dated=True)
+            info['registered']=registered.get(y,[])
+            extra=research_import.company_points(info['registered'])
+            # Existing DART and official evidence take priority. Only explicit
+            # legal-entity research headcounts can fill a missing figure.
+            # Institute-level data are never used to estimate company headcount.
+            if not actual and not conflict and extra:
+                actual,conflict=pick(extra,scope,prefer_dated=True)
+                counts=extra
             info['actual']=actual;info['conflict']=conflict;info['count_sources']=sources(*counts)
             results[y]=info
         if include_salary:
@@ -394,7 +404,7 @@ def saved_inputs(cid,first,last,as_of,scope,demo,*,include_salary=True):
 def comparable(info,key,scope):
     a=info.get('actual');cost=info.get(key)
     # Never train on estimates, unconfirmed dates, zero workers, or mixed scopes.
-    if not a or not cost or a['scope']!=scope or cost['scope']!=scope or not (a['as_of']==cost['as_of'] or a.get('annual_observation_year')==info['year']) or a['value']<=0 or cost['value']<=0:return None
+    if not a or a.get('user_registered') or not cost or a['scope']!=scope or cost['scope']!=scope or not (a['as_of']==cost['as_of'] or a.get('annual_observation_year')==info['year']) or a['value']<=0 or cost['value']<=0:return None
     return {'rate':cost['value']/a['value'],'year':info['year'],'headcount':a['value'],'cost':cost['value'],
             'source_ids':sources(a,cost)}
 
@@ -435,8 +445,8 @@ def estimated(info,scope,key,samples,method,confidence,*,rate_override=None):
 def calculate(info,history,peers,scope):
     direct=info.get('actual')
     if direct:
-        return {'value':direct['value'],'status':'공시','scope':direct['scope'],'as_of':direct['as_of'],
-                'method':direct['label'],'confidence':'공시값','lower':None,'upper':None,'samples':[],
+        return {'value':direct['value'],'status':'등록' if direct.get('user_registered') else '공시','scope':direct['scope'],'as_of':direct['as_of'],
+                'method':direct['label'],'confidence':'사용자 확인' if direct.get('user_registered') else '공시값','lower':None,'upper':None,'samples':[],
                 'source_ids':sources(direct),'actual':direct}
     missing={'value':None,'status':'미확인','scope':scope,'as_of':None,'lower':None,'upper':None,
              'method':'비교 가능한 공시 인력·동일 범위 연구개발비 근거 부족','confidence':'미확인','samples':[],'source_ids':[]}
@@ -519,7 +529,7 @@ def build(cid,as_of,year,quarter,period,scope,start_year,demo=False,peer_ids=())
         points.append(result|{'year':y,'rd_total':total,'rd_personnel':personnel,'employee_total':employee,
                              'share':proportion,'rd_per_person':per_person,'salary':info.get('salary'),'source_id':info.get('source_id'),
                              'published_at':(result.get('actual') or info.get(result.get('cost_key','')) or total or personnel or {}).get('published_at'),
-                             'parse_error':bool(info.get('parse_error')),
+                             'parse_error':bool(info.get('parse_error')),'registered':info.get('registered',[]),
                              'source_ids':sorted(set(result['source_ids'])|set(sources(total,personnel,employee,info.get("salary")))|({info['source_id']} if info.get('source_id') else set()))})
     return {'company_id':cid,'scope':scope,'period':'annual','points':points,'peers':peer_info,
-            'note':'연간 공시 기준 · 공시 인원과 추정 인원은 별도 표시. 비교기업은 보관 자료만 사용하며, 범위·연도가 일치하는 실제 공시값만 추정 근거로 사용합니다.'}
+            'note':'연간 기준 · 직접 수집 공시, 사용자 등록 자료, 추정은 분리 표시. 연구소 단위 자료는 전사 인력이나 추정 기준으로 사용하지 않습니다.'}

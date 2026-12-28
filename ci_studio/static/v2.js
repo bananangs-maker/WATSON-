@@ -178,31 +178,64 @@ function researchPeerControls(data){
  (peers.length?'<div class="compare-company-list">'+peers.map(c=>'<label class="compare-company"><input type="checkbox" name="research-peer" value="'+esc(c.id)+'" '+(selected.has(c.id)?'checked':'')+'>'+esc(c.name)+'</label>').join('')+'</div><div class="form-line"><button data-v2="research-peers" class="primary">비교 기준 적용</button></div>':empty('비교기업 미등록','기업 검색 후 연구인력 자료를 확인하면 비교할 수 있습니다.'))+'</details>'+
  ((data.peers||[]).length?'<div class="chip-row">'+data.peers.map(p=>badge(p.name+' · 비교 가능 '+p.matched_years+'년',p.matched_years?'green':'amber')).join('')+'</div>':'')+'</div>');
 }
+function researchRegisteredPanel(data){
+ const rows=(data.points||[]).flatMap(p=>(p.registered||[]).map(r=>[esc(r.as_of),esc(r.coverage),esc(r.institute),esc(num(r.total,0)+'명'),...['dedicated','assistant','student'].map(k=>r[k]==null?'—':esc(num(r[k],0)+'명')),esc(r.public_date),esc(r.source)]));
+ const company=(state.companies||[]).find(c=>c.id===state.company)?.name||'';
+ return panel('등록 연구기관·연구인력',
+  (rows.length?table(['기준일','집계 범위','기관명','연구활동 인원','전담','보조','학생','공개 확인일','제공기관'],rows,true):empty('등록된 자료 없음','연구소별 공식 자료가 있으면 아래에서 등록할 수 있습니다.'))+
+  (state.demo?'':'<div class="panel-body"><details><summary>공식 자료 등록 (CSV)</summary><div class="research-import-form"><p class="small muted">선택 법인: '+esc(company)+' · 동일 법인의 여러 연도·연구소를 한 파일로 등록할 수 있습니다. 연구안전정보시스템의 공표연도는 인원 기준연도보다 1년 늦습니다. 확인된 공개일이 없으면 실제 열람 확인일을 입력하십시오.</p>'+
+  '<div class="form-line"><button data-v2="research-template">CSV 양식 내려받기</button><label>CSV 파일 <input type="file" id="research-csv" accept=".csv,text/csv"></label></div>'+
+  '<label class="check"><input id="research-confirm" type="checkbox"> 원문 출처, 법인·집계 범위, 기준일 및 자료 이용 권한을 확인했습니다.</label>'+
+  '<div class="form-line"><button data-v2="research-import" class="primary">자료 등록</button></div><p class="small muted">연구소별 자료는 전사 합계 또는 추정 기준으로 사용하지 않습니다. 법인전체는 공식 원문에 명시된 전사 연구 임직원 수만 등록하십시오. 무료 서버 재시작 시 등록 자료가 소실될 수 있으므로 CSV 원본 또는 설정의 백업 파일을 보관하십시오.</p></div></details></div>'));
+}
+const RESEARCH_CSV_HEADERS=['회사명','집계범위','기관명','기준일','공개확인일','전체인원','전담연구원','연구보조원','학생연구원','제공기관','원문URL'];
+function researchCsvTemplate(company){
+ const quote=v=>'"'+String(v).replaceAll('"','""')+'"';
+ return '\uFEFF'+RESEARCH_CSV_HEADERS.join(',')+'\r\n'+[company,'연구소','','','','','','','','',''].map(quote).join(',')+'\r\n';
+}
+function downloadResearchTemplate(){
+ const url=URL.createObjectURL(new Blob([researchCsvTemplate(companyName())],{type:'text/csv;charset=utf-8'}));
+ const a=document.createElement('a');a.href=url;a.download='ARGOS_연구인력_등록양식.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+async function importResearchCsv(el){
+ const file=$('#research-csv')?.files?.[0],company=state.company,route=state.route;
+ if(!file||!$('#research-confirm')?.checked){toast('CSV와 자료 이용 권한 확인을 먼저 완료하십시오.');return}
+ if(file.size>500000){toast('CSV 파일 크기는 500KB 이하로 제한됩니다.');return}
+ el.disabled=true;
+ try{
+  const bytes=await file.arrayBuffer();let csv;
+  try{csv=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}catch{csv=new TextDecoder('euc-kr',{fatal:true}).decode(bytes)}
+  if(state.company!==company||state.route!==route)return;
+  const result=await api('/api/v2/research-workforce/'+encodeURIComponent(company)+'/import',{csv_text:csv,confirmed:true});
+  toast('연구인력 자료 등록 '+result.registered+'건 · 기존 동일 자료 '+result.duplicates+'건');
+  if(state.company===company&&state.route===route)await render();
+ }finally{el.disabled=false}
+}
 function researchWorkforcePanel(data){
  const points=data.points||[],labels=points.map(p=>String(p.year)),current=points.at(-1);
  const format=p=>p?.value==null?'미확인':num(p.value,0)+'명';
  const money=p=>p?.value==null?'—':v2Amount(p.value,'원')+' ('+researchScope(p.scope)+')';
- const status=p=>p.status==='공시'?badge('공시','green'):p.status==='추정'?badge('추정','amber'):p.status==='시나리오'?badge('시나리오','amber'):badge('미확인');
+ const status=p=>p.status==='공시'?badge('공시','green'):p.status==='등록'?badge('등록','blue'):p.status==='추정'?badge('추정','amber'):p.status==='시나리오'?badge('시나리오','amber'):badge('미확인');
  const range=p=>p.lower!=null&&p.upper!=null?num(p.lower,0)+'~'+num(p.upper,0)+'명':'—';
  const metric=(title,value,sub)=>'<div class="v2-card"><div class="v2-card-head"><h3>'+esc(title)+'</h3></div><div class="panel-body"><div class="kpi"><div class="value">'+value+'</div></div><p class="small muted">'+esc(sub)+'</p></div></div>';
  const chartSeries=[
   ...['CFS','OFS',null].map(scope=>({name:'공시 · '+researchScope(scope),unit:'명',values:points.map(p=>p.status==='공시'&&p.scope===scope?p.value:null)})),
-  ...['추정','시나리오'].flatMap(status=>['CFS','OFS'].map(scope=>({name:status+' · '+researchScope(scope),unit:'명',values:points.map(p=>p.status===status&&p.scope===scope?p.value:null)})))
+  ...['등록','추정','시나리오'].flatMap(status=>['CFS','OFS'].map(scope=>({name:status+' · '+researchScope(scope),unit:'명',values:points.map(p=>p.status===status&&p.scope===scope?p.value:null)})))
  ].filter(s=>s.values.some(v=>v!=null));
  const summary=current?'<div class="v2-grid">'+metric(current.year+'년 연구인력',esc(format(current))+' '+status(current),researchScope(current.scope)+(current.value!=null&&current.scope&&current.scope!==data.scope?' (선택 범위와 다름)':'')+' · '+(current.as_of||'인원 기준일 미명시'))+
   metric('추정 범위',esc(range(current)),current.lower!=null?'비교 근거의 관측 최저·최고 인당 비용 적용':'범위 산출 근거가 없는 경우 미표시')+
-  metric('전체 직원 대비 비중',current.share==null?'미확인':esc(num(current.share,1)+'%'),current.share!=null?(current.status==='공시'?'동일 법인·기준일 공시':'추정 인원 기준'):'범위와 기준일이 일치할 때만 산출')+
+  metric('전체 직원 대비 비중',current.share==null?'미확인':esc(num(current.share,1)+'%'),current.share!=null?(current.status==='공시'?'동일 법인·기준일 공시':current.status==='등록'?'사용자 등록 인원 기준':'추정 인원 기준'):'범위와 기준일이 일치할 때만 산출')+
   metric('공시 인당 연구개발비',current.rd_per_person==null?'미확인':esc(v2Amount(current.rd_per_person,'원')), '실제 공시 인원과 동일 범위 비용 기준')+'</div>':'';
- const chart=chartSeries.length?v2Card('연도별 연구인력 · 공시 / 추정 / 시나리오',labels,chartSeries,'bar','서로 다른 공시 범위는 분리 표시'):empty('확인 가능한 연구인력 자료 없음','공시 또는 비교 가능한 근거 확인 후 표시합니다.');
+ const chart=chartSeries.length?v2Card('연도별 연구인력 · 공시 / 등록 / 추정 / 시나리오',labels,chartSeries,'bar','서로 다른 공시 범위는 분리 표시'):empty('확인 가능한 연구인력 자료 없음','공시 또는 비교 가능한 근거 확인 후 표시합니다.');
  const rows=points.map(p=>[esc(p.year),esc(format(p)),status(p),esc(researchScope(p.scope)),esc(p.as_of||'미명시'),esc(range(p)),esc(money(p.rd_total)),esc(money(p.rd_personnel)),esc(p.method||'미확인'),esc(p.confidence||'미확인')]);
- const detail=points.filter(p=>p.samples?.length||p.source_ids?.length||p.caution||p.parse_error).slice().reverse().map(p=>'<details class="v2-values"><summary>'+esc(p.year+'년 · '+p.method)+'</summary><div class="panel-body">'+
+ const detail=points.filter(p=>p.samples?.length||p.source_ids?.length||p.registered?.length||p.caution||p.parse_error).slice().reverse().map(p=>'<details class="v2-values"><summary>'+esc(p.year+'년 · '+p.method)+'</summary><div class="panel-body">'+
  (p.published_at?'<p class="small muted">보관 원문 공개일: '+esc(p.published_at)+'</p>':'')+(p.benchmark_rate!=null?'<p class="small">적용 인당 기준: '+esc(v2Amount(p.benchmark_rate,'원'))+'</p>':'')+
  (p.caution?'<p class="small muted">'+esc(p.caution)+'</p>':'')+(p.range_capped?'<p class="small muted">추정 범위의 상한은 동일 범위 전체 직원 수로 제한했습니다.</p>':'')+(p.parse_error?'<p class="negative small">일부 원문 구조를 해석하지 못했습니다.</p>':'')+
  (p.samples?.length?table(['비교 근거','연도','공시 인원','비용','인당 기준','인건비 비중'],p.samples.map(s=>[s.name,s.year,s.headcount==null?'—':s.headcount+'명',s.cost==null?'—':v2Amount(s.cost,'원'),v2Amount(s.rate,'원'),s.share==null?'—':num(s.share*100,1)+'%'].map(esc)),true):'')+
- (p.source_ids?.length?'<div class="chip-row">'+[...new Set(p.source_ids)].map(sourceBtn).join(' ')+'</div>':'')+'</div></details>').join('');
+ ((p.source_ids?.length||p.registered?.length)?'<div class="chip-row">'+[...new Set([...(p.source_ids||[]),...(p.registered||[]).map(r=>r.document_id)])].map(sourceBtn).join(' ')+'</div>':'')+'</div></details>').join('');
  return '<p class="small muted">'+esc(data.note||'연간 공시 및 추정 근거 기준')+'</p>'+summary+'<div class="v2-grid">'+chart+'</div>'+
   panel('연구인력 연도별 현황',table(['연도','인원','구분','공시 범위','기준일','추정 범위','연구개발비','인건비','산출 기준','신뢰도'],rows,true))+
-  researchPeerControls(data)+panel('산출 근거 및 출처',detail||empty('산출 근거 미확인','확인 가능한 공시 원문을 기준으로 합니다.'));
+  researchRegisteredPanel(data)+researchPeerControls(data)+panel('산출 근거 및 출처',detail||empty('산출 근거 미확인','확인 가능한 공시 원문을 기준으로 합니다.'));
 }
 async function researchWorkforcePage(){
  const peerQuery=researchPeerIds().map(id=>'&peer_ids='+encodeURIComponent(id)).join('');
@@ -420,6 +453,8 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(a
   if(!target)return;state.route=target[0];v2State.tabs[state.route]=target[1];v2State.category='';
  }
  else if(action==='tab'){v2State.tabs[state.route]=key;v2State.category=''}
+ else if(action==='research-template'){downloadResearchTemplate();return}
+ else if(action==='research-import'){await importResearchCsv(el);return}
  else if(action==='research-peers'){const ids=$$('input[name="research-peer"]:checked').map(el=>el.value);if(ids.length>4){toast('비교기업은 최대 4개까지 선택하십시오.');return}v2State.researchPeers.set(state.company,ids)}
  else if(action==='report-section')v2State.reportSection=key;
  else if(action==='report-period'){v2State.reportContext={key:JSON.stringify(v2ReportBase()),year:Number($('#v2-report-year').value),quarter:Number($('#v2-report-quarter').value)};v2State.reportSection=''}
@@ -531,7 +566,7 @@ async function v2AutoPrepare(refresh=false,context=v2Context(),kinds=v2PrepareKi
  const rejected=results.filter(r=>r.status==='rejected');
  const fatal=rejected.find(r=>r.reason.status===401||['server_changed','company_not_found'].includes(r.reason.code));
  if(fatal)throw fatal.reason;
- if(rejected.length===results.length&&!kinds.every(k=>k==='patents'||k.startsWith('public-')))throw rejected[0].reason;
+ if(rejected.length===results.length&&!kinds.every(k=>k==='patents'||k==='research-workforce'||k.startsWith('public-')))throw rejected[0].reason;
  return results.map((r,i)=>r.status==='fulfilled'?r.value:{kind:kinds[i],status:'unverified',detail:{errors:[(V2_PREPARE_LABELS[kinds[i]]||kinds[i])+' 수집 확인 실패: '+r.reason.message]}});
 }
 
