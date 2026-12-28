@@ -1,5 +1,6 @@
 """CI Studio v2 endpoints; explicit external collection and conservative cutoffs."""
 import asyncio, json, re, os, hashlib, logging, time
+from contextlib import asynccontextmanager
 from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
@@ -84,7 +85,9 @@ async def job_run(jid,func,*args):
         logging.getLogger(__name__).error('ARGUS job %s failed: %s',jid,type(exc).__name__)
         detail={'errors':['시스템 처리 오류 · '+type(exc).__name__]};status='failed'
     await asyncio.to_thread(db.finish_job,jid,status,detail)
-    logging.getLogger("uvicorn.error").info("ARGUS collection timing job=%s operation=%s status=%s elapsed_ms=%d",jid,getattr(func,"__name__",type(func).__name__),status,round((time.monotonic()-started)*1000))
+    operation=getattr(func,"__name__",type(func).__name__)
+    if operation=="prepare_data" and len(args)>1:operation+=":"+str(args[1])
+    logging.getLogger("uvicorn.error").info("ARGUS collection timing job=%s operation=%s status=%s elapsed_ms=%d",jid,operation,status,round((time.monotonic()-started)*1000))
 
 
 PublicGroup=Literal['profile','finance','groups','factories','employment']
@@ -537,7 +540,34 @@ async def industry_ecos(payload:EcosRequest):
 
 # Automatic, bounded preparation of data behind each dashboard. Existing
 # authenticated read APIs remain fast and display data already collected.
-PREPARE_LOCK=asyncio.Lock()
+class PreparationLanes:
+    """Serialize all preparation for one company; at most two companies at once."""
+    def __init__(self):
+        self.loop=None
+        self.capacity=None
+        self.entries={}
+
+    @asynccontextmanager
+    async def hold(self,cid):
+        loop=asyncio.get_running_loop()
+        if self.loop is not loop:
+            # A server uses one event loop; tests/restarts may create a new one.
+            if self.entries:raise RuntimeError('Preparation lanes are active on another loop')
+            self.loop=loop
+            self.capacity=asyncio.Semaphore(2)
+        entry=self.entries.setdefault(cid,[asyncio.Lock(),0])
+        entry[1]+=1
+        try:
+            # Same-company waiters must not consume slots for other companies.
+            async with entry[0]:
+                async with self.capacity:
+                    yield
+        finally:
+            entry[1]-=1
+            if not entry[1]:self.entries.pop(cid,None)
+
+PREPARE_LANES=PreparationLanes()
+
 def prepare_periods(ctx,kind):
     endq=4 if ctx.period=='annual' else ctx.quarter
     first=max(2015,ctx.start_year-(1 if ctx.period in ('ttm','quarter','ytd') else 0))
@@ -554,7 +584,7 @@ async def prepare_filing_data(ctx,kind):
 async def _prepare_filing_data(ctx,kind,client):
     errors=[];count=0;results=[]
     # Prevent simultaneous duplicate syncs while switching views.
-    async with PREPARE_LOCK:
+    async with PREPARE_LANES.hold(ctx.company_id):
         c=store.company(ctx.company_id)
         if not c.get('corp_code'):
             await client.ensure_catalog()
@@ -768,22 +798,22 @@ async def prepare_data(ctx,kind):
         return {'collected':financial['collected']+market['collected'],
                 'errors':financial['errors']+market['errors'],'results':financial.get('results',[])}
     if kind=='research-workforce':
-        async with PREPARE_LOCK:
+        async with PREPARE_LANES.hold(ctx.company_id):
             return await collect_research_workforce(ctx)
     if kind=='debt':
-        async with PREPARE_LOCK:
+        async with PREPARE_LANES.hold(ctx.company_id):
             return await debt_intelligence.collect(ctx.company_id,ctx.as_of)
     if kind in ('industry','production'):
-        async with PREPARE_LOCK:
+        async with PREPARE_LANES.hold(ctx.company_id):
             return await (collect_industry(ctx) if kind=='industry' else collect_production(ctx))
     if kind=='narrative':
-        async with PREPARE_LOCK:
+        async with PREPARE_LANES.hold(ctx.company_id):
             c=store.company(ctx.company_id)
             if not c.get('corp_code'):
                 await DartClient().ensure_catalog();c=store.company(ctx.company_id)
             return await collect_narrative(ctx,c)
     if kind in ('staff','investments','ownership',*STAFF_KINDS):
-        async with PREPARE_LOCK:
+        async with PREPARE_LANES.hold(ctx.company_id):
             c=store.company(ctx.company_id)
             if not c.get('corp_code'):
                 await DartClient().ensure_catalog();c=store.company(ctx.company_id)

@@ -10,6 +10,7 @@ import json
 import math
 import re
 import time
+import threading
 from collections import defaultdict
 from . import benchmark, business_metrics, db, disclosure_detail, filing_risk, store, supplemental
 from .finance import Financials, LABELS, PERCENT
@@ -19,6 +20,8 @@ from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
 VERSION='filings-2.13-causal'
+# Bounded striped locks prevent duplicate expensive parsing on simultaneous reads.
+_BUILD_LOCKS=tuple(threading.Lock() for _ in range(64))
 
 
 def compact(s):return re.sub(r'\s+','',str(s))
@@ -308,9 +311,19 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     verified=supplemental.manifest(cid,scope,year,as_of) if not demo else []
     fingerprint=hashlib.sha256(json.dumps([VERSION,cid,as_of,start_year,year,quarter,period,scope,verified,[(d['id'],d['checksum']) for d in docs]],sort_keys=True).encode()).hexdigest()
     cache_key='filing-analysis:'+fingerprint
-    with db.connection() as conn:
-        cached=conn.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(cache_key,time.time())).fetchone()
-    if cached:return json.loads(cached[0])
+    def lookup():
+        with db.connection() as conn:
+            cached=conn.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(cache_key,time.time())).fetchone()
+            return json.loads(cached[0]) if cached else None
+    cached=lookup()
+    if cached is not None:return cached
+    with _BUILD_LOCKS[int(fingerprint[:8],16)%len(_BUILD_LOCKS)]:
+        cached=lookup()
+        if cached is not None:return cached
+        return _build_uncached(cid,as_of,year,quarter,period,scope,demo,start_year,c,docs,verified,fingerprint,cache_key)
+
+
+def _build_uncached(cid,as_of,year,quarter,period,scope,demo,start_year,c,docs,verified,fingerprint,cache_key):
     facts=store.facts(cid,as_of,scope,True,demo,True)
     years=range(start_year,year+1) if quarter==4 and period in ('annual','ttm','ytd') else (year,)
     notes_by_year,statements_by_year,business_by_year,unmatched=load_evidence(facts,docs,years,quarter,scope)

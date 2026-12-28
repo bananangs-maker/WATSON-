@@ -21,6 +21,8 @@ ALLOWED={'corpCode.xml','list.json','company.json','fnlttSinglAcntAll.json','emp
 GATE=asyncio.Lock()
 CATALOG_GATE=asyncio.Lock()
 DOCUMENT_GATE=asyncio.Lock()
+# Public HTML only; authenticated OpenDART requests remain serial.
+VIEWER_GATE=asyncio.Semaphore(2)
 
 async def save_document(bundle):
     async with DOCUMENT_GATE:
@@ -83,8 +85,8 @@ class DartClient:
         self._owned_viewer=None
 
     async def __aenter__(self):
-        # Pools are lazy and scoped to one collection. No global sockets or
-        # extra parallel requests; cached-only collections need no transport.
+        # Pools are lazy and scoped to one collection. Cached-only collections
+        # need no transport; public viewer reads are independently bounded.
         if self._session_active:raise RuntimeError('DART session already active')
         self._session_active=True
         return self
@@ -102,7 +104,7 @@ class DartClient:
     @staticmethod
     def _transport(timeout):
         return httpx.AsyncClient(timeout=timeout,follow_redirects=False,
-                                 limits=httpx.Limits(max_connections=1,max_keepalive_connections=1))
+                                 limits=httpx.Limits(max_connections=2,max_keepalive_connections=2))
 
     async def request(self,endpoint,params=None,binary=False):
         if endpoint not in ALLOWED: raise DartError('허용되지 않은 OpenDART API')
@@ -111,14 +113,21 @@ class DartClient:
         params=params or {}
         cachekey=hashlib.sha256(json.dumps([endpoint,params],sort_keys=True).encode()).hexdigest()
         # Raw binary ZIP responses are stored as parsed source documents, not API cache.
-        async with GATE:
-            today=date.today().isoformat()
-            def cache_lookup():
-                with connection() as db:
-                    cached=db.execute('SELECT * FROM cache WHERE key=?',(cachekey,)).fetchone()
-                    if not self.refresh and not binary and cached and cached['expires_at']>time.time():return json.loads(cached['content'])
+        def cache_lookup():
+            with connection() as db:
+                cached=db.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(cachekey,time.time())).fetchone()
+                return json.loads(cached['content']) if cached else None
+        use_cache=not self.refresh and not binary
+        # A saved response never needs to wait behind an unrelated network retry.
+        if use_cache:
             cached=await asyncio.to_thread(cache_lookup)
             if cached is not None:return cached
+        async with GATE:
+            today=date.today().isoformat()
+            # Another request may have populated the cache while we waited.
+            if use_cache:
+                cached=await asyncio.to_thread(cache_lookup)
+                if cached is not None:return cached
             def reserve_call():
                 with connection() as db:
                     db.execute('BEGIN IMMEDIATE')
@@ -454,7 +463,9 @@ class DartClient:
                         return body.decode('cp949')
             finally:
                 if owns:await client.aclose()
-        try:return await asyncio.wait_for(download(),timeout=30)
+        try:
+            async with VIEWER_GATE:
+                return await asyncio.wait_for(download(),timeout=30)
         except (httpx.HTTPError,asyncio.TimeoutError,UnicodeDecodeError,ImportError) as exc:
             raise DartError('DART 뷰어의 원문을 받지 못했습니다.') from exc
 
@@ -482,23 +493,36 @@ class DartClient:
             nodes = await self.viewer_nodes(receipt)
             day = receipt[:8]
             published = f'{day[:4]}-{day[4:6]}-{day[6:8]}'
-            for heading in missing:
+            # Fetch at most two independent sections per batch. Persist in the
+            # original order through DOCUMENT_GATE; errors stay section-local.
+            async def read(heading):
                 choices = [params for title, params in nodes if heading_key(title)==heading_key(heading)]
                 if len(choices) != 1:
-                    errors.append(heading + ' 원문 절 미식별')
-                    continue
+                    return None,heading + ' 원문 절 미식별'
                 try:
-                    content = await self.public_viewer('/report/viewer.do', choices[0], 8_000_000)
-                    external_id = f'{receipt}:business:{heading}'
-                    bundle = BundleIn(document={'company_id': company_id, 'provider': provider,
-                        'title': f'{year}년 {quarter}Q 정기보고서 · {heading}',
-                        'url': f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}',
-                        'external_id': external_id, 'source_type': '기업 공시',
-                        'reference_date': f'{year}-{["03-31","06-30","09-30","12-31"][quarter-1]}', 'published_at': published,
-                        'scope': scope, 'content': content}, parse_notes=not detail)
-                    saved[external_id] = (await save_document( bundle))['document_id']
+                    return await self.public_viewer('/report/viewer.do', choices[0], 8_000_000),None
                 except (DartError, ValueError):
-                    errors.append(heading + ' 원문 수집 실패')
+                    return None,heading + ' 원문 수집 실패'
+            for offset in range(0,len(missing),2):
+                batch=missing[offset:offset+2]
+                outcomes=await asyncio.gather(*(read(heading) for heading in batch),return_exceptions=True)
+                for heading,outcome in zip(batch,outcomes):
+                    if isinstance(outcome,BaseException):raise outcome
+                    content,error=outcome
+                    if error:
+                        errors.append(error)
+                        continue
+                    try:
+                        external_id = f'{receipt}:business:{heading}'
+                        bundle = BundleIn(document={'company_id': company_id, 'provider': provider,
+                            'title': f'{year}년 {quarter}Q 정기보고서 · {heading}',
+                            'url': f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}',
+                            'external_id': external_id, 'source_type': '기업 공시',
+                            'reference_date': f'{year}-{["03-31","06-30","09-30","12-31"][quarter-1]}', 'published_at': published,
+                            'scope': scope, 'content': content}, parse_notes=not detail)
+                        saved[external_id] = (await save_document(bundle))['document_id']
+                    except (DartError, ValueError):
+                        errors.append(heading + ' 원문 수집 실패')
         return {'document_ids': [v for k,v in saved.items() if k.rsplit(':',1)[-1] in headings], 'gaps': errors}
 
     @staticmethod

@@ -3,14 +3,18 @@ import asyncio
 import json
 import os
 import tempfile
+import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from datetime import date
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 
 import httpx
 from lxml import html
 
-from ci_studio import db, store, debt_intelligence, production
+from ci_studio import db, store, debt_intelligence, production, filing_analysis, dart
+from ci_studio.v2_routes import PreparationLanes
 from ci_studio.dart import DartClient, DartError
 from ci_studio.models import BundleIn
 from ci_studio.parsing import expand_table
@@ -86,6 +90,32 @@ class SavedReadTests(unittest.TestCase):
         oversized=html.fromstring('<table><tr>'+('<td rowspan="100" colspan="100">X</td>'*1000)+'</tr></table>')
         self.assertEqual(expand_table(oversized),([],[]))
 
+    def test_parallel_analysis_reads_single_flight_and_scope_cutoff(self):
+        self.save('r1','2026-03-01',value=100)
+        self.save('r2','2026-04-01',value=200)
+        self.save('ofs','2026-03-01',scope='OFS',value=50)
+        original=filing_analysis._build_uncached
+        first=threading.Barrier(2)
+        calls=[]
+        def delayed(*args):
+            calls.append(args[-1])
+            time.sleep(.04)
+            return original(*args)
+        def read():
+            first.wait(timeout=3)
+            return filing_analysis.build('a','2026-03-15',2025,start_year=2025)
+        with patch.object(filing_analysis,'_build_uncached',side_effect=delayed):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                a,b=[f.result(timeout=10) for f in [pool.submit(read),pool.submit(read)]]
+            self.assertEqual(a,b);self.assertEqual(len(calls),1)
+            revision=filing_analysis.build('a','2026-04-15',2025,start_year=2025)
+            separate=filing_analysis.build('a','2026-03-15',2025,scope='OFS',start_year=2025)
+            self.assertEqual(len(calls),3)
+            self.assertNotEqual(a['fingerprint'],revision['fingerprint'])
+            self.assertNotEqual(a['fingerprint'],separate['fingerprint'])
+            self.assertEqual([x['financials']['values']['revenue'] for x in (a,revision,separate)],[100,200,50])
+
+
 
 class ConnectionScopeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -150,6 +180,95 @@ class ConnectionScopeTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda req:httpx.Response(200,json={'status':'000','list':[]}))) as borrowed:
             async with DartClient(borrowed) as dart:await dart.request('list.json')
             self.assertFalse(borrowed.is_closed)
+
+    async def test_cache_hit_bypasses_busy_gate_and_refresh_does_not(self):
+        requests=[]
+        async def response(req):
+            requests.append(req)
+            return httpx.Response(200,json={'status':'000','list':[{'page':'1'}]})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as transport:
+            client=DartClient(transport)
+            expected=await client.request('list.json',{'page_no':'1'})
+            async with dart.GATE:
+                cached=await asyncio.wait_for(client.request('list.json',{'page_no':'1'}),timeout=1)
+                self.assertEqual(expected,cached)
+                self.assertEqual(len(requests),1)
+                client.refresh=True
+                refresh=asyncio.create_task(client.request('list.json',{'page_no':'1'}))
+                await asyncio.sleep(.03)
+                self.assertFalse(refresh.done())
+            await refresh
+        self.assertEqual(len(requests),2)
+
+    async def test_concurrent_same_cache_miss_requests_once(self):
+        requests=[]
+        async def response(req):
+            requests.append(req)
+            await asyncio.sleep(.03)
+            return httpx.Response(200,json={'status':'000','list':[{'item':'a'}]})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as transport:
+            a,b=await asyncio.gather(*(DartClient(transport).request('list.json') for _ in range(2)))
+        self.assertEqual(a,b);self.assertEqual(len(requests),1)
+
+    async def test_bounded_viewer_downloads_keep_receipts_and_gaps(self):
+        with db.connection() as conn:
+            conn.execute("INSERT INTO companies(id,name,demo) VALUES('a','A',0)")
+        headings=('하나','둘','셋','넷','미확인')
+        receipt='20260320000001'
+        active=peak=0
+        calls=[]
+        async def response(req):
+            nonlocal active,peak
+            calls.append(req)
+            active+=1;peak=max(peak,active)
+            try:
+                await asyncio.sleep(.04)
+                name=req.url.params['heading']
+                if name=='셋':return httpx.Response(503)
+                return httpx.Response(200,content=('<html><body>'+name+'</body></html>').encode())
+            finally:active-=1
+        def make(timeout):
+            return httpx.AsyncClient(transport=httpx.MockTransport(response))
+        with patch.object(DartClient,'_transport',side_effect=make),patch.object(dart,'VIEWER_GATE',asyncio.Semaphore(2)):
+            async with DartClient() as client:
+                client.viewer_index[receipt]=[(h,{'heading':h}) for h in headings[:-1]]
+                first=await client.business_sections('a',2025,receipt,'OFS',4,headings,True)
+                self.assertEqual(first['gaps'],['셋 원문 수집 실패','미확인 원문 절 미식별'])
+                self.assertEqual(peak,2)
+                self.assertEqual(len(calls),4)
+                second=await client.business_sections('a',2025,receipt,'OFS',4,('하나','둘','넷'),True)
+                self.assertEqual(second['gaps'],[])
+                self.assertEqual(set(first['document_ids']),set(second['document_ids']))
+                self.assertEqual(len(calls),4)
+        with db.connection() as conn:
+            docs=conn.execute("SELECT * FROM documents ORDER BY id").fetchall()
+        self.assertEqual([d['external_id'] for d in docs],[receipt+':business:'+h for h in ('하나','둘','넷')])
+        self.assertTrue(all(d['scope']=='OFS' and d['published_at'].startswith('2026-03-20') and d['reference_date']=='2025-12-31' for d in docs))
+        self.assertTrue(all('crtfc_key' not in r.url.params for r in calls))
+
+    async def test_company_lanes_bound_and_release_cancelled_waiters(self):
+        lanes=PreparationLanes()
+        release=asyncio.Event();started=asyncio.Queue()
+        async def collect(cid,label):
+            async with lanes.hold(cid):
+                await started.put(label)
+                await release.wait()
+        first=asyncio.create_task(collect('a','a1'))
+        self.assertEqual(await asyncio.wait_for(started.get(),1),'a1')
+        duplicate=asyncio.create_task(collect('a','a2'))
+        second=asyncio.create_task(collect('b','b1'))
+        self.assertEqual(await asyncio.wait_for(started.get(),1),'b1')
+        third=asyncio.create_task(collect('c','c1'))
+        await asyncio.sleep(.03)
+        self.assertTrue(started.empty())
+        duplicate.cancel()
+        with self.assertRaises(asyncio.CancelledError):await duplicate
+        self.assertEqual(lanes.entries['a'][1],1)
+        release.set()
+        await asyncio.gather(first,second,third)
+        self.assertEqual(await asyncio.wait_for(started.get(),1),'c1')
+        self.assertEqual(lanes.entries,{})
+
 
 
 if __name__=='__main__':unittest.main()

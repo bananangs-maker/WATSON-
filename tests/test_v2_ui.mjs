@@ -65,7 +65,7 @@ test('production series distinguishes sites and shows discrepancies with source 
 });
 
 function preparationHarness(){
- const calls=[],waiters=[],timers=[],deadlines=new Map(),restores=[],saved=new Map();let timerId=0;
+ const calls=[],waiters=[],timers=[],pollDelays=[],deadlines=new Map(),restores=[],saved=new Map();let timerId=0;
  let generation='server-one';
  const scope={value:'CFS'};
  const main={innerHTML:'',attrs:{},setAttribute(k,v){this.attrs[k]=v}};
@@ -74,7 +74,7 @@ function preparationHarness(){
  const vmContext=vm.createContext({state,window:{CIProgress:progress},$:(s)=>s==='#main'?main:s==='#scope'?scope:null,
   nav(){},updateCompanySelect(){},sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)},companyName:()=>state.company,heading:(t)=>t,panel:(t,b)=>t+b,empty:(t,b,btn)=>t+b+btn,esc,
   ctx:()=>({year:2025,quarter:4,period:'annual',scope:scope.value,as_of:'2026-12-23',demo:state.demo}),
-  filingStartYear:()=>2021,qs:()=>'',setTimeout:(fn,ms)=>{const id=++timerId;if(ms===8*60*1000)deadlines.set(id,fn);else timers.push(fn);return id},clearTimeout:id=>deadlines.delete(id),
+  filingStartYear:()=>2021,qs:()=>'',setTimeout:(fn,ms)=>{const id=++timerId;if(ms===8*60*1000)deadlines.set(id,fn);else {timers.push(fn);pollDelays.push(ms)}return id},clearTimeout:id=>deadlines.delete(id),
   api:(path,body)=>{if(path.endsWith('/restore')){const id=path.split('/').at(-2);restores.push({id,generation});return Promise.resolve({company:{id,name:id},generation})}calls.push({path,body});return new Promise((resolve,reject)=>waiters.push({path,resolve,reject}))},
  });
  vm.runInContext(code,vmContext);
@@ -84,7 +84,7 @@ function preparationHarness(){
  const run=(src)=>vm.runInContext(src,vmContext);
  const tick=()=>new Promise(resolve=>setImmediate(resolve));
  const answer=async(path,result,fail=false)=>{await tick();const i=waiters.findIndex(w=>w.path===path);assert.ok(i>=0,'pending '+path);const w=waiters.splice(i,1)[0];fail?w.reject(result instanceof Error?result:Error(result)):w.resolve(result);await tick()};
- return {state,main,progress,calls,restores,scope,saved,setGeneration:v=>generation=v,run,tick,answer,deadlines,async expirePage(){const pending=[...deadlines.values()];assert.ok(pending.length);pending.at(-1)();await tick()},async pulse(){const timer=timers.shift();assert.ok(timer);timer();await tick()}};
+ return {state,main,progress,calls,restores,scope,saved,pollDelays,setGeneration:v=>generation=v,run,tick,answer,deadlines,async expirePage(){const pending=[...deadlines.values()];assert.ok(pending.length);pending.at(-1)();await tick()},async pulse(){const timer=timers.shift();assert.ok(timer);timer();await tick()}};
 }
 test('industry renders no result or unconfirmed panel before the actual collection completes',async()=>{
  const h=preparationHarness(),render=h.run('render()');
@@ -433,4 +433,17 @@ test('research imported data are separate from company series; CSV includes sele
  assert.doesNotMatch(html,/<Lab>/);
  const csv=js("researchCsvTemplate('A, B')");
  assert.ok(csv.startsWith('\uFEFF회사명'));assert.match(csv,/"A, B","연구소"/);
+});
+
+test('fast jobs poll promptly and long jobs return to the prior bounded cadence',async()=>{
+ const h=preparationHarness(),render=h.run('render()');
+ await h.answer('/api/v2/prepare/industry',{status:'running',job_id:42});
+ assert.deepEqual(h.pollDelays,[1000]);
+ await h.pulse();await h.answer('/api/jobs/42',{status:'running'});
+ assert.deepEqual(h.pollDelays,[1000,2000]);
+ await h.pulse();await h.answer('/api/jobs/42',{status:'running'});
+ assert.deepEqual(h.pollDelays,[1000,2000,3500]);
+ await h.pulse();await h.answer('/api/jobs/42',{status:'completed'});
+ await render;
+ assert.equal(h.progress.active.size,0);
 });

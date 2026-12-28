@@ -5,6 +5,7 @@ redemption is a scenario, never a certain cash flow. No future filing is used
 in historical replays; missing terms or settlement confirmation stay unknown.
 """
 import re
+import asyncio
 import logging
 from collections import defaultdict
 from calendar import monthrange
@@ -15,7 +16,7 @@ from . import db, store, credit_events, debt_stress
 from .finance import div
 from .models import BundleIn, timestamp
 from .parsing import expand_table, safe_zip_entries
-from .dart import DartClient, DartError, DartUnavailable
+from .dart import DartClient, DartError, DartUnavailable, save_document
 
 LOG=logging.getLogger('uvicorn.error')
 INVENTORY='DART 미상환 사채 원문'
@@ -547,9 +548,9 @@ async def _collect(cid,cutoff,client):
         await client.ensure_catalog();c=store.company(cid)
     if not c.get('corp_code'):raise DartError('기업 고유번호 미확인')
     existing={(d['provider'],d['external_id']) for d in stored(cid,cutoff,include_content=False)}
-    def save(provider,filing,body,reference):
+    async def save(provider,filing,body,reference):
         receipt=filing['rcept_no'];published=day(receipt[:4]+'-'+receipt[4:6]+'-'+receipt[6:8])
-        store.save_bundle(BundleIn(document={'company_id':cid,'provider':provider,'title':filing['report_nm'],'url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,'scope':'OFS','external_id':receipt,'published_at':published,'reference_date':reference,'source_type':'기업 공시','content':body}))
+        await save_document(BundleIn(document={'company_id':cid,'provider':provider,'title':filing['report_nm'],'url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,'scope':'OFS','external_id':receipt,'published_at':published,'reference_date':reference,'source_type':'기업 공시','content':body}))
         existing.add((provider,receipt))
     end=cutoff.strftime('%Y%m%d')
     filings=await client.disclosures(c['corp_code'],(cutoff-timedelta(days=550)).strftime('%Y%m%d'),end)
@@ -565,7 +566,7 @@ async def _collect(cid,cutoff,client):
         receipt=f['rcept_no']; ref=f'{y}-{["03-31","06-30","09-30","12-31"][q-1]}'
         for scope in ('OFS','CFS'):
             try:
-                current=store.financials(cid,str(cutoff),scope,True,False,True)
+                current=await asyncio.to_thread(store.financials,cid,str(cutoff),scope,True,False,True)
                 if current.value('cash',y,q,'ytd') is None:
                     r=await client.sync(cid,y,q,scope,str(cutoff))
                     if r.get('status')=='collected':count+=1
@@ -579,32 +580,36 @@ async def _collect(cid,cutoff,client):
             try:
                 nodes=await client.viewer_nodes(receipt)
                 headings=[h for h in SECTIONS if sum(t==h for t,p in nodes)==1]
-                body=None
+                body=None;rounds=[]
                 for heading in headings:
                     body=await client.viewer_section(receipt,heading)
-                    if inventory_rows(body):break
-                if body is None:body=await filing_body(client,receipt)
-                save(INVENTORY,f,body,ref);count+=1
-                LOG.info('ARGUS debt inventory %s %s rounds=%s',cid,ref,len(inventory_rows(body)))
+                    rounds=await asyncio.to_thread(inventory_rows,body)
+                    if rounds:break
+                if body is None:
+                    body=await filing_body(client,receipt)
+                    rounds=await asyncio.to_thread(inventory_rows,body)
+                await save(INVENTORY,f,body,ref);count+=1
+                LOG.info('ARGUS debt inventory %s %s rounds=%s',cid,ref,len(rounds))
             except (DartError,ValueError):errors.append(ref+' 미상환 사채 원문 미확보')
     for f in eligible:
         m=re.search(r'(?:사업|반기|분기)보고서\s*\((20\d{2})\.(03|06|09|12)\)',f.get('report_nm',''))
         if not m or (INVENTORY,f['rcept_no']) in existing:continue
         y,mo=map(int,m.groups());ref=f'{y}-{["03-31","06-30","09-30","12-31"][mo//3-1]}'
         try:
-            body=None
+            body=None;rounds=[]
             for heading in SECTIONS:
                 try:
                     body=await client.viewer_section(f['rcept_no'],heading)
-                    if inventory_rows(body):break
+                    rounds=await asyncio.to_thread(inventory_rows,body)
+                    if rounds:break
                 except (DartError,ValueError):continue
-            if body is not None and inventory_rows(body):
-                save(INVENTORY,f,body,ref);count+=1
+            if body is not None and rounds:
+                await save(INVENTORY,f,body,ref);count+=1
         except (DartError,ValueError):errors.append(ref+' 과거 공시 버전 미확보')
     # A current bond may have been issued before this year's disclosure window.
     # Query around each original issue date, then also process the latest
     # amendments from the one-year window. No news or synthetic contract dates.
-    instruments=[x for d in stored(cid,cutoff,provider=INVENTORY) for x in inventory_rows(d['content'])]
+    instruments=await asyncio.to_thread(lambda:[x for d in stored(cid,cutoff,provider=INVENTORY) for x in inventory_rows(d['content'])])
     months=sorted({x['issue_date'][:7] for x in instruments if x['issue_date']<str(cutoff-timedelta(days=365))})
     for m in months[:12]:
         base=date.fromisoformat(m+'-01')
@@ -618,14 +623,14 @@ async def _collect(cid,cutoff,client):
         if (provider,receipt) in existing:continue
         try:
             body=await filing_body(client,receipt,(title,))
-            save(provider,f,body,day(receipt[:4]+'-'+receipt[4:6]+'-'+receipt[6:8]));count+=1
+            await save(provider,f,body,day(receipt[:4]+'-'+receipt[4:6]+'-'+receipt[6:8]));count+=1
         except (DartError,ValueError):errors.append(receipt+' 사채 공시 원문 미확보')
     try:
         credit=await client.credit_disclosures(cid,'OFS',cutoff)
         count+=credit['added'];errors+=credit['gaps']
     except (DartError,ValueError):errors.append('신용사건 공시 수집 미확인')
     if len(targets)>80:errors.append('사채 공시 80건 제한 · 이전 접수번호 추가 확인 필요')
-    final=build(cid,cutoff,replay=False)
+    final=await asyncio.to_thread(build,cid,cutoff,replay=False)
     if not final['inventory_source']:errors.append('정기보고서 미상환 사채 원문 미확보')
     if final['coverage']['count']>final['coverage']['terms']:errors.append('일부 회차 조건 미확인')
     LOG.info('ARGUS debt collection %s sources=%s rounds=%s terms=%s errors=%s',cid,count,final['coverage']['count'],final['coverage']['terms'],len(errors))

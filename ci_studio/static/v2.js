@@ -521,7 +521,7 @@ function v2PrepareRequest(kind,context,refresh=false){
  entry.promise=(async()=>{
   try{
    const path='/api/v2/prepare/'+(kind==='staff-financial'?'financial':kind);
-   let response=await api(path+(refresh?'?refresh=true':''),context),recoveries=0;
+   let response=await api(path+(refresh?'?refresh=true':''),context),recoveries=0,polls=0;
    entry.status=response.status;entry.detail=response.detail;
    const collectedNow=['running','starting','queued','pending'].includes(entry.status);
    const deadline=Date.now()+5*60*1000;
@@ -530,7 +530,8 @@ function v2PrepareRequest(kind,context,refresh=false){
    while(['running','starting','queued','pending'].includes(entry.status)){
     if(!response.job_id)throw Error('수집 작업 번호를 확인하지 못했습니다.');
     if(Date.now()>=deadline)throw Error('수집이 계속 진행 중입니다. 다시 확인하면 기존 작업에 연결합니다.');
-    await new Promise(resolve=>setTimeout(resolve,3500));
+    // Short jobs finish promptly; longer jobs retain the existing polling rate.
+    await new Promise(resolve=>setTimeout(resolve,[1000,2000][polls++]??3500));
     if(Date.now()>=deadline)throw Error('수집이 계속 진행 중입니다. 다시 확인하면 기존 작업에 연결합니다.');
     try{
      const job=await api('/api/jobs/'+response.job_id);
