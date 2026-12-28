@@ -320,12 +320,13 @@ const PUBLIC_GROUP_TABS={
 const AUTO_PUBLIC_GROUPS=new Set(['profile','factories','employment','finance']);
 const PUBLIC_GROUP_LABELS={profile:'기업개요',finance:'기관 재무정보',groups:'기업집단',factories:'생산시설',employment:'고용정보'};
 async function publicDataPanel(group){
- const context=v2Context(),d=await uiRead('/api/v2/public-data/'+encodeURIComponent(context.company_id)+'/'+group+'?'+new URLSearchParams({year:context.year,demo:context.demo}));
+ const context=v2Context(),d=await uiRead('/api/v2/public-data/'+encodeURIComponent(context.company_id)+'/'+group+'?'+new URLSearchParams({year:context.year,start_year:context.start_year,as_of:context.as_of,demo:context.demo}));
  if(d.demo)return panel(PUBLIC_GROUP_LABELS[group],empty('가상 기업에는 외부 자료를 조회하지 않습니다.',''));
  const status={candidate:'기업 일치 확인 필요',matched:'식별정보 일치',empty:'일치 자료 미확인'};
  const notes={profile:'DART 기업개황을 보완하는 최신 기관 자료입니다.',finance:'기관 원문 단위와 재무제표 구분을 유지합니다. DART 수치를 변경하지 않습니다.',groups:'선택 사업연도의 공개년월 및 법인등록번호를 기준으로 조회합니다.',factories:'회사명으로 찾은 공장 후보입니다. 동일 법인 여부 확인 전 합산하지 않습니다.',employment:'가입 사업장과 상시인원은 공시 직원 수와 범위가 다릅니다. 국민연금 후보를 합산하거나 급여로 환산하지 않습니다.'};
  const action='<button data-v2="public-collect" data-value="'+esc(group)+'">자료 다시 수집</button>';
  let content=panel(PUBLIC_GROUP_LABELS[group],'<p class="muted">'+esc(notes[group])+'</p>',action);
+ if(typeof publicAnalysisPanel==='function')content+=publicAnalysisPanel(group,d);
  for(const {source,snapshot:s} of d.sources||[]){
   const rows=s.rows||[],fields=[...new Set(rows.flatMap(r=>Object.keys(r)))];
   const stateLabel=s.status?status[s.status]||'확인 필요':source.configured?'수집 전':'키 미설정';
@@ -334,6 +335,7 @@ async function publicDataPanel(group){
   const body=rows.length===1&&AUTO_PUBLIC_GROUPS.has(group)?(metrics.length?uiMetrics(metrics.map(k=>[k,rows[0][k]??'—'])):'')+(other.length?table(['항목','내용'],other.map(k=>[k,rows[0][k]??'—'])):''):rows.length?table(fields,rows.map(r=>fields.map(k=>r[k]??'—'))):empty('자료 미확인','');
   const detail=(s.reference?'<p class="muted">'+esc(s.reference)+'</p>':'')+(s.last_error?'<p role="status">'+esc((s.collected_at?'기존 자료 유지 · ':'')+s.last_error)+'</p>':'')+
    (s.truncated?'<p class="muted">표시 상한 250행</p>':'')+body;
+  if(group==='finance'&&typeof publicAnalysisPanel==='function'){content+=panel(source.name,'<p class="small muted">'+esc((s.identity_basis||'')+(s.collected_at?' · '+s.collected_at:''))+'</p>',badge(stateLabel,s.status==='candidate'?'amber':''));continue}
   content+=panel(source.name+(rows.length?' · '+rows.length+'건':''),detail,badge(stateLabel,s.status==='candidate'?'amber':''));
  }
  return content;
@@ -349,7 +351,10 @@ async function v2Page(preparation=""){
  if(v2State.forecast&&tab!=='연구인력'&&!['v2-people','v2-disclosures','v2-debt'].includes(route))html+=panel('예상실적',empty('확정 공시만 표시','검증된 회사 전망 수치 또는 별도 컨센서스 제공자의 이용 권한이 필요합니다. 현재 추정값을 생성하지 않습니다.'));
  if(v2State.feed&&!['v2-people','v2-disclosures','v2-debt'].includes(route)){let docs=await api('/api/documents?company_id='+encodeURIComponent(state.company)+'&'+qs());html+=panel('공시 피드',table(['공개일','공시 제목','원문'],docs.slice(-15).reverse().map(d=>[esc(d.published_at.slice(0,10)),esc(d.title),sourceBtn(d.id)]),true))}
  if((route==='v2-business'||route==='v2-people')&&tab==='연구인력')return html+await researchWorkforcePage();
- if(route==='v2-people')return html+'<p class="small muted">해당 공시 법인 기준 · 직원 생산성은 별도 재무제표 기준</p>'+await peoplePage(tab);
+ if(route==='v2-people'){
+  const c=v2Context(),body=await peoplePage(tab);
+  return html+'<p class="small muted">해당 공시 법인 기준 · 직원 생산성은 별도 재무제표 기준</p>'+body+(tab==='인력 구성'&&typeof publicSupplement==='function'?await publicSupplement('employment',c):'');
+ }
  if(route==='v2-disclosures'){
   if(tab==='매출 상세')return html+filingBusiness(await loadFilingAnalysis(),'sales');
   if(tab==='수주·투자')return html+(filingCommercial(await loadFilingAnalysis())||empty('수주·투자 자료 미확인',''));
@@ -367,7 +372,7 @@ async function v2Page(preparation=""){
   if(tab==='지분구조'){const key=JSON.stringify(v2Context());let d=await uiRead('/api/v2/ownership/'+encodeURIComponent(state.company)+'?'+v2Query());if(key!==JSON.stringify(v2Context())||state.route!=='v2-business'||v2State.tabs[route]!==tab)return html;return html+ownershipPanel(d,key)}
   if(tab==='자회사·출자'){const d=await uiRead('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query()+'&view=investments');return html+investmentDashboard(d);}
   let d=await uiRead('/api/v2/business/'+encodeURIComponent(state.company)+'?'+v2Query()+'&view='+(tab==='가동률'?'production':'overview'));
-  return html+ (tab==='사업부문'||tab==='사업지역'?v2BusinessGroup(d,tab==='사업부문'?'segment':'geography'):v2Operations(d,tab));
+  return html+ (tab==='사업부문'||tab==='사업지역'?v2BusinessGroup(d,tab==='사업부문'?'segment':'geography'):v2Operations(d,tab))+(tab==='가동률'&&typeof publicSupplement==='function'?await publicSupplement('factories',v2Context()):'');
  }
  if(route==='v2-shareholder'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());return html+v2Shareholder(d.data)+v2DisclosureCards(d.data,['dividends','shares','major_holders'])}
  if(route==='v2-finance'&&tab==='공시 원문')return html+filingStatements(await loadFilingAnalysis());
@@ -381,7 +386,8 @@ async function v2Page(preparation=""){
   if(fatal)throw fatal.reason;
   if(failed.length===results.length)throw failed[0].reason;
   const part=(index,title,display)=>results[index].status==='fulfilled'?display(results[index].value):panel(title,empty('자료 확인 실패',results[index].reason.message,'<button data-v2="retry">다시 확인</button>'));
-  return html+part(3,'재무위험 현황',summaryRisk)+part(1,'핵심 분석',filingCore)+part(0,'재무정보',d=>v2FinancialCards(d,V2_GROUPS['v2-summary']))+part(2,'사업별 매출 구성',summaryBusiness)+(results[0].status==='fulfilled'?v2Proof(results[0].value):'');
+  const supplement=results[0].status==='fulfilled'&&results[0].value.rows.some(r=>r.period_status!=='기준일 이후'&&(r.values.revenue==null||r.values.assets==null))&&typeof publicSupplement==='function'?await publicSupplement('finance',v2Context(),v2Context().scope):'';
+  return html+part(3,'재무위험 현황',summaryRisk)+part(1,'핵심 분석',filingCore)+part(0,'재무정보',d=>v2FinancialCards(d,V2_GROUPS['v2-summary']))+part(2,'사업별 매출 구성',summaryBusiness)+(results[0].status==='fulfilled'?v2Proof(results[0].value):'')+supplement;
  }
  let d=await uiRead('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+v2Query());let groups=V2_GROUPS[tab||route]||[];
 
@@ -395,6 +401,7 @@ async function v2Page(preparation=""){
  html+=v2FinancialCards(d,groups)+v2Proof(d);
  if(route==='v2-valuation'){html+=panel('시세 기준일',table(['기준기간','실제 거래일','시장','종가(원)','시가총액(억원)','거래량','시세 확인'],d.rows.map(r=>[r.label,r.market?.date||'—',r.market?.market||'—',num(r.market?.close),r.market?.market_cap==null?'—':num(r.market.market_cap/1e8),num(r.market?.volume),esc(r.market?.market_cap_basis||(r.market?(r.market.provider==='FSC'?'금융위원회':'KRX'):r.period_status==='기준일 이후'?'기준일 이후':r.market_error||'미확인'))])))}
  if(route==='v2-finance'&&tab==='현금흐름표'){const f=await loadFilingAnalysis();html+=filingCash(f)}
+ if(route==='v2-finance'&&['손익계산서','재무상태표'].includes(tab)&&typeof publicSupplement==='function'&&d.rows.some(r=>r.period_status!=='기준일 이후'&&(tab==='손익계산서'?r.values.revenue==null:r.values.assets==null)))html+=await publicSupplement('finance',v2Context(),d.scope);
  return html;
 }
 async function v2WaitJob(response){
@@ -408,7 +415,11 @@ async function v2WaitJob(response){
  toast('수집 작업이 계속 진행 중입니다. 작업 내역에서 확인하십시오.');
 }
 async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(action==='liquidity-run'){await liquidityRun();return}
- if(action==='tab'){v2State.tabs[state.route]=key;v2State.category=''}
+ if(action==='public-open'){
+  const target={finance:['v2-finance','기관 재무정보'],employment:['v2-people','고용정보'],factories:['v2-business','생산시설']}[key];
+  if(!target)return;state.route=target[0];v2State.tabs[state.route]=target[1];v2State.category='';
+ }
+ else if(action==='tab'){v2State.tabs[state.route]=key;v2State.category=''}
  else if(action==='research-peers'){const ids=$$('input[name="research-peer"]:checked').map(el=>el.value);if(ids.length>4){toast('비교기업은 최대 4개까지 선택하십시오.');return}v2State.researchPeers.set(state.company,ids)}
  else if(action==='report-section')v2State.reportSection=key;
  else if(action==='report-period'){v2State.reportContext={key:JSON.stringify(v2ReportBase()),year:Number($('#v2-report-year').value),quarter:Number($('#v2-report-quarter').value)};v2State.reportSection=''}
@@ -422,6 +433,10 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(a
  else if(action==='retry'){await render({refresh:true});return}
  else if(action==='category')v2State.category=$('#v2-category').value;
  else if(action==='verify'){let d=await api('/api/v2/integrations/check',{});$('#v2-verify-result').innerHTML=table(['기관','연결 결과','사유'],d.map(r=>[r.provider,r.status,r.reason||r.verified_at||'—']));return}
+ else if(action==='public-factory-hint'){
+  const context=v2Context();await api('/api/v2/public-factory-hint/'+encodeURIComponent(context.company_id),{park:$('#public-factory-park').value.trim(),factory_id:$('#public-factory-number').value.trim()},'PUT');
+  await v2WaitJob(await api('/api/v2/public-data/collect/factories',context));return;
+ }
  else if(action==='public-collect'){await v2WaitJob(await api('/api/v2/public-data/collect/'+key,v2Context()));return}
  else if(action==='patent-collect'){if(![state.company,...patentPeerIds()].includes(key))return;await v2WaitJob(await api('/api/v2/patents/collect',{...v2Context(),company_id:key}));return}
  else if(action==='patent-peers'){const ids=$$('input[name=patent-peer]:checked').map(el=>el.value);if(ids.length>4){toast('비교기업은 최대 4개까지 선택하십시오.');return}patentPeersByCompany.set(state.company,ids)}

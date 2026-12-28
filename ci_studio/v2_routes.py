@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, public_data, patent_intelligence
+from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, public_data, public_analysis, patent_intelligence
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -101,9 +101,29 @@ def public_sources(company_id:str|None=None,year:int=Query(default=date.today().
     return sources
 
 @router.get('/public-data/{cid}/{group}')
-def public_snapshot(cid:str,group:PublicGroup,year:int=Query(ge=2015,le=2100),demo:bool=False):
+def public_snapshot(cid:str,group:PublicGroup,year:int=Query(ge=2015,le=2100),demo:bool=False,
+                    start_year:int|None=Query(default=None,ge=2015,le=2100),as_of:date|None=None):
     company(cid,demo)
-    return {'sources':[] if demo else public_data.read(cid,group,year),'demo':demo}
+    start=year if start_year is None else start_year
+    if not 0<=year-start<=9:raise ValueError('분석 범위는 최대 10년입니다.')
+    return {'sources':[] if demo else public_data.read(cid,group,year),'demo':demo,
+            'analysis':{} if demo else public_analysis.analyze(cid,group,start,year,as_of or date.today())}
+
+@router.get('/public-insight/{cid}/{group}')
+def public_insight(cid:str,group:PublicGroup,year:int=Query(ge=2015,le=2100),
+                   start_year:int=Query(ge=2015,le=2100),as_of:date|None=None,demo:bool=False):
+    company(cid,demo)
+    if not 0<=year-start_year<=9:raise ValueError('분석 범위는 최대 10년입니다.')
+    return {'analysis':{} if demo else public_analysis.preview(cid,group,start_year,year,as_of or date.today()),'demo':demo}
+
+class FactoryHint(StrictModel):
+    park:str=Field(default='',max_length=100)
+    factory_id:str=Field(default='',max_length=30)
+
+@router.put('/public-factory-hint/{cid}')
+def public_factory_hint(cid:str,payload:FactoryHint):
+    company(cid,False)
+    return public_data.save_factory_hint(cid,payload.park,payload.factory_id)
 
 @router.post('/public-data/collect/{group}')
 def public_collect(group:PublicGroup,ctx:Context,tasks:BackgroundTasks):
