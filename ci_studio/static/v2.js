@@ -1,8 +1,8 @@
 const scopeFallbackCompanies=new Set();
 'use strict';
 // V2 dashboard: explicit units, null gaps, period-aligned financial and market series.
-const V2_ROUTES=['v2-summary','v2-business','v2-people','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt'];
-const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-people':'인력·경영진','v2-disclosures':'공시 자료','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션','v2-debt':'채무상환'};
+const V2_ROUTES=['v2-summary','v2-business','v2-people','v2-patents','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt'];
+const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-people':'인력·경영진','v2-patents':'기술 동향','v2-disclosures':'공시 자료','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션','v2-debt':'채무상환'};
 const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','연구인력','자회사·출자','지분구조','공공 기업개요','기업집단','생산시설'],
  'v2-people':['인력 구성','급여·생산성','연구인력','경영진 구성','학력·경력','임원 보수','임원 명단','공공 고용정보'], 'v2-disclosures':['사업의 내용','매출 상세','수주·투자','생산·연구개발','정정 이력','임직원 원문'], 'v2-debt':['상환 개요','만기 일정','계약·풋옵션','현금흐름 시나리오','위험·검증'],
  'v2-finance':['손익계산서','재무상태표','현금흐름표','만기·현금화','공시 원문','공공 재무정보'],'v2-fundamental':['수익성','성장성','안정성','효율성','유동성 갭']};
@@ -318,6 +318,7 @@ async function v2Page(preparation=""){
  const route=state.route;
  const tab=v2State.tabs[route]||V2_TABS[route]?.[0];
  let html=v2Shell()+preparation;
+ if(route==='v2-patents')return html+await patentPage();
  if(PUBLIC_GROUP_TABS[tab])return html+await publicDataPanel(PUBLIC_GROUP_TABS[tab]);
  if((route==='v2-finance'&&tab==='만기·현금화')||(route==='v2-fundamental'&&tab==='유동성 갭')){const d=await uiRead('/api/v2/debt/'+encodeURIComponent(state.company)+'?'+new URLSearchParams({as_of:v2Context().as_of,demo:state.demo}));return html+liquidityPanel(d.dynamic,route==='v2-finance'?'structure':'analysis')}
  if(route==='v2-debt'){let d=await uiRead('/api/v2/debt/'+encodeURIComponent(state.company)+'?'+new URLSearchParams({as_of:v2Context().as_of,demo:state.demo}));return html+debtPanel(d,tab)}
@@ -397,7 +398,9 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(a
  else if(action==='retry'){await render({refresh:true});return}
  else if(action==='category')v2State.category=$('#v2-category').value;
  else if(action==='verify'){let d=await api('/api/v2/integrations/check',{});$('#v2-verify-result').innerHTML=table(['기관','연결 결과','사유'],d.map(r=>[r.provider,r.status,r.reason||r.verified_at||'—']));return}
- else if(action==='public-collect'){if(el.disabled)return;el.disabled=true;try{await v2WaitJob(await api('/api/v2/public-data/collect/'+key,v2Context()));}finally{el.disabled=false}return}
+ else if(action==='public-collect'){await v2WaitJob(await api('/api/v2/public-data/collect/'+key,v2Context()));return}
+ else if(action==='patent-collect'){if(![state.company,...patentPeerIds()].includes(key))return;await v2WaitJob(await api('/api/v2/patents/collect',{...v2Context(),company_id:key}));return}
+ else if(action==='patent-peers'){const ids=$$('input[name=patent-peer]:checked').map(el=>el.value);if(ids.length>4){toast('비교기업은 최대 4개까지 선택하십시오.');return}patentPeersByCompany.set(state.company,ids)}
  else if(action==='market'||action==='collect-disclosure'||action==='narrative'){let endpoint=action==='market'?'/api/v2/market/collect':action==='narrative'?'/api/v2/narrative/collect':'/api/v2/disclosures/collect/'+key;await v2WaitJob(await api(endpoint,v2Context()));return}
  else if(action==='industry-search'){v2State.industryResults=await api('/api/v2/industry/search?q='+encodeURIComponent($('#v2-industry-search').value));$('#v2-search-results').innerHTML=v2IndustryResults();return}
  else if(action==='industry-select'){const r=v2State.industryResults[Number(key)];if(r){$('#v2-org').value=r.org;$('#v2-table').value=r.table;$('#v2-item').focus()}return}
@@ -407,7 +410,7 @@ async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(a
 
 function v2PrepareKind(){
  const route=state.route,tab=v2State.tabs[route]||V2_TABS[route]?.[0];
- if(PUBLIC_GROUP_TABS[tab])return [];
+ if(route==='v2-patents'||PUBLIC_GROUP_TABS[tab])return [];
  if((route==='v2-business'||route==='v2-people')&&tab==='연구인력')return ['research-workforce'];
  if(route==='v2-people')return tab==='급여·생산성'?['staff-employees','staff-financial']:tab==='인력 구성'?['staff-employees']:tab==='임원 보수'?['staff-pay']:['staff-executives'];
  if(route==='v2-disclosures')return tab==='임직원 원문'?['staff-originals']:tab==='사업의 내용'?['narrative']:['business'];
@@ -427,7 +430,7 @@ function v2PrepareKind(){
  return [];
 }
 function v2PrepareKey(kind,context=v2Context()){return kind+':'+JSON.stringify(context)}
-function v2Shell(){return heading(V2_NAMES[state.route],companyName(),['v2-people','v2-disclosures','v2-debt'].includes(state.route)?'<button data-v2="retry">자료 갱신</button>':v2Tools())+v2Subtabs(state.route)}
+function v2Shell(){return heading(V2_NAMES[state.route],companyName(),['v2-people','v2-disclosures','v2-debt','v2-patents'].includes(state.route)?'<button data-v2="retry">자료 갱신</button>':v2Tools())+v2Subtabs(state.route)}
 const V2_PREPARE_LABELS={'research-workforce':'연구인력·연구개발 공시',business:'사업정보',market:'재무·시세',industry:'업황',production:'생산·가동률',staff:'임직원','staff-employees':'직원','staff-executives':'경영진','staff-pay':'임원 보수','staff-originals':'임직원 원문','staff-financial':'별도 재무정보',investments:'자회사·출자',ownership:'지분구조',narrative:'사업의 내용',debt:'채무상환·공시 위험'};
 function v2PreparationStatus(jobs){
  const failed=jobs.some(j=>['failed','partial','partial_or_pending','unverified'].includes(j.status));

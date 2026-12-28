@@ -26,7 +26,7 @@ test('empty employee and dividend results render honest empty state',()=>{
  assert.match(js("v2Shareholder({})"),/수치 미확인/);
 });
 test('dashboard navigation excludes retired pages but preserves analysis tabs',()=>{
- assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-people','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt']);
+ assert.deepEqual(Array.from(js('V2_ROUTES')),['v2-summary','v2-business','v2-people','v2-patents','v2-disclosures','v2-finance','v2-fundamental','v2-valuation','v2-debt']);
  assert.deepEqual(Array.from(js('V2_TABS["v2-business"]')),['사업부문','사업지역','업황','가동률','연구개발비','연구인력','자회사·출자','지분구조','공공 기업개요','기업집단','생산시설']);
  assert.deepEqual(Array.from(js('V2_TABS["v2-people"]')),['인력 구성','급여·생산성','연구인력','경영진 구성','학력·경력','임원 보수','임원 명단','공공 고용정보']);
  assert.equal(js('V2_TABS["v2-disclosures"].length'),6);

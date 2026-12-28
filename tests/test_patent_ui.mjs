@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const patent=fs.readFileSync(new URL('../ci_studio/static/patent-ui.js',import.meta.url),'utf8');
+const v2=fs.readFileSync(new URL('../ci_studio/static/v2.js',import.meta.url),'utf8');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ctx=vm.createContext({esc,num:(x)=>String(x),empty:(a,b)=>a+' '+b,table:(h,r,raw=false)=>h.map(esc).join(' ')+r.map(row=>row.map(raw?v=>v:esc).join(' ')).join(' '),panel:(t,b,a='')=>t+b+a,badge:(x)=>esc(x),uiMetrics:r=>r.flat().map(esc).join(' '),uiSearchList:(id,q,items,renderer)=>items.map(renderer).join(''),state:{route:'v2-patents',company:'a',companies:[{id:'a',name:'A'},{id:'b',name:'B'}]}, v2Card:(...args)=>esc(args[0]), colors:['#1557e8']});
+vm.runInContext(patent,ctx);
+function js(s){return vm.runInContext(s,ctx)}
+const company={id:'a',name:'예시',complete:false,has_snapshot:true,known_count:1,related_count:1,annual:[{year:2025,known:1,related:1,registered:0}],categories:{'정제·분리':1,미분류:0},statuses:{공개:1},signals:[],names:['예시'],rows:[{title:'<script>alert(1)</script>',application_number:'1020250000001',applicant:'예시',abstract:'<iframe>',filed:'2025-01-01',status:'공개',matches:{'정제·분리':['고순도']},ipc:['B01D']}],omitted:0};
+test('partial source counts are lower bounds, no percentages',()=>{
+ ctx.data={company,peers:[],rules:[{name:'정제·분리'}],configured:true,start_year:2025,year:2025,as_of:'2026-12-28'};
+ const markup=js('patentHeatmap(data)');assert.match(markup,/≥ 1건/);assert.doesNotMatch(markup,/1건 · 100%/);
+});
+test('unknown is not zero, exact zero remains zero',()=>{
+ assert.equal(js('patentCount({complete:false},null)'),'미확인');
+ assert.equal(js('patentCount({complete:true},0)'),'0건');
+});
+test('patent abstracts and titles are escaped and evidence keywords retained',()=>{
+ ctx.company=company;const markup=js('patentDocumentCards(company)');
+ assert.match(markup,/&lt;script&gt;/);assert.doesNotMatch(markup,/<script>|<iframe>/);assert.match(markup,/고순도/);
+});
+test('patent route and public collect use explicit activation',async()=>{
+ // Run v2 script in a fresh VM: no dashboard side effects.
+ const calls=[];const ux=vm.createContext({state:{route:'v2-patents'},api:async(path,body)=>{calls.push([path,body]);return {job_id:1}}});
+ vm.runInContext(v2,ux);
+ assert.equal(vm.runInContext('v2PrepareKind().length',ux),0);
+ vm.runInContext("v2Context=()=>({company_id:'a'}); v2WaitJob=async()=>{};",ux);
+ await vm.runInContext("v2Action({disabled:true,dataset:{v2:'public-collect',value:'profile'}})",ux);
+ assert.equal(calls[0][0],'/api/v2/public-data/collect/profile');
+});

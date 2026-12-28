@@ -4,7 +4,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, public_data
+from . import db, store, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, public_data, patent_intelligence
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -109,6 +109,43 @@ def public_snapshot(cid:str,group:PublicGroup,year:int=Query(ge=2015,le=2100),de
 def public_collect(group:PublicGroup,ctx:Context,tasks:BackgroundTasks):
     c=actual(ctx)
     return job_start(tasks,f'public-data:{ctx.company_id}:{group}:{ctx.year}',public_data.collect,ctx,c,group)
+
+
+@router.get('/patents/config')
+def patent_config(company_id:str|None=None,demo:bool=False):
+    if company_id:company(company_id,demo)
+    return {'rules':patent_intelligence.rule_list(),'aliases':patent_intelligence.aliases(company_id) if company_id and not demo else [],
+            'configured':patent_intelligence.configured(),'source_url':patent_intelligence.SOURCE}
+
+@router.put('/patents/rules')
+def patent_rules(payload:patent_intelligence.RulesIn):
+    return {'rules':patent_intelligence.save_rules(payload)}
+
+@router.put('/patents/aliases/{cid}')
+def patent_aliases(cid:str,payload:patent_intelligence.AliasesIn):
+    company(cid,False)
+    return {'aliases':patent_intelligence.save_aliases(cid,payload)}
+
+@router.get('/patents/{cid}')
+def patent_dashboard(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),
+                     start_year:int=Query(ge=2015,le=2100),scope:Scope='CFS',
+                     demo:bool=False,peer_ids:list[str]=Query(default=[],max_length=4)):
+    c=company(cid,demo)
+    if not 0<=year-start_year<=9:raise ValueError('분석 범위는 최대 10년입니다.')
+    if demo:return {'demo':True,'configured':False}
+    peers=[company(i,False) for i in dict.fromkeys(peer_ids) if i!=cid]
+    data=patent_intelligence.dashboard(c,peers,start_year,year,as_of)
+    # Existing, stored financial facts only. Never trigger DART when opening a patent page.
+    fin=store.financials(cid,str(as_of),scope,True,False,strict=True)
+    data['rd_cost']=[{'year':y,'value':fin.report(y,4,'annual')['values'].get('rd_expense') if date(y,12,31)<=as_of else None}
+                     for y in range(start_year,year+1)]
+    data['rd_scope']=scope
+    return data
+
+@router.post('/patents/collect')
+def patent_collect(ctx:Context,tasks:BackgroundTasks):
+    c=actual(ctx)
+    return job_start(tasks,f'patent:{ctx.company_id}:{ctx.start_year}:{ctx.year}',patent_intelligence.collect,ctx,c)
 
 async def collect_market(ctx,c):
     logger=logging.getLogger(__name__)
