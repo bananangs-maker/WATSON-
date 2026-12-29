@@ -110,3 +110,28 @@ class SameReceiptFallback(unittest.IsolatedAsyncioTestCase):
             # A later correction marker blocks use of the earlier management text.
             store.save_bundle(BundleIn(document={'company_id':'x','provider':'DART 공시 버전','title':'정정','external_id':'20260401000001','reference_date':'2025-12-31','published_at':'2026-04-01','scope':'CFS','source_type':'기업 공시','content':'{}'}))
             self.assertFalse(s.evidence(store.documents('x',str(ctx.as_of),True,False),2025,str(ctx.as_of),[],'CFS','annual')[0])
+
+class ManagementScopeRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_absence_notice_without_heading_confirms_sole_scope_and_loss_reason(self):
+        receipt='20260301000001'
+        fields={'length':'95','rcpNo':receipt}
+        client=SimpleNamespace(viewer_nodes=AsyncMock(return_value=[
+            ('재무상태및영업실적',fields|{'eleId':'1'}),('연결재무제표',fields|{'eleId':'2'})]))
+        async def page(path,params,limit):
+            if params['eleId']=='2':return '<p>해당사항이 없습니다</p>'
+            return '<p>당기 영업손실은 법률비용이 감소함에 따라 축소되어 USD 150천입니다.</p><p>당기순손실 증가는 파생상품평가손실이 금융원가로 반영된 것이 주요한 원인입니다.</p>'
+        client.public_viewer=AsyncMock(side_effect=page)
+        sections=await s.filing_sections(client,receipt,True)
+        self.assertEqual(sections[0]['actual_scope'],'OFS')
+        reasons=s.management_reasons(sections[0]['body'])
+        self.assertTrue(any('영업손실' in r['text'] for r in reasons))
+        self.assertTrue(any('당기순손실' in r['text'] for r in reasons))
+
+    async def test_mixed_scope_never_overridden(self):
+        fields={'length':'95','rcpNo':'20260301000001'}
+        client=SimpleNamespace(viewer_nodes=AsyncMock(return_value=[('재무상태및영업실적',fields|{'eleId':'1'}),('연결재무제표',fields|{'eleId':'2'})]))
+        async def page(path,params,limit):
+            if params['eleId']=='2':return '<p>해당사항이 없습니다</p>'
+            return '<p>요약 재무상태표(연결) 및 요약 손익계산서(별도) 당기 매출액과 영업이익 증감 원인입니다.</p>'
+        client.public_viewer=AsyncMock(side_effect=page)
+        self.assertNotIn((await s.filing_sections(client,fields['rcpNo'],True))[0]['actual_scope'],('CFS','OFS'))

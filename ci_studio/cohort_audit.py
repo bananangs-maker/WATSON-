@@ -164,8 +164,8 @@ async def verify_recovery_window():
     from .dart import DartClient, DartError, remember
     from .v2_routes import Context, prepare_filing_data
     log=logging.getLogger('uvicorn.error')
-    if db.setting('basic_recovery_window_v1') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
-    remember('basic_recovery_window_v1',True)
+    if db.setting('basic_recovery_window_v2') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    remember('basic_recovery_window_v2',True)
     cutoff=date.today()
     targets=[]
     with db.connection() as conn:

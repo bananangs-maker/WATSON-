@@ -19,7 +19,7 @@ DOMAINS={
  'industry':('산업·경쟁환경','산업 변화의 기업별 전달 경로','공개일이 확인되는 산업 통계, 시장 수요·원재료·경쟁사 자료'),
 }
 TOPICS={
- 'financial':r'매출(?:액)?|영업이익|영업손익|원가|수익성|현금흐름|판매량|판매단가',
+ 'financial':r'매출(?:액)?|영업이익|영업손익|영업손실|당기순이익|당기순손실|당기순손익|금융비용|금융원가|원가|수익성|현금흐름|판매량|판매단가',
  'business':r'매출|사업부문|고객|공급업체|사업\s*(?:철수|진출|중단)|제품',
  'risk':r'차입금|유동성|자금조달|현금흐름|채무|계속기업|운전자본',
  'production':r'생산능력|생산실적|가동률|설비투자|증설|생산시설|생산량',
@@ -181,7 +181,7 @@ def build(data,notes,docs,extra_notes=(),extra_sources=()):
             m=n['management_reason'];src=refs(['n'],{'n':n},docmap)
             for domain,pattern in TOPICS.items():
                 if re.search(pattern,m['text']):
-                    add(cases[domain],'direct_causes','경영진이 밝힌 원인: '+m['text']+(' (재무제표와 동일 접수번호 · 전체 정정 목록 재확인 전)' if m.get('receipt_only') else ''),FACT,src)
+                    add(cases[domain],'direct_causes','경영진이 밝힌 원인: '+m['text']+(' (원문 USD 기준 · 원화 증감과 환율 영향 구분)' if m.get('foreign_currency')=='USD' else '')+(' (재무제표와 동일 접수번호 · 전체 정정 목록 재확인 전)' if m.get('receipt_only') else ''),FACT,src)
                     if m['chain'] and not m.get('receipt_only'):
                         add(cases[domain],'relationships','경영진이 설명한 선행 요인과 결과: '+m['text'],FACT,src)
                         add(cases[domain],'root_causes','경영진이 제시한 상위 배경: '+m['text']+' (독립 검증 필요)',FACT,src)

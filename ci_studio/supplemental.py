@@ -10,12 +10,14 @@ from lxml import etree, html
 from . import db, store, industry_auto
 from .dart import DartClient, DartError, DartUnavailable, save_document, normalized_title, latest_filing
 from .models import BundleIn
+from .dart_viewer import statement_absent
 
 DART_PROVIDER='DART 심층 추가 탐색'
 KDI_PROVIDER='KDI 경제정보센터 연구자료 요약'
 PROVIDERS=(DART_PROVIDER,KDI_PROVIDER)
 RSS='https://eiec.kdi.re.kr/policy/rss.do?rss_type=domestic'
 LIMIT=8
+MANAGEMENT_PARSER_VERSION=2
 TITLE_RULES=(
     ('신용평가·발행 관련 공시',r'신용평가|신용등급|채무증권|증권신고서.*사채|투자설명서.*사채|사채발행실적'),
     ('실적·IR 관련 공시',r'기업설명회|IR개최|영업\s*\(잠정\)\s*실적|영업실적|매출액또는손익구조|영업실적등에대한전망'),
@@ -90,24 +92,37 @@ async def filing_sections(client,receipt,management=False):
         # A company with an explicitly inapplicable consolidated statement
         # can be attributed to OFS. Otherwise only a clear MD&A scope label
         # is sufficient. Never infer scope from the save destination.
-        body='\n'.join(x['body'] for x in result)
-        first=body[:1500]
-        explicit=set(re.findall(r'(연결|별도)\s*(?:재무제표|재무정보)\s*기준',first))
-        actual={'연결':'CFS','별도':'OFS'}[next(iter(explicit))] if len(explicit)==1 else None
-        if not actual:
+        def explicit_scope(text):
+            # Scope can occur in a statement title, a parenthetic label,
+            # or a direct "연결 기준" attribution. Do not pick one if both
+            # scopes are present in a single section.
+            text=re.sub(r'\s+','',text)
+            found=set(re.findall(r'(연결|별도)(?:재무제표|재무정보|기준|재무상태표|손익계산서)',text))
+            found.update(re.findall(r'(?:재무상태표|손익계산서|재무제표)\(?([연별][결도])\)',text))
+            return {'연결':'CFS','별도':'OFS'}.get(next(iter(found))) if len(found)==1 else ('mixed' if len(found)>1 else None)
+        for section in result:section['actual_scope']=explicit_scope(section['body'])
+        # A sole legal statement scope can be verified from the original
+        # explicit absence notice, even when the section has no heading text.
+        if any(not section.get('actual_scope') for section in result):
             node=[p for t,p in nodes if re.sub(r'\s+','',t)=='연결재무제표']
-            if len(node)==1 and int(node[0].get('length','0'))<1500:
+            if len(node)==1 and int(node[0].get('length','0'))<10000:
                 try:
                     raw=await client.public_viewer('/report/viewer.do',node[0],100_000)
-                    if re.search(r'연결재무제표.{0,100}해당\s*사항\s*없',visible_text(raw).replace('\n',' ')):
-                        actual='OFS'
-                except DartError:pass
-        for section in result:section['actual_scope']=actual
+                    if statement_absent(raw):
+                        for section in result:
+                            if not section['actual_scope']:section['actual_scope']='OFS'
+                except (DartError,ValueError,etree.LxmlError):pass
     return result
 
 def stored_receipts(cid,scope):
     with db.connection() as c:
-        return {r[0] for r in c.execute('SELECT external_id FROM documents WHERE company_id=? AND scope=? AND provider=?',(cid,scope,DART_PROVIDER))}
+        ready=set()
+        for r in c.execute('SELECT external_id,content FROM documents WHERE company_id=? AND scope=? AND provider=?',(cid,scope,DART_PROVIDER)):
+            try:payload=json.loads(r[1])
+            except (TypeError,ValueError):continue
+            if not payload.get('management') or payload.get('management_parser_version')==MANAGEMENT_PARSER_VERSION:
+                ready.add(r[0])
+        return ready
 
 def financial_receipt(docs,year,scope,as_of):
     """Latest known primary annual receipt, with an actual statement source.
@@ -172,7 +187,7 @@ async def collect_dart(ctx,c,client):
                 'title':item['title'][:300],'url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,
                 'external_id':receipt,'source_type':'기업 공시','reference_date':day,'published_at':day,
                 'scope':ctx.scope,'content':json.dumps({'category':item['category'],'sections':sections,
-                    'ambiguous':item['ambiguous'],'source_kind':'공시 원문 일부 절','management':bool(item.get('management'))},ensure_ascii=False)},parse_notes=False)
+                    'ambiguous':item['ambiguous'],'source_kind':'공시 원문 일부 절','management':bool(item.get('management')),'management_parser_version':MANAGEMENT_PARSER_VERSION},ensure_ascii=False)},parse_notes=False)
             await save_document(bundle);count+=1
         except (DartError,ValueError,asyncio.TimeoutError):errors.append(item['title']+' · 원문 미확보')
         if len(errors)>=3:break
@@ -265,10 +280,10 @@ def management_reasons(body):
     """Disclosed completed-event reasons in MD&A, including a directly
     antecedent-linked sentence. Hypotheses and outlook clauses stay out."""
     result=[]
-    cause=re.compile(r'힘입어|바탕으로|통하여|(?:으로|로)\s*인해|기인|영향으로|때문에|에\s*따라')
-    effect=re.compile(r'매출|영업이익|영업손익|시장점유율|수익성|가동률|판매량|현금흐름|차입금')
+    cause=re.compile(r'힘입어|바탕으로|통하여|(?:으로|로)\s*인해|기인|영향으로|때문에|에\s*따라|(?:증가|감소|상승|하락|축소|확대)로|주요(?:한)?\s*(?:원인|요인)|주요\s*변동\s*요인')
+    effect=re.compile(r'매출|영업이익|영업손익|영업손실|당기순이익|당기순손실|당기순손익|금융원가|시장점유율|수익성|가동률|판매량|현금흐름|차입금|부채|자산|자본')
     change=re.compile(r'증가|감소|확대|축소|성장|악화|개선|상승|하락')
-    past=re.compile(r'하였|했습|보였|거두었|달성하였|되었|나타났')
+    past=re.compile(r'하였|했습|보였|거두었|달성하였|되었|나타났|축소되어|확대되어|반영된')
     bad=re.compile(r'예상|전망|계획|예정|목표|경우|가정|가능성|위험|예측|검토|수 있|않았|아니')
     for line in body.splitlines():
         if ' | ' in line:continue
@@ -276,15 +291,20 @@ def management_reasons(body):
         prev=''
         for sentence in sentences:
             s=' '.join(sentence.split()).strip()
-            if not 20<=len(s)<=350 or bad.search(s) or not past.search(s):
+            comparable=bool(re.search(r'당기|전기|전년|20\d{2}년',s) and re.search(r'입니다|습니다|기록했',s))
+            if not 20<=len(s)<=350 or bad.search(s) or not (past.search(s) or comparable):
                 prev='';continue
             if change.search(s) and effect.search(s):
-                if cause.search(s):result.append({'text':s+'.','chain':False})
+                if cause.search(s):result.append({'text':s.rstrip('.')+'.','chain':False})
                 if re.match(r'그\s*결과|이로\s*인해|이에\s*따라',s) and prev and cause.search(prev) and change.search(prev):
                     result.append({'text':prev+'. '+s+'.','chain':True})
             prev=s
-            if len(result)>=5:return result
-    return result
+            if len(result)>=80:break
+        if len(result)>=80:break
+    # Start with earnings and cash generation rather than balance-sheet
+    # prose that often precedes the actual income statement explanation.
+    priority=lambda r: 3 if re.search(r'영업(?:이익|손익|손실)|당기순(?:이익|손실|손익)',r['text']) else 2 if re.search(r'매출|현금흐름|금융원가',r['text']) else 1
+    return sorted(result,key=priority,reverse=True)[:8]
 
 def manifest_key(cid,scope,year,as_of):
     return f'deep:verified:v1:{cid}:{scope}:{year}:{as_of}'
@@ -299,6 +319,9 @@ def evidence(docs,year,as_of,verified=(),scope='CFS',period='annual'):
     out-of-period material. All supplementary filings remain context-only
     unless scope/period appear explicitly and correction lineage is safe."""
     allowed=[d for d in docs if d['provider'] in PROVIDERS and f'{year}-01-01'<=d['published_at'][:10]<=min(str(as_of),f'{year+1}-12-31')]
+    # Superseded extraction of the same immutable receipt is not a distinct
+    # revision. Genuine correction receipts remain separate.
+    allowed=list({(d['provider'],d['external_id'],d['scope']):d for d in sorted(allowed,key=lambda d:d['id'])}.values())
     notes=[];sources=[]
     primary=financial_receipt(docs,year,scope,as_of) if period=='annual' else None
     # Do not use a same-title filing as causal evidence if more than one
@@ -328,7 +351,7 @@ def evidence(docs,year,as_of,verified=(),scope='CFS',period='annual'):
                         if period=='annual' and payload.get('management') and s.get('actual_scope')==scope:
                             for result in management_reasons(s['body']):
                                 notes.append({'document_id':d['id'],'locator':s['heading']+' · 경영진 설명',
-                                    'body':'','supplemental':True,'management_reason':result|{'receipt_only':ambiguous}})
+                                    'body':'','supplemental':True,'management_reason':result|{'receipt_only':ambiguous,'foreign_currency':'USD' if re.search(r'\bUSD\b|미화|달러',result['text'],re.I) else None}})
                         if not ambiguous and period=='annual' and '손익구조' in d['title']:
                             reason=explicit_loss_reason(s['body'],year,scope)
                             if reason:
