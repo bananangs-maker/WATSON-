@@ -8,7 +8,7 @@ from fastapi import FastAPI,HTTPException,Request,Query,BackgroundTasks
 from fastapi.responses import JSONResponse,FileResponse,Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
-from . import db,store,reports,note_analysis,filing_analysis,report_evidence,workspace_backup,benchmark
+from . import db,store,reports,note_analysis,filing_analysis,report_evidence,workspace_backup,benchmark,turso
 from .models import StrictModel,CompanyIn,BundleIn,SyncIn,StressIn,timestamp
 from .dart import DartClient,DartError,DartUnavailable
 from .risk import evaluate,DEFAULT,VERSION as RISK_VERSION,backtest,GRADE_ORDER,config_with_defaults,validate_config
@@ -36,7 +36,10 @@ def valid_session(token):
 async def lifespan(app):
     if require_auth() and not os.getenv('CI_APP_PASSWORD'):raise RuntimeError('CI_APP_PASSWORD is required')
     if require_auth() and not os.getenv('CI_APP_SECRET'):raise RuntimeError('CI_APP_SECRET is required')
+    storage = app.state.storage = turso.Checkpoints()
+    await asyncio.to_thread(storage.start)
     db.init();db.recover_interrupted_jobs();seed()
+    checkpoints = asyncio.create_task(storage.run()) if storage.state['mode'] == 'active' else None
     task=None;market_probe=None;detail_probe=None;production_probe=None;ownership_probe=None;debt_probe=None;collection_probe=None
     if os.getenv('RENDER')=='true' and os.getenv('CI_ENABLE_STARTUP_PROBES','false').lower()=='true':
         from .external_data import probe_market_services
@@ -51,11 +54,14 @@ async def lifespan(app):
         task=asyncio.create_task(polling_loop())
     try:yield
     finally:
-        for background in (task,market_probe,detail_probe,production_probe,ownership_probe,debt_probe,collection_probe):
+        for background in (checkpoints,task,market_probe,detail_probe,production_probe,ownership_probe,debt_probe,collection_probe):
             if background:
                 background.cancel()
                 try:await background
                 except asyncio.CancelledError:pass
+        if checkpoints:
+            await asyncio.to_thread(storage.sync)
+        await asyncio.to_thread(storage.close)
 
 
 app=FastAPI(title='ARGUS API',version='0.1.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
@@ -670,13 +676,15 @@ def compare_note_datasets(did:int,as_of:str='2026-12-14'):
 
 @app.get('/api/integrations')
 def integrations():
+    storage = getattr(app.state, 'storage', None)
+    active = storage is not None and storage.state['mode'] == 'active'
     key=bool(os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY'))
     return {'sources':[
       {'name':'OpenDART','status':'키 설정됨 / 실제 수집 검증 필요' if key else '연동 대기','implemented':True,'needs':'DART_API_KEY','url':'https://opendart.fss.or.kr/','scope':'기업 식별·공시·전체 계정·공시 원문'},
       {'name':'KIPRIS Plus','status':'API 미연동 / 근거 등록 가능','implemented':False,'needs':'상품 승인 및 API 명세·키','url':'https://plus.kipris.or.kr/','scope':'특허 서지·법적 상태'},
       *[{'name':n,'status':'전용 API 미연동','implemented':False,'needs':'접근조건 검토 및 설정','url':url,'scope':scope} for n,url,scope in [('KIND','https://kind.krx.co.kr/','거래소 공시'),('KOSIS','https://kosis.kr/','산업통계'),('ECOS','https://ecos.bok.or.kr/','거시통계'),('NTIS','https://www.ntis.go.kr/','국가 연구과제')]],
       {'name':'AI 리서치','status':'미연동 / 규칙 기반 초안 사용','implemented':False,'needs':'모델 및 비용 정책 설정','url':'','scope':'근거 수집 결과의 해석'}],
-      'storage':{'data_dir_configured':bool(os.getenv('CI_DATA_DIR')),'persistent_disk_required':True,'note':'Render 무료 웹서비스 로컬 파일은 영구 저장되지 않습니다.'},
+      'storage':{'data_dir_configured':bool(os.getenv('CI_DATA_DIR')),'persistent_disk_required':not active,'note':'Turso 자동 저장 상태는 설정의 백업·복원에서 확인하세요.' if active else 'Render 무료 웹서비스 로컬 파일은 영구 저장되지 않습니다.'},
       'cost_control':{'dart_daily_limit':int(os.getenv('DART_DAILY_LIMIT','500')),'automatic_paid_upgrade':False}}
 
 
@@ -1072,6 +1080,16 @@ def insert_filing_blocks(rid:int,payload:FilingInsert):
     validate_blocks(report['sections'])
     sources=sorted(set(report['source_ids']+[source for b in added for source in b['source_ids']]))
     return reports.append_version(rid,report['context'],report['sections'],sources,'공시 분석표·차트 삽입',payload.expected_version)
+
+
+@app.get('/api/workspace/storage')
+def workspace_storage(request: Request):
+    return request.app.state.storage.status()
+
+
+@app.post('/api/workspace/storage/sync')
+def sync_workspace_storage(request: Request):
+    return request.app.state.storage.sync()
 
 
 @app.get('/api/workspace/backup')

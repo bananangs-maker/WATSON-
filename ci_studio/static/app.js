@@ -439,7 +439,7 @@ async function settingsPage(){
  if(view==='jobs'){const jobs=await api('/api/jobs');return head+panel('수집 이력','<div class="panel-body">'+uiSearchList('jobs','작업명 또는 상태 검색',jobs.map(j=>({...j,search:j.operation+' '+j.status})),j=>'<div class="ui-doc-row"><div><strong>'+esc(j.operation)+'</strong><small>'+esc(j.started_at.slice(0,16))+'</small></div>'+badge(j.status,j.status==='failed'?'red':j.status==='completed'?'green':'amber')+'</div>')+'</div>')}
  if(view==='risk'){const config=await api('/api/risk-config');state.config=config;return head+panel('위험 모델 설정','<div class="panel-body">'+table(['영역','가중치'],Object.entries(config.weights).map(([k,v])=>[k,v+'%']))+'<button class="form-line" data-action="risk-config">가중치·임계값 수정</button></div>')}
  if(view==='display')return head+panel('원문 근거 표시','<div class="panel-body">'+uiSourcesPreference()+'</div>');
- if(view==='backup')return head+workspaceBackupPanel();
+ if(view==='backup')return head+await storagePanel()+workspaceBackupPanel();
  return head+(state.collection?.status==='unverified'?panel('수집 상태 · '+state.collection.name,empty('수집 상태 확인 필요',state.collection.detail?.reason||'','<button data-action="resume-collection">다시 확인</button><button data-action="release-collection">상태 확인 종료</button>')):'')+panel('자료 수집','<div class="panel-body toolbar"><button data-action="dart-companies">기업 목록 갱신</button><button data-action="dart-financials">재무자료 수집</button><button data-action="dart-document">원문 수집</button></div>');
 }
 
@@ -714,6 +714,12 @@ const actions={
  'benchmark-fill':()=>fillBenchmark(),
  'benchmark-recheck':()=>fillBenchmark(true),
  'benchmark-report':()=>window.CIProgress.run('비교 조건과 공시 근거를 보고서에 반영합니다.',saveBenchmarkReport),
+ 'storage-check':()=>render(),
+ 'storage-sync':async()=>{
+  const result=await api('/api/workspace/storage/sync',{});
+  toast(result.mode==='active'&&!result.error&&result.last_saved?'Turso에 변경 사항이 저장되었습니다.':'저장 상태를 확인해 주세요.');
+  await render();
+ },
  'workspace-restore':()=>workspaceRestoreDialog(),
  'workspace-subset':()=>downloadWorkspaceBackup(true),
  'workspace-all':()=>downloadWorkspaceBackup(false),
@@ -923,6 +929,21 @@ async function filingBlockDialog(){
   state.report=await api(`/api/reports/${report.report_id}/filing-blocks`,{keys,section_key:$('#filing-insert-section').value,expected_version:available.version});
   closeModal();await render();toast('공시 분석과 원문 근거를 보고서에 저장했습니다.');
  });
+}
+
+async function storagePanel(){
+ const storage=await api('/api/workspace/storage').catch(()=>({mode:'unknown'}));
+ const active=storage.mode==='active';
+ const reasons={configuration:'연결 주소와 토큰 설정을 확인하세요.',authorization:'Turso 토큰과 접근 권한을 확인하세요.',connection:'Turso에 연결할 수 없습니다.',quota:'Turso 사용 한도를 확인하세요.',sql:'Turso에서 저장 요청을 처리하지 못했습니다.',integrity:'저장본 검증을 통과하지 못했습니다.',conflict:'서로 다른 저장본이 감지되어 덮어쓰기를 중단했습니다.',size:'저장본이 512MB를 초과했습니다.',busy:'자료 갱신이 진행 중입니다.',local:'서버 내부 저장소를 확인하세요.'};
+ const label=storage.mode==='local'?'서버 임시 저장':storage.mode==='unknown'?'확인 불가':!active?'자동 저장 중단':storage.syncing?'저장 중':storage.error?'저장 지연':storage.last_saved?'자동 저장 사용 중':'첫 저장 대기';
+ const saved=storage.last_saved?new Date(storage.last_saved).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' (한국 시간)':'확인된 저장본 없음';
+ const note=active?'변경 사항을 약 '+storage.interval+'초 간격으로 확인합니다. 저장이 끝나기 전에 서버가 종료되면 최근 변경 사항은 유실될 수 있습니다.':'자료 보존을 위해 아래에서 백업 파일을 내려받으세요.';
+ return panel('Turso 자동 저장',`<div class="panel-body">
+  ${badge(label,active&&!storage.error&&storage.last_saved?'green':'amber')}
+  <p>마지막 저장 · ${esc(saved)}${storage.restored?' · 서버 시작 시 복구 완료':''}</p>
+  <p class="small">${esc(reasons[storage.error]||'')} ${esc(note)}</p>
+  <div class="backup-controls">${active?'<button data-action="storage-sync">지금 저장</button>':''}<button data-action="storage-check">상태 확인</button></div>
+ </div>`);
 }
 
 function workspaceBackupPanel(){
