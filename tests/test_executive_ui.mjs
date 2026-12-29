@@ -17,3 +17,15 @@ test('missing period uses honest empty state; compare uses aligned dates',()=>{
  ctx.all=[{company:{name:'A'},staff:{executive_intelligence:ctx.data}},{company:{name:'B'}}];
  const html=run('executiveCompare(all)');assert.match(html,/2025-12-31/);assert.match(html,/미확인/);assert.match(html,/source5/);
 });
+test('employee dash counts require arithmetic reconciliation, not null-to-zero',()=>{
+ ctx.v2RawNumber=v=>v!=null&&/^\d+$/.test(String(v))?Number(v):null;
+ ctx.period={rows:[
+  {sexdstn:'남',fo_bbm:'A',sm:'15',rgllbr_co:'15',cnttk_co:'-'},
+  {sexdstn:'남',fo_bbm:'B',sm:'3',rgllbr_co:'2',cnttk_co:'1'},
+  {sexdstn:'여',fo_bbm:'A',sm:'11',rgllbr_co:'11',cnttk_co:'-'},
+  {sexdstn:'여',fo_bbm:'B',sm:'5',rgllbr_co:'3',cnttk_co:'2'},
+  {sexdstn:'남',fo_bbm:'C',sm:'17',rgllbr_co:'16',cnttk_co:'1'},
+  {sexdstn:'여',fo_bbm:'C',sm:'7',rgllbr_co:'7',cnttk_co:'-'}]};
+ assert.equal(run('peopleCounts(period).total'),58);assert.equal(run('peopleCounts(period).temporary'),4);
+ ctx.period.rows[0].sm='16';assert.equal(run('peopleCounts(period).temporary'),null);
+});

@@ -304,7 +304,10 @@ async def _collect_disclosures(ctx,c,kind,client):
         for key in keys:
             if kind!='ownership' and (str(end),key) in saved:count+=1;continue
             try:
+                label={'employees':'직원 인원·급여·근속','executives':'경영진 명단·경력·학력','executive_pay':'등기임원 보수','unregistered_pay':'미등기임원 보수','investments':'타법인 출자','dividends':'배당','shares':'주식 총수','major_holders':'최대주주','minor_holders':'소액주주'}.get(key,key)
+                job_progress.step(kind,label+' 공시 API 조회 중',period=f'{y}년 Q{q}')
                 data=await client.request(ENDPOINTS[key],{'corp_code':c['corp_code'],'bsns_year':str(y),'reprt_code':REPORT_CODES[q]})
+                job_progress.step(kind,f'{label} {len(data.get("list",[]))}행 · 접수번호·공개일·법인 검증 중',period=f'{y}년 Q{q}')
                 by_receipt={}
                 for row in data.get('list',[]):
                     receipt=str(row.get('rcept_no',''))
@@ -615,10 +618,10 @@ async def _prepare_filing_data(ctx,kind,client):
             c=store.company(ctx.company_id)
         if not c.get('corp_code'):return {'collected':0,'errors':['기업 고유번호 미확인']}
         periods=prepare_periods(ctx,kind)
-        for y,q in periods:
+        for index,(y,q) in enumerate(periods,1):
             period=f'{y}년' if ctx.period=='annual' else f'{y}년 Q{q}'
             try:
-                job_progress.step(track,'보관 공시 및 데이터 누락 여부 확인 중',period=period)
+                job_progress.step(track,f'분석 대상 {index}/{len(periods)}기간 · 보관 공시 및 데이터 누락 여부 확인 중',period=period)
                 coverage=await asyncio.to_thread(client.period_coverage,ctx.company_id,y,q,ctx.scope,False,False,str(ctx.as_of))
                 receipt=coverage.get('receipt')
                 # Only sync a missing/revision-incomplete period; saved facts stay intact.

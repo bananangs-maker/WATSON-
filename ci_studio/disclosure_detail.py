@@ -826,11 +826,11 @@ RD_LABELS = {
     'rd_depreciation': '연구개발 감가상각비',
 }
 RD_ACCOUNTS = {
-    '정부보조금': 'rd_subsidy', '국고보조금': 'rd_subsidy', '정부보조금차감액': 'rd_subsidy',
+    '정부보조금': 'rd_subsidy', '국가보조금': 'rd_subsidy', '국고보조금': 'rd_subsidy', '정부보조금차감액': 'rd_subsidy',
     '인건비': 'rd_personnel', '원재료비': 'rd_materials', '감가상각비': 'rd_depreciation',
     '연구개발비용총계': 'rd_total', '연구개발비총계': 'rd_total',
     '연구개발비(비용)': 'rd_expense', '연구개발비용(비용)': 'rd_expense',
-    '개발비(무형자산)': 'rd_capitalized', '개발비자산화': 'rd_capitalized',
+    '자산처리': 'rd_capitalized', '자산화': 'rd_capitalized', '개발비(무형자산)': 'rd_capitalized', '개발비자산화': 'rd_capitalized',
     '개발비(자산화)': 'rd_capitalized', '연구개발비(자산화)': 'rd_capitalized',
 }
 
@@ -868,6 +868,8 @@ def rd_key(name, explicit_total):
     return RD_ACCOUNTS.get(name)
 
 
+RD_COMBINED = re.compile(r'^([0-9,]+(?:\.\d+)?)\s*\(\s*([0-9,]+(?:\.\d+)?)\s*%\s*\)$')
+
 def operations(notes, statements, reports, totals_evidence, evidence, scope='CFS'):
     """Select entire R&D tables, never mix subsidiary/parent cells.
     The revenue denominator validates explicit ratios before ranking tables.
@@ -882,12 +884,31 @@ def operations(notes, statements, reports, totals_evidence, evidence, scope='CFS
                     continue
                 if any('%' in k or '비중' in k for k in headers):continue
                 explicit_total=any(rd_key(cell,True)=='rd_total' for row in grid[h:] for cell in row[:2])
-                found={};bad=False
+                found={};bad=False;expense_parts={};combined_total=None
                 for i,row in enumerate(grid[h:],h):
                     if col>=len(row):continue
-                    labels=[account(x) for x in row[:col] if x.strip() not in ('','-','—') and number(x.strip().rstrip('%')) is None]
+                    label_bound=next((j for j in range(1,col+1) if any(j<len(hrow) and (period_of(hrow[j],filing_year) or terms.get(clean(hrow[j]))) is not None for hrow in grid[:h])),col)
+                    labels=[account(x) for x in row[:label_bound] if x.strip() not in ('','-','—') and number(x.strip().rstrip('%')) is None]
                     if not labels:continue
                     key=rd_key(labels[-1],explicit_total)
+                    # Some reports print the amount and ratio in one cell,
+                    # with an explicit total label and ratio in parentheses.
+                    if re.fullmatch(r'(?:합계|총계|계)\(매출액대비비율\)',labels[-1]):
+                        match=RD_COMBINED.fullmatch(row[col].strip())
+                        if match:
+                            amount,ratio=match.groups()
+                            grid_copy=list(grid);grid_copy[i]=list(row);grid_copy[i][col]=ratio+'%'
+                            cell=note_cell(note,table,grid_copy,i,col,y,'%')
+                            if cell and math.isfinite(number(amount)):
+                                cell['source_raw']=row[col];found['rd_ratio']=cell
+                                combined_total=number(amount)*UNITS[unit]
+                        continue
+                    # Expense subtotals must refer to explicit R&D expense
+                    # accounting rows, not generic SG&A elsewhere in the report.
+                    if '비용처리' in labels[:-1] and labels[-1] in ('제조원가','판관비','판매비와관리비','판매비및관리비'):
+                        cell=note_cell(note,table,grid,i,col,y,unit,nil=True)
+                        if cell is None or labels[-1] in expense_parts:bad=True;break
+                        expense_parts[labels[-1]]=cell;continue
                     if key is None:continue
                     if key=='rd_ratio' and '%' not in row[col]:continue
                     if key!='rd_ratio' and '%' in row[col]:continue
@@ -896,6 +917,16 @@ def operations(notes, statements, reports, totals_evidence, evidence, scope='CFS
                     if key in found and found[key]['value']!=cell['value']:bad=True;break
                     found[key]=cell
                 if bad or 'rd_total' not in found:continue
+                if combined_total is not None and not close_amount(combined_total,found['rd_total']['value'],[found['rd_total']]):
+                    continue
+                if expense_parts and 'rd_expense' not in found:
+                    parts=list(expense_parts.values())
+                    total_expense=sum(c['value'] for c in parts)
+                    # Published expense + capitalized amount must reconcile to
+                    # published gross total before creating a combined expense.
+                    cap=found.get('rd_capitalized')
+                    if cap and close_amount(total_expense+cap['value'],found['rd_total']['value'],[cap,found['rd_total'],*parts]):
+                        found['rd_expense']=parts[0]|{'value':total_expense,'raw':' + '.join(c['raw'] for c in parts),'locator':' + '.join(c['locator'] for c in parts),'components':parts}
                 marker=(filing_year,note['document_id'],table['locator'])
                 local=rd_scope(table['context'])
                 tables[y][marker]={'cells':found,'scope':local or declared}
@@ -945,6 +976,57 @@ def operations(notes, statements, reports, totals_evidence, evidence, scope='CFS
     return data
 
 
+def home_market_candidates(note,year):
+    """Resolve a report's own segment-specific definition of '본국내'.
+    Do not translate it to Korea by default or invent export destinations."""
+    output={}
+    definition=clean(note['body'])
+    mapping=defaultdict(set)
+    for branch,country in re.findall(r'([가-힣A-Za-z0-9·]+?)(?:부문)?의본국내는([가-힣A-Za-z]+?)(?:을|를)뜻합니다?',definition):
+        mapping[branch].add(country)
+    # Natural-language definition may be joined with a conjunction.
+    for branch,country in re.findall(r'([가-힣A-Za-z0-9·]+?)(?:부문)?의본국내는([가-힣A-Za-z]+?)(?:을|를)뜻하며',definition):
+        mapping[branch].add(country)
+    if not mapping:return output
+    for table,grid,h,col,y,headers,unit in table_columns(note,year):
+        if not unit:continue
+        hs=[{account(r[i]) for r in grid[:h] if i<len(r)} for i in range(len(grid[0]))]
+        branch=next((i for i,a in enumerate(hs[:col]) if '사업부문' in a),None)
+        if branch is None or not any('매출유형' in a for a in hs[:col]):continue
+        leaves=defaultdict(list);segments={};by_branch=defaultdict(dict);total=None;invalid=False;expected=set()
+        for ri,row in enumerate(grid[h:],h):
+            if col>=len(row) or branch>=len(row):continue
+            b=account(row[branch]); labels=[account(v) for v in row[:col] if v.strip()]
+            if not labels:continue
+            marker=labels[-1]
+            if TOTAL.fullmatch(b):
+                if marker=='합계':total=note_cell(note,table,grid,ri,col,y,unit)
+                continue
+            if marker not in ('본국내','수출','합계','소계'):continue
+            cell=note_cell(note,table,grid,ri,col,y,unit,nil=True)
+            if cell is None:invalid=True;break
+            if marker in ('합계','소계'):
+                if b in segments:invalid=True;break
+                segments[b]=cell;continue
+            if marker in by_branch[b]:invalid=True;break
+            by_branch[b][marker]=cell
+            if marker=='본국내':
+                matches={a for k,values in mapping.items() if b==k or b+'부문'==k for a in values}
+                if len(matches)!=1:invalid=True;break
+                expected.add(b);label=next(iter(matches))
+            else:label='수출(국가 미확인)'
+            leaves[label].append(cell)
+        cells=[c for v in leaves.values() for c in v]
+        if invalid or not total or not expected or not cells or set(by_branch)!=set(segments) or expected!=set(segments):continue
+        if any(set(parts)!= {'본국내','수출'} or not close_amount(sum(c['value'] for c in parts.values()),segments[b]['value'],[segments[b],*parts.values()]) for b,parts in by_branch.items()):continue
+        if not close_amount(sum(c['value'] for c in cells),total['value'],[total,*cells]):continue
+        regions={k:v[0]|{'value':sum(c['value'] for c in v),'raw':' + '.join(c['raw'] for c in v),'locator':' + '.join(c['locator'] for c in v),'components':v} for k,v in leaves.items()}
+        output['geography',y,note['document_id'],table['locator'],'공시 사업부문별 본국내 정의 및 수출']={'revenue':regions|{'합계':total},'specificity':4}
+        if segments and expected==set(segments) and close_amount(sum(c['value'] for c in segments.values()),total['value'],[total,*segments.values()]):
+            output['segment',y,note['document_id'],table['locator'],'공시 사업부문별 매출']={'revenue':segments|{'합계':total},'specificity':4}
+    return output
+
+
 def business_report_candidates(notes, year):
     """Explicit sales tables in II. 사업의 내용, including merged domestic/export rows.
 
@@ -954,6 +1036,7 @@ def business_report_candidates(notes, year):
     candidates={}
     for note in notes:
         candidates.update(structured_report_candidates(note,year))
+        candidates.update(home_market_candidates(note,year))
         for t in note['tables']:
             if t.get('layout'):continue
             grid=t.get('expanded_rows') or t['rows']

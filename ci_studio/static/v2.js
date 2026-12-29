@@ -167,7 +167,10 @@ function v2Production(data){
   cards.push(v2Card(names.get(k)+' 가동률·생산능력',labels,metrics.map(m=>({name:m.metric,unit:m.unit,values:years.map(y=>get(y,k,m.metric,m.unit))})),'bar',basis));
  }
  const raw=years.flatMap(y=>(y.production||[]).map(r=>[esc(y.year),esc(r.branch),esc(r.product),esc(r.site||'—'),esc(r.metric),esc(v2Amount(r.value,r.unit)),r.calculated!=null&&r.metric==='가동률'?esc(v2Amount(r.calculated,'%')):'—',esc(r.method||'공시'),esc(r.report_scope==='CFS'?'연결':r.report_scope==='OFS'?'별도':'미명시'),esc(r.status||r.basis),v2Evidence(r,data)]));
- return (cards.length?'<div class="v2-grid">'+cards.join('')+'</div>':empty('생산·가동률 공시 미확인',''))+
+ const qualitative=years.flatMap(y=>(y.qualitative||[]).map(q=>[esc(y.year),esc(q.text),sourceBtn(q.document_id)]));
+ const missing=data.production_basis?.includes('처리 오류')?'파싱 실패':years.some(y=>y.collected)?'원문 확인 · 정량 가동률 미확인':'원문 미확보';
+ return (cards.length?'<div class="v2-grid">'+cards.join('')+'</div>':empty(qualitative.length?'외주·위탁 생산 등 정성 공시 확인':missing,'자체 생산능력 및 가동률 수치는 확인된 경우에만 표시합니다.'))+
+ (qualitative.length?panel('생산 방식 · 공시 원문',table(['기간','공시 내용','근거'],qualitative,true)):'')+
  panel('생산 공시 데이터 · '+(data.production_basis||'연간'),table(['기준기간','사업부문','품목','사업소','지표','수치','검산 가동률','구분','공시 범위','확인 상태','근거'],raw,true));
 }
 
@@ -527,6 +530,7 @@ function v2ActivityRows(kind,entry){
  if(tracks.length)return tracks.map(r=>({
    label:tracks.length>1?({financial:'재무제표',market:'거래시세',catalog:'기업 고유번호'}[r.track]||label):label,
    text:[r.period,r.label].filter(Boolean).join(' · '),
+   history:Array.isArray(r.history)?r.history.slice(-3).map(x=>[x.period,x.label].filter(Boolean).join(' · ')):[],
    state:/대기 중|처리 종료/.test(r.label)?'waiting':'running'
  }));
  return [{label,text:status==='starting'?'수집 요청·저장 자료 확인 중':'서버 작업 상태 확인 중',state:status==='starting'?'waiting':'running'}];

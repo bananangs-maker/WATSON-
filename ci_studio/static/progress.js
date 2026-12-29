@@ -21,7 +21,13 @@
       const li=document.createElement('li');li.dataset.activityState=row.state||'running';
       const dot=document.createElement('span');dot.className='activity-dot';dot.setAttribute('aria-hidden','true');
       const body=document.createElement('div'),label=document.createElement('b'),text=document.createElement('span');
-      label.textContent=row.label;text.textContent=row.text;body.append(label,text);li.append(dot,body);list.append(li);
+      label.textContent=row.label;text.textContent=row.text;body.append(label,text);
+      if(Array.isArray(row.history)&&row.history.length){
+        const history=document.createElement('div');history.className='engine-history';
+        for(const value of row.history.slice(-3)){const item=document.createElement('small');item.textContent=value;history.append(item)}
+        body.append(history)
+      }
+      li.append(dot,body);list.append(li);
     }
   }
   function activityRows(t){return t.status==='running'?(t.activity||[{label:'요청 처리',text:'확인된 응답을 기다리는 중',state:'running'}]):[]}

@@ -65,6 +65,31 @@ class PatentTests(unittest.TestCase):
         with patch.object(p,'request',AsyncMock(return_value=([row],1))):asyncio.run(p.collect(self.ctx,self.c))
         p.save_aliases('a',p.AliasesIn(aliases=['예시 전 상호']))
         result=self.summary();self.assertTrue(result['aliases_changed']);self.assertFalse(result['complete'])
+    def test_official_legal_name_is_used_when_short_name_differs(self):
+        # Legal spelling came from official company metadata in this fixture,
+        # not from an issuer-specific mapping rule.
+        c={**self.c,'name':'SK하이닉스'}
+        row=p.parse(xml(item(applicant='에스케이하이닉스 주식회사'),1))[0][0]
+        async def request(client,name,*args):
+            return ([row],1) if name=='에스케이하이닉스 주식회사' else ([],0)
+        profile={'status':'000','corp_code':c['corp_code'],'corp_name':'에스케이하이닉스 주식회사','corp_name_eng':'SK hynix Inc.','stock_name':'SK하이닉스'}
+        with patch.dict(os.environ,{'DART_API_KEY':'fixture'}),patch('ci_studio.dart.DartClient.request',AsyncMock(return_value=profile)),patch.object(p,'request',AsyncMock(side_effect=request)):
+            result=asyncio.run(p.collect(self.ctx,c))
+            self.assertEqual(result['collected'],1)
+            out=p.summarize(c,2021,2025,'2026-12-28',p.rule_list())
+            self.assertEqual(out['known_count'],1)
+            self.assertEqual(out['ipc_top'][0]['code'],'B01D')
+
+    def test_nonmatching_search_and_incomplete_zero_are_not_patent_absence(self):
+        row=p.parse(xml(item(applicant='다른회사'),1))[0][0]
+        with patch.object(p,'request',AsyncMock(return_value=([row],1))):
+            result=asyncio.run(p.collect(self.ctx,self.c))
+        self.assertTrue(result['errors'])
+        self.assertIsNone(self.summary()['known_count'])
+        public_data.setting_set(p.snapshot_key('a',2021,2025),{'collected_at':db.now(),'names':p.applicant_names(self.c),'rows':[],'complete':False})
+        self.assertIsNone(self.summary()['known_count'])
+        self.assertTrue(all(r['known'] is None for r in self.summary()['annual']))
+
     def test_rules_change_reclassifies_existing_data_without_network(self):
         row=p.parse(xml(item(),1))[0][0]
         with patch.object(p,'request',AsyncMock(return_value=([row],1))):asyncio.run(p.collect(self.ctx,self.c))

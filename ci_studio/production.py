@@ -261,11 +261,19 @@ def series(cid,as_of,year,quarter,period,scope,start_year,demo=False):
             for q in ([4] if period=='annual' else range(1,5)):
                 if (y,q)>(year,endq) or period_end(y,q)>as_of:continue
                 doc=snapshots.get((y,q))
-                values=[]
+                values=[];qualitative=[]
                 if doc:
                     body=conn.execute('SELECT content FROM documents WHERE id=?',(doc['id'],)).fetchone()[0]
-                    values=extract(read_source(doc|{'content':body},scope),y,q,scope,evidence)
+                    notes=read_source(doc|{'content':body},scope)
+                    values=extract(notes,y,q,scope,evidence)
+                    # Preserve explicitly disclosed manufacturing method as a
+                    # qualitative fact; it cannot stand in for a capacity number.
+                    if not values:
+                        for note in notes:
+                            for line in note['body'].splitlines():
+                                if 12<=len(line)<=1500 and re.search(r'외주\s*생산|위탁\s*생산|자체.{0,30}생산.{0,16}(?:없|하지않|하지 않)',line):
+                                    qualitative.append({'text':line,'document_id':doc['id'],'locator':note['locator']})
                     del body
                 points.append({'year':str(y) if period=='annual' else f'{y}.{q*3:02d}',
-                    'date':str(period_end(y,q)),'quarter':q,'production':values,'collected':bool(doc)})
+                    'date':str(period_end(y,q)),'quarter':q,'production':values,'collected':bool(doc),'qualitative':qualitative[:6]})
     return {'points':points,'evidence':evidence,'basis':'연간 공시 기준' if period=='annual' else '각 정기보고서 공시 기간 기준 (누적·개별 기간 원문 기준)'}

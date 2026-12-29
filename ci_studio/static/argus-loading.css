@@ -83,3 +83,11 @@
 .argus-inline-loading{padding:20px 12px;box-sizing:border-box}
 @media(max-width:760px){.engine-activity-heading{padding:9px 11px}.engine-activity ul{padding:3px 11px}}
 @media(prefers-reduced-motion:reduce){.engine-signal::before,.engine-activity li[data-activity-state=running] .activity-dot{animation:none}}
+
+/* Show actual previous stages as a bounded trace, never simulated progress. */
+.engine-activity li[data-activity-state=running]>div>span{color:var(--argus-reading-text);font-weight:550;animation:engine-stage-in .24s ease-out}
+.engine-history{display:grid;gap:3px;margin:3px 0 0;padding:3px 0 1px 8px;border-left:1px solid var(--argus-reading-border)}
+.engine-history small{display:block;font-size:10px;line-height:1.4;color:var(--argus-reading-muted);overflow-wrap:anywhere}
+.engine-history small::before{content:"↳ ";opacity:.65}
+@keyframes engine-stage-in{from{opacity:.35;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.engine-activity li[data-activity-state=running]>div>span{animation:none}}

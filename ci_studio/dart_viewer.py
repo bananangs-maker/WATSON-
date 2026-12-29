@@ -77,6 +77,39 @@ def table_text(element):
     return ' '.join(' '.join(element.itertext()).split())
 
 
+ABSENCE = re.compile(r'(?:해당\s*사항|해당\s*내용|작성\s*대상)(?:\s*이|\s*은|\s*가)?\s*(?:없습니다|없음|없으므로|아닙니다|아님)')
+
+def statement_absent(content):
+    """Only accept an explicit absence notice in a statement section, not a
+    missing attachment, a table of zeros, or an unrelated footnote."""
+    root=html.fromstring(content,parser=html.HTMLParser(no_network=True))
+    for node in root.xpath('//script|//style|//noscript'):
+        node.drop_tree()
+    for table in root.xpath('//table'):
+        grid,_=expand_table(table)
+        if any(len(row)>1 and any(number(cell) is not None for cell in row[1:]) for row in grid):
+            return False
+    body=table_text(root)
+    return len(body)<=650 and bool(ABSENCE.search(body))
+
+def statement_has_amounts(content):
+    root=html.fromstring(content,parser=html.HTMLParser(no_network=True))
+    if statement_absent(content):return False
+    for table in root.xpath('//table'):
+        grid,_=expand_table(table)
+        if len(grid)>=2 and any(len(row)>1 and any(number(cell) is not None for cell in row[1:]) for row in grid):
+            return True
+    return False
+
+def statement_foreign_currencies(content):
+    """Identify expressly foreign monetary units, not currencies mentioned in
+    narrative. This is diagnostic only; never reinterpret them as won."""
+    root=html.fromstring(content,parser=html.HTMLParser(no_network=True))
+    for node in root.xpath('//script|//style|//noscript'):
+        node.drop_tree()
+    return sorted(set(re.findall(r'단위\s*[:：]\s*(USD|EUR|JPY|CNY|HKD|GBP|SGD|TWD|CAD|AUD|미국달러|미화|달러|유로|엔화|위안)(?=\b|\s|[)（(])',table_text(root),re.I)))
+
+
 def annual_cash_flow(content, year, scope):
     """Read current-year cash flows from a DART cash-flow TOC section."""
     root=html.fromstring(content,parser=html.HTMLParser(no_network=True))

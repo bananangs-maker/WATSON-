@@ -770,7 +770,7 @@ async def _collect_range(payload,job_id,client):
                 except (DartError,ValueError):r['business']={'document_ids':[], 'gaps':['사업보고서 원문 절 수집 실패']}
             coverage=await asyncio.to_thread(client.period_coverage,*coverage_args)
             status=r['status']
-            reason={'no_data':'공개 기준일까지 공시 미확인','scope_mismatch':'연결·별도 범위 불일치',
+            reason={'no_data':'공개 기준일까지 공시 미확인','not_applicable':'원문에 작성 대상 아님 명시','currency_unverified':'외화 환산 기준 검증 보류','source_error':'원문 수집 실패','parse_error':'원문 확보 · 파싱 및 검증 실패','scope_mismatch':'연결·별도 범위 불일치',
                     'after_cutoff':'기준일 이전 공시 버전 미확보','revision_pending':'정정공시 재무 수치 미확보'}.get(status)
             if payload.recheck:
                 before=previous['receipt']

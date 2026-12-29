@@ -6,11 +6,11 @@ function patentPeerIds(){
  return (patentPeersByCompany.get(state.company)||[]).filter(id=>known.has(id)&&id!==state.company).slice(0,4);
 }
 function patentCount(company,value){
- if(value==null)return '미확인';
+ if(value==null||(!company.complete&&value===0))return '미확인';
  return (company.complete?'':'≥ ')+num(value,0)+'건';
 }
 function patentStatus(c){
- return !c.has_snapshot?'미수집':c.aliases_changed?'별칭 변경 · 수집 필요':c.complete?'조회 완료':'부분 조회';
+ return !c.has_snapshot?(c.last_error?'수집·검증 실패':'미수집·재확인 필요'):c.aliases_changed?'별칭 변경 · 수집 필요':c.complete?'조회 완료':'부분 조회';
 }
 function patentPeerPanel(data){
  const selected=new Set(patentPeerIds()),companies=(state.companies||[]).filter(c=>c.id!==state.company);
@@ -43,10 +43,12 @@ function patentPanel(data,tab='기술 개요'){
  const note='국내 공개·등록공보에서 출원인이 일치한 특허만 집계합니다. 동명 법인 가능성, 미공개 출원과 공개 시차가 있어 실제 출원 전량·기술력·양산 여부를 확정하지 않습니다.';
  const info='<p class="small muted">'+esc(period)+' · '+esc(patentStatus(c))+'</p>'+
   (!data.configured?'<p role="status">KIPRIS 키 미설정</p>':'')+
+  (!c.complete&&c.has_snapshot?'<p class="small muted">부분 조회: 확인 건수는 하한이며 연도별 0건이나 기술 변화 없음으로 판정하지 않습니다.</p>':'')+
   (c.last_error?'<p role="status">'+esc((c.has_snapshot?'기존 자료 유지 · ':'')+c.last_error)+'</p>':'');
  const basis='<p class="small muted">'+esc(note)+'</p>'+
   (c.unknown_public_date?'<p class="small muted">공개일 미확인 '+esc(c.unknown_public_date)+'건은 기간 집계에서 제외했습니다.</p>':'')+
-  '<p class="small muted">출원인 검색: '+esc(c.names.join(' / '))+'</p>';
+  '<p class="small muted">출원인 검색: '+esc(c.names.join(' / '))+'</p>'+
+  (c.query_totals&&Object.keys(c.query_totals).length?'<p class="small muted">API 응답 전체건수(검색어별 중복 가능): '+esc(Object.entries(c.query_totals).map(([k,n])=>k+' '+num(n,0)+'건').join(' / '))+' · 실제 처리 원시 행 '+esc(c.raw_count??'미확인')+'건</p>':'');
  if(tab==='기술 분야·비교')return patentPeerPanel(data)+patentHeatmap(data);
  if(tab==='특허 목록')return panel('공개 특허 목록', '<div class="panel-body">'+info+patentDocumentCards(c)+'</div>',action);
  let html=info;
@@ -59,8 +61,7 @@ function patentPanel(data,tab='기술 개요'){
   const statusRows=Object.entries(c.statuses||{}).sort((a,b)=>b[1]-a[1]);
   html+='<div class="v2-grid">'+v2Card('조회 시점의 권리 상태',statusRows.map(([k])=>k),[{name:'확인 건수',unit:'건',values:statusRows.map(([,v])=>v)}],'bar','기관 조회 시점 원문 상태이며 과거 특정 시점의 권리 유효성을 복원한 자료가 아닙니다. 부분 조회 건수는 하한입니다.')+'</div>';
  }
- if(c.signals?.length)html+=panel('새로운 기술 분야 관측',table(['기술 분야','이전 3개년','최근 2개년','관측 내용'],c.signals.map(r=>[r.category,r.earlier,r.recent,r.reason]))+'<p class="small muted">이전 구간에 관측되지 않고 최근 2건 이상 확인된 분야만 표시합니다. 실제 신규 사업 시작을 뜻하지 않습니다.</p>');
- else html+=panel('기술 변화 신호',empty('확인된 신규 관측 신호 없음','5개년 전체 조회가 완료된 경우만 비교합니다.'));
+ if(c.ipc_top?.length)html+='<div class="v2-grid">'+v2Card('주요 기술 분야 (IPC)',c.ipc_top.map(r=>r.code),[{name:'확인 출원',unit:'건',values:c.ipc_top.map(r=>r.count)}],'bar',(c.complete?'공개 확인 집합':'부분 조회 표본 · 전체 구성비 아님')+' · 분류 확인 '+c.ipc_covered+'건 · 출원당 대표 IPC 1개')+'</div>';
  if(data.rd_cost?.some(r=>r.value!=null))html+='<div class="v2-grid">'+v2Card('저장된 공시 연구개발비',data.rd_cost.map(r=>String(r.year)),[{name:'연구개발비 '+(data.rd_scope==='CFS'?'연결':'별도'),unit:'억원',values:data.rd_cost.map(r=>r.value==null?null:r.value/1e8)}],'line','기존 저장 재무자료만 사용합니다. 특허 출원과 비용의 인과관계를 의미하지 않습니다.')+'</div>';
  html+=uiDeferred('수집 범위 및 분류 기준','<div class="panel-body">'+basis+action+'</div>');
  return html;

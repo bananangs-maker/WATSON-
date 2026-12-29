@@ -89,7 +89,15 @@ function peopleCounts(period){
  if(!period)return {};
  const group=sex=>{const rows=period.rows.filter(r=>String(r.sexdstn||'').trim().replace(/성$/,'')===sex),totals=rows.filter(r=>/^(합계|전체|계)$/.test(String(r.fo_bbm).trim()));
  return totals.length===1?totals:totals.length>1?[]:new Set(rows.map(r=>r.fo_bbm)).size===rows.length?rows:[]};
- const sum=(sex,key)=>{const vals=group(sex).map(r=>v2RawNumber(r[key]));return vals.length&&vals.every(v=>v!=null&&v>=0)?vals.reduce((a,b)=>a+b,0):null};
+ const headValue=(r,key)=>{
+  const value=v2RawNumber(r[key]);if(value!=null)return value;
+  // A printed dash in a contract category is zero only when the stated
+  // employee total reconciles exactly with the other contract category.
+  if(!['rgllbr_co','cnttk_co'].includes(key)||!/^[-–—]$/.test(String(r[key]??'').trim()))return null;
+  const other=v2RawNumber(r[key==='rgllbr_co'?'cnttk_co':'rgllbr_co']),total=v2RawNumber(r.sm);
+  return total!=null&&other!=null&&total>=0&&total===other?0:null;
+ };
+ const sum=(sex,key)=>{const vals=group(sex).map(r=>headValue(r,key));return vals.length&&vals.every(v=>v!=null&&v>=0)?vals.reduce((a,b)=>a+b,0):null};
  const pair=key=>{const m=sum('남',key),f=sum('여',key);return m==null||f==null?null:m+f};
  const reported=(sex,key)=>{const rows=group(sex);return rows.length===1&&rows[0][key]!=null&&String(rows[0][key]).trim()!=='-'?String(rows[0][key]):null};
  return {male:sum('남','sm'),female:sum('여','sm'),total:pair('sm'),regular:pair('rgllbr_co'),temporary:pair('cnttk_co'),pay:pair('fyer_salary_totamt'),
@@ -105,7 +113,7 @@ function peopleEmployeeSummary(data,view,financial){
  const count=(branch,sex)=>{const rows=employeeBreakdown.filter(r=>r.fo_bbm===branch&&String(r.sexdstn||'').trim().replace(/성$/,'')===sex);return rows.length===1?v2RawNumber(rows[0].sm):null};
  const branchChart=branches.length?v2Card('사업부문별 직원 구성',branches,['남','여'].map(sex=>({name:sex,unit:'명',values:branches.map(b=>count(b,sex))})),'bar','사업부문·성별 공시 행이 유일할 때만 표시'):'';
  const charts=view==='pay'?'':'<div class="v2-grid">'+series('성별 구성',['남성','여성'],[n.male,n.female])+series('고용 형태',['정규직','기간제'],[n.regular,n.temporary])+branchChart+'</div>';
- const disclosed=view==='pay'?[['남성 공시 평균 급여',n.maleSalary??'미확인','API 원표시'],['여성 공시 평균 급여',n.femaleSalary??'미확인','API 원표시']]:[['남성 평균 근속',n.maleTenure??'미확인','공시 원표시'],['여성 평균 근속',n.femaleTenure??'미확인','공시 원표시']];
+ const disclosed=view==='pay'?[['남성 공시 평균 급여',n.maleSalary??'미확인','API 원표시'],['여성 공시 평균 급여',n.femaleSalary??'미확인','API 원표시']]:[['남성 평균 근속',n.maleTenure??(p.rows.some(r=>String(r.avrg_cnwk_sdytrn||'').trim()&&!/^[-–—]$/.test(String(r.avrg_cnwk_sdytrn).trim()))?'부문별 공시':'미확인'),'공시 원표시 · 성별 합계 없으면 평균 미산출'],['여성 평균 근속',n.femaleTenure??(p.rows.some(r=>String(r.avrg_cnwk_sdytrn||'').trim()&&!/^[-–—]$/.test(String(r.avrg_cnwk_sdytrn).trim()))?'부문별 공시':'미확인'),'공시 원표시 · 성별 합계 없으면 평균 미산출']];
  return uiPeriodCaption(p.date)+uiMetrics(metrics)+uiMetrics(disclosed)+charts;
 }
 function peopleRaw(data,keys){return uiDeferred('기간별 상세 공시 표',v2DisclosureCards(data,keys))}

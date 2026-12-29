@@ -57,3 +57,9 @@ test('technology sections reuse standard tabs, metrics, chart cards and separate
  const ux=vm.createContext({state:{route:'v2-patents'}});vm.runInContext(v2,ux);
  assert.deepEqual(Array.from(vm.runInContext("V2_TABS['v2-patents']",ux)),['기술 개요','기술 분야·비교','특허 목록']);
 });
+test('partial zero cannot be presented as absence and low-value signal is gone',()=>{
+ assert.equal(js('patentCount({complete:false},0)'),'미확인');
+ ctx.uiDeferred=(t,b)=>t+b;ctx.data={company:{...company,ipc_top:[{code:'H01L',count:300}],ipc_covered:300},peers:[],rules:[],configured:true,start_year:2021,year:2025,as_of:'2026-12-28'};
+ const html=js("patentPanel(data,'기술 개요')");
+ assert.match(html,/주요 기술 분야 \(IPC\)/);assert.doesNotMatch(html,/기술 변화 신호/);
+});

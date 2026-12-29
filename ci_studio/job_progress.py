@@ -40,8 +40,19 @@ def step(track_name, label, *, period=None, replace=False):
             activity.clear()
         if track_name != 'operation':
             activity.pop('operation', None)
-        activity[track_name] = {'track': track_name, 'label': label,
-                                **({'period': str(period)} if period is not None else {})}
+        row = {'track': track_name, 'label': label,
+               **({'period': str(period)} if period is not None else {})}
+        old=activity.get(track_name)
+        if old and (old['label'],old.get('period'))==(row['label'],row.get('period')):return
+        if old:
+            row['history']=[*old.get('history',[]),{key:old[key] for key in ('label','period') if key in old}][-3:]
+        activity[track_name]=row
+
+def detail(label, *, period=None, tracks=('financial','business','narrative','deep','market','production','debt')):
+    for name in tracks:
+        if has_track(name):
+            step(name,label,period=period)
+            return
 
 
 def has_track(track_name):
@@ -55,4 +66,4 @@ def has_track(track_name):
 
 def snapshot(job_id):
     with _lock:
-        return [dict(row) for row in _active.get(job_id, {}).values()]
+        return [dict(row)|({'history':[dict(item) for item in row['history']]} if 'history' in row else {}) for row in _active.get(job_id, {}).values()]

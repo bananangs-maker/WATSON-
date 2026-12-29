@@ -19,7 +19,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.15-structured'
+VERSION='filings-2.16-portability'
 # Bounded striped locks prevent duplicate expensive parsing on simultaneous reads.
 _BUILD_LOCKS=tuple(threading.Lock() for _ in range(64))
 
