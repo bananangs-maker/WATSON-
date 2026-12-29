@@ -53,5 +53,5 @@
 [data-theme=dark] .deep-sweep > .panel-header::after,[data-theme=dark] .deep-optional > .panel-header::after{
  background-image:linear-gradient(90deg,transparent 0%,rgba(58,108,243,.1) 14%,rgba(74,138,255,.7) 76%,#649bff 93%,#b0d9ff 98%,transparent 100%);
 }
-@keyframes argos-divider-sweep{0%,78%{background-position:-30% 0;opacity:0}79%{opacity:1}94%{background-position:130% 0;opacity:1}95%,100%{background-position:130% 0;opacity:0}}
+@keyframes argos-divider-sweep{0%,81%{background-position:-30% 0;opacity:0}82%{opacity:1}94%{background-position:130% 0;opacity:1}95%,100%{background-position:130% 0;opacity:0}}
 @media(prefers-reduced-motion:reduce){.deep-sweep > .panel-header::after,.deep-optional > .panel-header::after{animation:none;display:none}}
