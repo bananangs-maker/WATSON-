@@ -1,0 +1,48 @@
+/* Compact checkpoint status in the shared header. */
+.top-actions .storage-live {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 7px;
+  min-height: 32px;
+  padding: 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--soft-text, var(--muted));
+  font-size: .75rem;
+  line-height: 1.2;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.top-actions .storage-live[hidden] { display: none; }
+.storage-live-name { color: var(--ink); font-weight: 600; }
+[data-theme=dark] .storage-live-name { color: var(--text, #e2e7ef); }
+.storage-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 8px;
+}
+.storage-live[data-status=live] { color: #15745e; }
+.storage-live[data-status=saving] { color: #2868ba; }
+.storage-live[data-status=warning] { color: #9a6509; }
+[data-theme=dark] .storage-live[data-status=live] { color: #53d4a0; }
+[data-theme=dark] .storage-live[data-status=saving] { color: #81adff; }
+[data-theme=dark] .storage-live[data-status=warning] { color: #f3c271; }
+.storage-live[data-status=live] .storage-live-dot,
+.storage-live[data-status=saving] .storage-live-dot {
+  animation: storage-live-pulse 1.8s ease-in-out infinite;
+}
+@keyframes storage-live-pulse {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 currentColor; }
+  50% { opacity: .4; box-shadow: 0 0 0 3px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .storage-live-dot { animation: none !important; }
+}
+@media (max-width: 760px) {
+  .top-actions .storage-live { padding-inline: 6px; gap: 5px; }
+}
