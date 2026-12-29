@@ -361,7 +361,7 @@ function businessYear(group, year) {
  const growth = new Map((bridge?.effects || []).map(item => [item.name, item]));
  const rows = point.rows.map(row => [
   esc(row.name), detailPoint(row.revenue, year + '년 ' + row.name + ' 매출'),
-  row.share == null ? '—' : esc(num(row.share, 1) + '%'), detailPoint(row.profit, year + '년 ' + row.name + ' 영업손익'),
+  (row.share ?? row.contribution_share) == null ? '—' : esc(num(row.share ?? row.contribution_share, 1) + '%'), detailPoint(row.profit, year + '년 ' + row.name + ' 영업손익'),
   row.margin == null ? '—' : esc(num(row.margin, 1) + '%'),
   detailPoint(growth.get(row.name), row.name + ' 매출 전년 대비 증감')
  ]);
@@ -371,7 +371,7 @@ function businessYear(group, year) {
   ? '전년 대비 증감은 같은 공시에 실린 비교표 기준입니다. 시계열에 표시한 분류와 다를 수 있습니다.'
   : bridge ? '전년 대비 증감은 같은 공시의 당기와 전기를 대조한 금액입니다.' : '같은 분류로 검증된 전기 공시 수치가 확보되면 증감액을 표시합니다.';
  return `<p class="small"><strong>${esc(point.basis)}</strong> · ${esc(point.status)}</p>` +
-  table(['항목 (금액 억원)','매출액','매출 비중','영업손익','영업이익률','전년 대비 매출 증감'], rows, true) +
+  table(['항목 (금액 억원)','매출액',point.rows.some(r=>r.contribution_share!=null)?'연결 매출 대비 (조정 포함)':'매출 비중','영업손익','영업이익률','전년 대비 매출 증감'], rows, true) +
   `<p class="small muted">${esc(alignment)}</p>`;
 }
 
@@ -453,9 +453,10 @@ function filingOperations(data) {
  const latest = rows.findLast(item => item.collected);
  if (!latest) return panel('생산·연구개발', '<p class="panel-body muted">분석 기간의 사업보고서에서 생산설비·연구개발 절이 확보되면 표시합니다. 감사보고서만 공개된 기업은 사업보고서 자료 범위가 다를 수 있습니다.</p>');
  const rd = Object.entries(data.rd_labels).map(([key, label]) => [esc(label), ...rows.map(item =>
-  detailPoint(item.rd[key], item.year + '년 ' + label, key === 'rd_ratio' ? '%' : '억원'))]);
+  detailPoint(key==='rd_ratio'&&!item.rd_ratio_verified?null:item.rd[key], item.year + '년 ' + label, key === 'rd_ratio' ? '%' : '억원'))]);
  return panel('생산·연구개발', `<div class="panel-body">
   ${table(['연구개발 (금액 억원)', ...rows.map(item => item.year)], rd, true)}
+  ${rows.some(item=>item.rd_status&&!item.rd_ratio_verified)?'<p class="small muted">동일한 재무제표 매출액과 대조되지 않은 연구개발비율은 표시하지 않습니다. 금액의 법인·집계 범위는 공시 근거를 확인하십시오.</p>':''}
   ${rows.some(item=>item.rd_ratio_scope&&item.rd_ratio_scope!==data.scope)?'<p class="small muted">일부 공시의 연구개발비율은 선택한 재무 범위와 기준이 다릅니다. 비교 화면에서는 해당 연도의 공시 기준을 표시합니다.</p>':''}
   ${annualPicker('operations-year','생산 공시 기준연도',rows.map(item => item.year),latest.year)}
   <div id="operations-detail">${operationYear(latest)}</div>
@@ -467,7 +468,7 @@ function operationYear(item) {
  const sources = item.sources.map(sourceBtn).join(' ');
  return `<p class="small muted">${item.year}년 · 사업보고서 표시 기준. 생산량 기준 가동률과 시간 기준 가동률은 산식이 다릅니다.</p>` +
   table(['부문','품목','항목','측정 기준','수치'], item.production.map(row => [
-   esc(row.branch), esc(row.product), esc(row.metric), esc(row.basis), detailPoint(row, row.product + ' ' + row.metric, row.unit)
+   esc(row.branch), esc([row.product,row.site].filter(Boolean).join(' · ')), esc(row.metric), esc(row.basis), detailPoint(row, row.product + ' ' + row.metric, row.unit)
   ]), true) +
   `<p class="small">${sources || '해당 연도 사업보고서 절 미확보'}</p>`;
 }
@@ -482,7 +483,7 @@ function compareOperatingSection(all) {
    year?.rd_ratio_verified ? point('rd_ratio','%') : '<span class="muted">기준 미확인</span>'];
  });
  const output = all.flatMap(({company,data}) => (data.operations?.find(item => item.year === data.year)?.production || [])
-  .map(row => [esc(company.name), esc(row.branch), esc(row.product), esc(row.metric), esc(row.basis),
+  .map(row => [esc(company.name), esc(row.branch), esc([row.product,row.site].filter(Boolean).join(' · ')), esc(row.metric), esc(row.basis),
    detailPoint(row, company.name + ' ' + row.product, row.unit, company.id)]));
  const scope = all[0].data.scope === 'CFS' ? '연결' : '별도';
  return `<p class="small">${all[0].data.year}년 연간 · ${scope}</p>` + table(['기업', ...labels], rows, true) +

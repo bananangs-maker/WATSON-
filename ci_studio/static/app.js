@@ -60,7 +60,7 @@ async function api(path,body,method){
 
 function toast(text){$('#toast').textContent=text;$('#toast').classList.remove('hidden');clearTimeout(state.toastTimer);state.toastTimer=setTimeout(()=>$('#toast').classList.add('hidden'),4500)}
 function heading(title,sub,buttons=''){return `<div class="heading"><div><h1>${esc(title)}</h1>${sub?'<p class="heading-context">'+esc(sub)+'</p>':''}</div><div class="heading-actions">${buttons}</div></div>`}
-function panel(title,body,action=''){return `<section class="panel"><div class="panel-header"><h2>${esc(title)}</h2>${action}</div>${body}</section>`}
+function panel(title,body,action=''){return `<section class="panel${title==='심층 원인 분석'?' deep-sweep':''}"><div class="panel-header"><h2>${esc(title)}</h2>${action}</div>${body}</section>`}
 function empty(title,text,btn=''){return `<div class="empty"><strong>${esc(title)}</strong>${text?'<p>'+esc(text)+'</p>':''}${btn}</div>`}
 function badge(text,color=''){return `<span class="pill ${color}">${esc(text)}</span>`}
 function num(v,d=1){return v===null||v===undefined?'미확인':Number(v).toLocaleString('ko-KR',{maximumFractionDigits:d})}

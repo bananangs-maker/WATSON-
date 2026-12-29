@@ -128,6 +128,41 @@ def maturity_tables(notes,origin):
             found.append({'title':note['title'],'basis':('계약상 현금흐름' if contract else '원금 일정' if principal else '현금흐름/장부 기준 미확인')+(' · 기준일 미확인' if period_unknown else ''),'source_id':note['document_id'],'url':note['url'],'locator':t['locator'],'rows':rows,'aggregate':whole,'complete':bool(whole)})
     return found
 
+def bond_maturity_tables(notes,origin):
+    """Issuer-only outstanding corporate-bond maturity buckets.
+    They are original principal ranges, not the total contractual liabilities."""
+    result=[]
+    for note in notes:
+        for t in note['tables']:
+            context=clean(note['title']+' '+t.get('context',''))
+            if '회사채미상환잔액' not in context and '회사채미상환잔액' not in clean(note['title']):continue
+            # Require the issuer heading, not just a report filed by the parent.
+            if not re.search(r'지배회사|당사|발행회사',context) or re.search(r'종속회사|종속기업',context):continue
+            grid=t.get('expanded_rows') or t['rows']
+            if not grid or t.get('layout'):continue
+            units=MONEY_UNIT.findall(t.get('context',''))
+            if not units or current_marker(t.get('context',''),origin) is not True:continue
+            h=t.get('header_rows') or next((i for i,r in enumerate(grid) if i and any(number(v) is not None for v in r[1:])),0)
+            if not 0<h<len(grid):continue
+            heads=grid[h-1];bands=[(c,a,interval(a,origin)) for c,a in enumerate(heads) if interval(a,origin)]
+            total_col=next((c for c,a in enumerate(heads) if TOTAL.fullmatch(account(a))),None)
+            if not bands or total_col is None:continue
+            matched=[]
+            for i,r in enumerate(grid[h:],h):
+                if total_col>=len(r) or not any(TOTAL.fullmatch(account(x)) for x in r[:bands[0][0]]):continue
+                total=note_cell(note,t,grid,i,total_col,origin.year,units[-1],nil=True)
+                cells=[note_cell(note,t,grid,i,c,origin.year,units[-1],nil=True) if c<len(r) else None for c,_,_ in bands]
+                if not total or not all(c is not None and c['value']>=0 for c in cells) or not close_amount(sum(c['value'] for c in cells),total['value'],[total,*cells]):continue
+                matched.append({'name':'지배회사 회사채 미상환 잔액','is_total':True,'reconciled':True,'bands':[
+                    {'label':label,'start':str(iv[0]),'end':str(iv[1]) if iv[1] else None,'amount':cell['value'],
+                     'source_id':cell['document_id'],'locator':cell['locator'],'raw':cell['raw'],'unit':units[-1]}
+                    for (_,label,iv),cell in zip(bands,cells)]})
+            if len(matched)==1:
+                result.append({'title':note['title'],'basis':'공시 회사채 잔존 원금 · 전체 금융부채 아님','source_id':note['document_id'],
+                   'url':note['url'],'locator':t['locator'],'rows':matched,'aggregate':None,'complete':False})
+    return result
+
+
 def note_view(cid,cutoff,cash,inventory,demo=False):
     origin=cash.get('date')
     if not origin or demo:return {'reference_date':origin,'tables':[],'horizons':[],'status':'재무 기준일 또는 공시 원문 미확인'}
@@ -144,6 +179,18 @@ def note_view(cid,cutoff,cash,inventory,demo=False):
     with db.connection() as conn:
         notes,_=read_receipt(conn,selected,receipt,int(origin[:4]),'OFS')
     tables=maturity_tables(notes,date.fromisoformat(origin))
+    # Principal maturity buckets are separately shown even when aggregate
+    # undiscounted cash flows cannot be computed. Never add to dated bonds.
+    from .parsing import parse_notes
+    inventory_docs=[d for d in all_docs if d['provider']=='DART 미상환 사채 원문' and d['reference_date']==origin and d['external_id'].split(':')[0]==receipt]
+    for d in inventory_docs[-1:]:
+        with db.connection() as conn:
+            body=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()
+        if body:
+            try:
+                n=[v|{'document_id':d['id'],'receipt':receipt,'url':d['url']} for v in parse_notes(body[0],'OFS')]
+                tables+=bond_maturity_tables(n,date.fromisoformat(origin))
+            except (ValueError,TypeError):pass
     totals=[t['aggregate'] for t in tables if t['complete']]
     # If more than one different total exists, avoid choosing an arbitrary scope.
     signatures={tuple((b['start'],b['end'],b['amount']) for b in r['bands']) for r in totals}

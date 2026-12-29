@@ -126,25 +126,26 @@ function v2BusinessGroup(data,key){
  let years=group.years,latest=years.findLast(y=>y.rows.length)||years.at(-1);if(!latest)return empty('수치 미확인','');
  let names=[...new Set(years.flatMap(y=>y.rows.map(r=>r.name)))],labels=years.map(y=>String(y.year));
  if(v2State.category&&names.includes(v2State.category))names=names.filter(n=>n===v2State.category);
- const lines=field=>names.map(n=>({name:n,unit:field==='share'?'%':'억원',breaks:years.map(y=>!y.joined),values:years.map(y=>{let r=y.rows.find(x=>x.name===n),v=field==='share'?r?.share:r?.revenue?.value;return v==null?null:field==='share'?v:v/1e8})}));
- const latestRows=latest.rows.filter(r=>names.includes(r.name));const share=latestRows.map(r=>r.share),amount=latestRows.map(r=>r.revenue?.value==null?null:r.revenue.value/1e8);
+ const signed=latest.rows.some(r=>r.contribution_share!=null),shareValue=r=>signed?r?.contribution_share:r?.share;
+ const lines=field=>names.map(n=>({name:n,unit:field==='share'?'%':'억원',breaks:years.map(y=>!y.joined),values:years.map(y=>{let r=y.rows.find(x=>x.name===n),v=field==='share'?shareValue(r):r?.revenue?.value;return v==null?null:field==='share'?v:v/1e8})}));
+ const latestRows=latest.rows.filter(r=>names.includes(r.name));const share=latestRows.map(shareValue),amount=latestRows.map(r=>r.revenue?.value==null?null:r.revenue.value/1e8);
  if(!names.length)return empty('사업별 수치 미확인',latest.status||'공시 표와 재무 매출 합계 검증 필요');
  const title=group.label,proof='<p>'+esc(latest.basis||'')+' · '+esc(latest.status||'')+'</p>'+v2Evidence(latest.total,data);
- const pie=share.every(v=>v!=null)&&share.length&&Math.abs(share.reduce((a,b)=>a+b,0)-100)<.01?v2Card(title+' 매출액 비중 ('+latest.year+')',latestRows.map(r=>r.name),[{name:'구성비',unit:'%',values:share}],'pie',proof):'<section class="v2-card"><div class="v2-card-head"><h3>'+esc(title)+' 매출액 비중</h3></div>'+empty('구성비 미확인','')+'</section>';
+ const pie=signed?v2Card(title+' 연결 매출 대비 기여 ('+latest.year+')',latestRows.map(r=>r.name),[{name:'기여 비율',unit:'%',values:share}],'bar','내부거래 제거 전 매출과 조정의 연결 매출 대비 비율입니다. '+proof):share.every(v=>v!=null)&&share.length&&Math.abs(share.reduce((a,b)=>a+b,0)-100)<.01?v2Card(title+' 매출액 비중 ('+latest.year+')',latestRows.map(r=>r.name),[{name:'구성비',unit:'%',values:share}],'pie',proof):'<section class="v2-card"><div class="v2-card-head"><h3>'+esc(title)+' 매출액 비중</h3></div>'+empty('구성비 미확인','')+'</section>';
  const series=lines('revenue'),shares=lines('share');
  return '<div class="v2-controls v2-category"><label>분류 <select id="v2-category"><option value="">전체</option>'+[...new Set(years.flatMap(y=>y.rows.map(r=>r.name)))].map(n=>'<option '+(v2State.category===n?'selected':'')+'>'+esc(n)+'</option>').join('')+'</select></label><button data-v2="category">적용</button></div><div class="v2-grid">'+pie+
  v2Card(title+' 매출액 ('+latest.year+')',latestRows.map(r=>r.name),[{name:'매출액',unit:'억원',values:amount}],'bar',proof)+
  v2Card(title+' 매출액 합계',labels,series,'stack',proof)+v2Card(title+' 매출액 추이',labels,series,'line',proof)+
- v2Card(title+' 매출액 비중 합계',labels,shares,'stack',proof)+v2Card(title+' 매출액 비중 추이',labels,shares,'line',proof)+
- v2Card(title+' 매출액 비교',names,years.slice(-5).map(y=>({name:String(y.year),unit:'억원',values:names.map(n=>{let v=y.rows.find(r=>r.name===n)?.revenue?.value;return v==null?null:v/1e8})})),'bar',proof)+'</div>'+panel('공시값 검증',table(['연도','분류','매출액','매출 비중','공시 기준','근거'],years.flatMap(y=>y.rows.map(r=>[esc(y.year),esc(r.name),esc(v2Amount(r.revenue?.value,'원')),esc(v2Amount(r.share,'%')),esc(y.basis),v2Evidence(r.revenue,data)])),true));
+ (signed?v2Card(title+' 연결 매출 대비 기여 추이',labels,shares,'line',proof):v2Card(title+' 매출액 비중 합계',labels,shares,'stack',proof)+v2Card(title+' 매출액 비중 추이',labels,shares,'line',proof))+
+ v2Card(title+' 매출액 비교',names,years.slice(-5).map(y=>({name:String(y.year),unit:'억원',values:names.map(n=>{let v=y.rows.find(r=>r.name===n)?.revenue?.value;return v==null?null:v/1e8})})),'bar',proof)+'</div>'+panel('공시값 검증',table(['연도','분류','매출액','비중 / 연결 매출 대비 기여','공시 기준','근거'],years.flatMap(y=>y.rows.map(r=>[esc(y.year),esc(r.name),esc(v2Amount(r.revenue?.value,'원')),esc(v2Amount(r.share??r.contribution_share,'%')),esc(y.basis),v2Evidence(r.revenue,data)])),true));
 }
 function v2Operations(data,tab){
  const years=data.operations||[],labels=years.map(y=>String(y.year));
  if(tab==='연구개발비'){
-  const rd=(k,unit)=>({name:data.rd_labels?.[k]||k,unit,values:years.map(y=>{let v=y.rd[k]?.value;return v==null?null:unit==='억원'?v/1e8:v})});
+  const rd=(k,unit)=>({name:data.rd_labels?.[k]||k,unit,values:years.map(y=>{let v=k==='rd_ratio'&&!y.rd_ratio_verified?null:y.rd[k]?.value;return v==null?null:unit==='억원'?v/1e8:v})});
   return '<div class="v2-grid">'+v2Card('연구개발비 및 매출액 대비 비율 (연간)',labels,[rd('rd_total','억원'),rd('rd_ratio','%')],'bar','공시 비율의 연결·별도 기준은 원문 확인')+
   v2Card('연구개발비 구성',labels,[rd('rd_total','억원'),rd('rd_personnel','억원'),rd('rd_materials','억원'),rd('rd_depreciation','억원'),rd('rd_subsidy','억원')],'bar','보조금은 공시 표시 부호 그대로')+
-  v2Card('회계처리: 비용화·자산화',labels,[rd('rd_expense','억원'),rd('rd_capitalized','억원')],'bar')+'</div>'+panel('연구개발비 원문',table(['연도','항목','공시값','근거'],years.flatMap(y=>Object.entries(y.rd).map(([k,r])=>[esc(y.year),esc(data.rd_labels?.[k]||k),esc(v2Amount(r.value,k==='rd_ratio'?'%':'원')),v2Evidence(r,data)])),true));
+  v2Card('회계처리: 비용화·자산화',labels,[rd('rd_expense','억원'),rd('rd_capitalized','억원')],'bar')+'</div>'+panel('연구개발비 원문',table(['연도','항목','공시값','검증 기준','근거'],years.flatMap(y=>Object.entries({...y.rd_review,...y.rd}).map(([k,r])=>[esc(y.year),esc(data.rd_labels?.[k]||k),esc(v2Amount(r.value,k==='rd_ratio'?'%':'원')),esc(y.rd_status||'공시 자료'),v2Evidence(r,data)])),true));
  }
  return v2Production(data);
 }
@@ -344,8 +345,8 @@ function summaryRisk(r){
 }
 function summaryBusiness(data){
  const groups=['segment','geography'].map(key=>data.business?.find(g=>g.key===key)).filter(Boolean);
- const rows=groups.flatMap(g=>{const latest=g.years.findLast(y=>y.rows?.length);return (latest?.rows||[]).map(r=>[esc(g.label),esc(latest.year),esc(r.name),esc(v2Amount(r.revenue?.value,'원')),esc(v2Amount(r.share,'%')),v2Evidence(r.revenue,data)])});
- return panel('사업별 매출 구성',table(['구분','공시 기간','사업·지역','매출액','비중','근거'],rows,true),'<button data-route="v2-business">사업정보</button>');
+ const rows=groups.flatMap(g=>{const latest=g.years.findLast(y=>y.rows?.length);return (latest?.rows||[]).map(r=>[esc(g.label),esc(latest.year),esc(r.name),esc(v2Amount(r.revenue?.value,'원')),esc(v2Amount(r.share??r.contribution_share,'%')),v2Evidence(r.revenue,data)])});
+ return panel('사업별 매출 구성',table(['구분','공시 기간','사업·지역','매출액','비중 / 연결 매출 대비 기여','근거'],rows,true),'<button data-route="v2-business">사업정보</button>');
 }
 const PUBLIC_GROUP_TABS={
  '생산시설':'factories'

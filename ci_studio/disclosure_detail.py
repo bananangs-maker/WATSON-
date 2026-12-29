@@ -110,7 +110,7 @@ def region_basis(note):
     body = clean(note['body'])
     if re.search(r'(?:고객|거래처)(?:의)?(?:소재지|위치|소재국가)', body):
         return '고객 소재지'
-    if re.search(r'(?:각법인|판매법인|종속기업|회사)(?:의)?소재지.{0,10}기준', body):
+    if re.search(r'(?:각법인|판매법인|종속기업|회사)(?:의)?소재지.{0,10}기준|지배기업및종속기업의소재국가', body):
         return '법인 소재지'
     return '집계 기준 미확인'
 
@@ -215,11 +215,152 @@ def hierarchical_revenue_candidates(note, year):
     return output,handled
 
 
+def is_adjustment(value):
+    return bool(re.search(r'내부거래|연결조정|부문간(?:거래|제거)|중요한조정사항',account(value)))
+
+
+def add_cell(items,key,cell):
+    if cell is None:return
+    if key in items and (not items[key] or items[key]['value']!=cell['value']):
+        items[key]={}
+    elif key not in items:items[key]=cell
+
+
+def verified_amounts(items):
+    total=items.get('합계')
+    parts=[c for n,c in items.items() if n!='합계']
+    return bool(total and parts and all(parts) and close_amount(sum(c['value'] for c in parts),total['value'],[total,*parts]))
+
+
+def structured_note_candidates(note,year):
+    """Read row/column XBRL cubes by complete hierarchy, including signed
+    eliminations. Ignore nested subtotal and empty cells; never infer zeros."""
+    output={}
+    for table,grid,h,col,y,headers,unit in table_columns(note,year):
+        if not unit or not headers or any('%' in a or '3개월' in a for a in headers):continue
+        path=[account(a) for a in headers]
+        # Vertical XBRL table: enterprise > segments/regions > labels.
+        if path[-1] in REVENUE|PROFIT:
+            for axis,kind in [('부문','segment'),('지역','geography')]:
+                items={}
+                for ri,row in enumerate(grid[h:],h):
+                    if col>=len(row):continue
+                    leading=[account(v) for v in row[:col] if v.strip()]
+                    if not leading or not leading[0].startswith('기업전체총계'):continue
+                    cell=note_cell(note,table,grid,ri,col,y,unit)
+                    if cell is None:continue
+                    if axis not in leading and axis+'합계' not in leading:
+                        if leading[-1]=='기업전체총계합계':add_cell(items,'합계',cell)
+                        continue
+                    if any(is_adjustment(v) for v in leading):
+                        if leading[-1]==axis+'합계':add_cell(items,'내부거래 조정',cell)
+                    elif '영업부문' in leading and axis in leading:
+                        n=leading[-1]
+                        if n not in (axis,axis+'합계') and not TOTAL.fullmatch(n):add_cell(items,n,cell)
+                if not verified_amounts(items):continue
+                basis=region_basis(note) if kind=='geography' else '공시 영업부문'
+                if kind=='geography' and basis=='집계 기준 미확인':
+                    snippet=''.join(''.join(row[col+1:]) for row in grid[h:])
+                    if re.search('지배기업및종속기업의소재국가|법인소재지',clean(snippet)):basis='법인 소재지'
+                key=(kind,y,note['document_id'],table['locator'],basis)
+                output.setdefault(key,{'specificity':3})['operating_profit' if path[-1] in PROFIT else 'revenue']=items
+        # Horizontal XBRL table: full header path identifies the grand total,
+        # gross segment leaves, and the single adjustment subtotal.
+        for axis,kind in [('부문','segment'),('지역','geography')]:
+            if not any(a in ('기업전체총계','기업전체총계합계') for a in path):continue
+            adjustment=any(is_adjustment(a) for a in path)
+            if path[-1]=='기업전체총계합계':name='합계'
+            elif axis not in path and axis+'합계' not in path:continue
+            elif adjustment:
+                if path[-1] not in (axis+'합계','합계','조정합계'):continue
+                name='내부거래 조정'
+            elif path[-1] in (axis,axis+'합계') or TOTAL.fullmatch(path[-1]):continue
+            elif '영업부문' in path:name=path[-1]
+            else:continue
+            basis=region_basis(note) if kind=='geography' else '공시 영업부문'
+            key=(kind,y,note['document_id'],table['locator'],basis)
+            for ri,row in enumerate(grid[h:],h):
+                if col>=len(row) or not row:continue
+                label=account(row[0])
+                if label not in REVENUE|PROFIT:continue
+                if kind=='geography' and label in PROFIT:continue
+                items=output.setdefault(key,{'specificity':3}).setdefault('operating_profit' if label in PROFIT else 'revenue',{})
+                add_cell(items,name,note_cell(note,table,grid,ri,col,y,unit))
+    return {k:v for k,v in output.items() if verified_amounts(v.get('revenue',{}))}
+
+
+def structured_report_candidates(note,year):
+    """Sales by explicit product/group hierarchy, including duplicated
+    'other' labels under separate divisions and consolidated adjustments."""
+    output={}
+    branch_headers={'사업부문','사업구분','사업부','사업','부문'}
+    product_headers={'품목','제품','제품명','주요생산품목','주요제품','생산품목','주요품목'}
+    for table,grid,h,col,y,headers,unit in table_columns(note,year):
+        if not unit or not headers or any('%' in a or '비중' in a or '비율' in a for a in headers):continue
+        hs=[{account(r[i]) for r in grid[:h] if i<len(r)} for i in range(len(grid[0]))]
+        branch=next((i for i,a in enumerate(hs[:col]) if a&branch_headers),None)
+        product=next((i for i,a in enumerate(hs[:col]) if a&product_headers),None)
+        if branch is None or product is None:continue
+        # Product sales tables explicitly label revenue and include per-item ratios.
+        explicit_sales=headers[-1] in REVENUE and any(any('비중' in a or '비율' in a for a in labels) for labels in hs)
+        # Sales-by-business with domestic/export rows uses period-only amount
+        # columns and the preceding sales-type header.
+        domestic_export=any(any('매출유형' in a for a in labels) for labels in hs)
+        if not (explicit_sales or domestic_export):continue
+        groups=defaultdict(dict);subtotals={};adj=None;net=None;gross=None;geo={}
+        for ri,row in enumerate(grid[h:],h):
+            if col>=len(row) or max(branch,product)>=len(row):continue
+            b,p=account(row[branch]),account(row[product])
+            labels=[account(v) for v in row[:col] if v.strip()]
+            cell=note_cell(note,table,grid,ri,col,y,unit)
+            if cell is None:continue
+            if is_adjustment(b):
+                if adj is not None:adj={}
+                else:adj=cell
+                continue
+            if TOTAL.fullmatch(b):
+                if domestic_export and any(v in ('내수','수출','국내','해외') for v in labels):
+                    category=next(v for v in labels if v in ('내수','수출','국내','해외'))
+                    add_cell(geo,'내수' if category in ('내수','국내') else '수출',cell)
+                elif domestic_export and labels[-1] in ('합계','소계') and not b.startswith('총'):
+                    gross=cell
+                else:net=cell
+                continue
+            if not b:continue
+            if domestic_export:
+                if labels[-1] in ('합계','소계','계','총계'):add_cell(subtotals,b,cell)
+            elif p in ('소계','합계','계','총계'):
+                add_cell(subtotals,b,cell)
+            elif p:
+                add_cell(groups[b],p,cell)
+        if net is None:continue
+        # For product tables, every branch subtotal must reconcile to leaves.
+        if explicit_sales:
+            if not groups or set(groups)!=set(subtotals):continue
+            if any(not sub or not all(groups[b].values()) or not close_amount(sum(i['value'] for i in groups[b].values()),sub['value'],[sub,*groups[b].values()]) for b,sub in subtotals.items()):continue
+            products={b+' · '+p:c for b,g in groups.items() for p,c in g.items()}
+        else:products={}
+        for kind,items in [('segment',dict(subtotals)),('product',products),('geography',geo)]:
+            if not items or not all(items.values()):continue
+            if kind=='geography' and (set(items)!= {'내수','수출'} or not gross or not close_amount(sum(i['value'] for i in items.values()),gross['value'],[gross,*items.values()])):continue
+            if adj is not None:
+                if not adj:continue
+                items['내부거래 조정']=adj
+            items['합계']=net
+            if not verified_amounts(items):continue
+            basis={'segment':'공시 사업부문별 매출','product':'공시 제품·사업별 매출','geography':'공시 내수·수출 구분'}[kind]
+            output[kind,y,note['document_id'],table['locator'],basis]={'revenue':items,'specificity':3}
+    return output
+
+
 def business_candidates(notes, year):
     tables = defaultdict(lambda: defaultdict(dict))
     for note in notes:
         hier,handled=hierarchical_revenue_candidates(note,year)
         tables.update(hier)
+        structured=structured_note_candidates(note,year)
+        tables.update(structured)
+        handled.update(k[3] for k in structured)
         for table, grid, h, col, y, headers, unit in table_columns(note, year):
             if table['locator'] in handled:
                 continue
@@ -341,7 +482,10 @@ def breakdown_series(history, reports, totals_evidence, evidence):
         for year, values in reports.items():
             candidates = history.get(year, {})
             current = select_breakdown(candidates, kind, year, values)
-            newer = select_breakdown(history.get(year + 1, {}), kind, year, values)
+            # Annual reports can restate both comparative years. Use the latest
+            # eligible filing that still reconciles with the selected statements.
+            newer = next((candidate for yy in (year+2,year+1)
+                          if (candidate:=select_breakdown(history.get(yy,{}),kind,year,values)) and candidate['reconciled']),None)
             if not current and not (newer and newer['reconciled']):
                 years.append({'year': year, 'rows': [], 'status': '합계가 확인되는 공시 표 미확보'})
                 continue
@@ -366,8 +510,9 @@ def breakdown_series(history, reports, totals_evidence, evidence):
                 sale = register(evidence, name + ' 매출', cell)
                 op = register(evidence, name + ' 영업손익', profit) if profit else None
                 share = div(cell['value'], total['value'], 100) if show_share else None
+                contribution_share=div(cell['value'],total['value'],100) if selected['gross'] and selected['reconciled'] else None
                 margin = div(profit['value'], cell['value'], 100) if profit and name != '내부거래 조정' else None
-                points.append({'name': name, 'revenue': sale, 'share': share, 'profit': op, 'margin': margin})
+                points.append({'name': name, 'revenue': sale, 'share': share, 'contribution_share':contribution_share, 'profit': op, 'margin': margin})
             profit_total = selected['profit_total']
             if profit_total and not selected['profit_complete']:
                 status += ' · 부문 영업손익 합계와 연결 영업이익에 차이 있음'
@@ -407,6 +552,31 @@ def breakdown_series(history, reports, totals_evidence, evidence):
                             'evidence_ids': totals_evidence('revenue', y - 1) + totals_evidence('revenue', y)})
         groups.append({'key': kind, 'label': label, 'years': years, 'bridges': bridges})
     return groups
+
+
+DA_TOTAL={'감가상각비및무형상각비','감가상각비및무형자산상각비','감가상각비와무형자산상각비','감가상각비와상각비','감가상각비및상각비'}
+
+
+def combined_da(note,year,revenue,profit):
+    """A verified enterprise-level D&A total in the same operating-scope
+    table as revenue and operating profit. Never sum unclassified expenses."""
+    found=[]
+    for t,g,h,col,y,headers,unit in table_columns(note,year):
+        if y!=year or not unit or any('%' in x or '3개월' in x for x in headers):continue
+        if not headers or account(headers[-1]) not in ('기업전체총계합계','기업전체총계','연결합계','합계','총계'):continue
+        rows=defaultdict(list)
+        for i,row in enumerate(g[h:],h):
+            if not row or col>=len(row):continue
+            label=account(row[0])
+            key='da' if label in DA_TOTAL else 'revenue' if label in REVENUE else 'op' if label in PROFIT else None
+            if key:
+                cell=note_cell(note,t,g,i,col,y,unit)
+                if cell:rows[key].append(cell)
+        if not all(len(rows[k])==1 for k in ('da','revenue','op')):continue
+        d,r,p=(rows[k][0] for k in ('da','revenue','op'))
+        if d['value']>=0 and close_amount(r['value'],revenue,[r]) and close_amount(p['value'],profit,[p]):
+            found.append(d)
+    return unique_cell(found)
 
 
 WC_TOTAL = re.compile(r'^(?:영업활동으로인한)?(?:영업)?자산[·ㆍ,.및과]*부채(?:의)?변동(?:합계|계)?$|^운전자본(?:의)?변동$')
@@ -679,127 +849,99 @@ def filing_terms(notes, statements, year):
     return {f'제{term-offset}기': year-offset for offset in range(3)}
 
 
+def rd_scope(text):
+    body=clean(text)
+    if re.search(r'연구개발비.{0,35}매출액비율.{0,25}별도재무제표',body):return 'OFS'
+    if re.search(r'연구개발비.{0,35}매출액비율.{0,25}연결재무제표',body):return 'CFS'
+    return None
+
+
+def rd_key(name, explicit_total):
+    name=account(name)
+    if name.startswith('(') and name.endswith(')'):name=name[1:-1]
+    if name in ('연구개발비용','연구개발비','연구개발비총액','연구개발비용총액','연구개발비합계','연구개발비용합계'):
+        return 'rd_total'
+    if not explicit_total and name in ('연구개발비계','연구개발비용계'):
+        return 'rd_total'
+    if re.match(r'^연구개발비(?:용)?/?매출액(?:비율|대비)',name):
+        return 'rd_ratio'
+    return RD_ACCOUNTS.get(name)
+
+
 def operations(notes, statements, reports, totals_evidence, evidence, scope='CFS'):
-    "Read production quantities only with an explicit unit and preserve the denominator of reported utilization."
-    rd = defaultdict(lambda: defaultdict(list))
-    production = defaultdict(lambda: defaultdict(list))
-    for year, year_notes in notes.items():
-        terms = filing_terms(year_notes, statements.get(year, []), year)
+    """Select entire R&D tables, never mix subsidiary/parent cells.
+    The revenue denominator validates explicit ratios before ranking tables.
+    """
+    tables=defaultdict(dict)
+    for filing_year, year_notes in notes.items():
+        terms=filing_terms(year_notes,statements.get(filing_year,[]),filing_year)
         for note in year_notes:
-            declared_scope=None
-            body=clean(note['body'])
-            if re.search(r'연구개발비.{0,35}매출액비율.{0,25}별도재무제표',body):
-                declared_scope='OFS'
-            elif re.search(r'연구개발비.{0,35}매출액비율.{0,25}연결재무제표',body):
-                declared_scope='CFS'
-            for table, grid, h, col, y, headers, unit in table_columns(note, year, terms):
-                if y not in reports:
+            declared=rd_scope(note['body'])
+            for table,grid,h,col,y,headers,unit in table_columns(note,filing_year,terms):
+                if y not in reports or not unit or '연구개발' not in clean(note['title']+' '+table['context']):
                     continue
-                context = clean(table['context'])
-                if '연구개발' in context and unit:
-                    explicit_total=any(account(cell) in ('연구개발비총계','연구개발비용총계')
-                                       for row in grid[h:] for cell in row[:2])
-                    for i in range(h, len(grid)):
-                        if col >= len(grid[i]) or not col:
-                            continue
-                        labels=[account(raw) for raw in grid[i][:col] if raw.strip() not in ('','-','—') and number(raw.strip().rstrip('%').replace('△','-')) is None]
-                        if not labels:
-                            continue
-                        name=labels[-1]
-                        key=RD_ACCOUNTS.get(name)
-                        if not explicit_total and name in ('연구개발비계','연구개발비용계'):
-                            key='rd_total'
-                        if re.match(r'^연구개발비(?:용)?/?매출액(?:비율|대비)', name) and re.search(r'연구개발비(?:용)?(?:총계|계)÷',name):
-                            key='rd_ratio'
-                        if not key:
-                            continue
-                        cell = note_cell(note, table, grid, i, col, y, '%' if key == 'rd_ratio' else unit)
-                        if cell and (cell['value'] >= 0 or key=='rd_subsidy') and (key != 'rd_ratio' or '%' in cell['raw']):
-                            rd[y][key].append((year, cell|{'declared_scope':declared_scope}))
-                last = headers[-1] if headers else ''
-                if col < 2 or not re.search('가동[률율]|생산능력|생산실적', context):
-                    continue
-                if re.search('가동[률율]',last) and ('시간대비' in context or '가동시간' in context):
-                    metric, basis = '가동률', '가동시간 기준'
-                elif re.search('가동[률율]',last) and ('생산실적' in context and '생산능력' in context):
-                    metric, basis = '가동률', '생산량 ÷ 생산능력'
-                elif re.search('가동[률율]',last):
-                    metric, basis = '가동률', '가동률 산식 미확인'
-                elif re.search(r'^생산능력(?:대수|개수)?$|^가동가능시간$', last):
-                    metric, basis = '생산능력' if '시간' not in last else '가동 가능 시간', '공시 산정 기준'
-                elif re.search(r'^(?:생산실적|실제생산(?:대수|개수)?|실제가동시간)$', last):
-                    metric, basis = '생산실적' if '시간' not in last else '실제 가동 시간', '공시 산정 기준'
-                else:
-                    # Some issuers report separate capacity and volume tables.
-                    # Match just the last explicit section caption.
-                    captions = re.findall(r'\((생산능력|생산실적)\)', context)
-                    if not captions or last:
-                        continue
-                    metric, basis = captions[-1], '공시 산정 기준'
-                unit_matches = re.findall(r'단위[:：](천대|천개|만개|백만개|대|개|톤|천톤|시간|kg|Kg|M/T|MT|EA)(?=[)\]]|$)', context)
-                measure = '%' if metric == '가동률' else unit_matches[-1] if unit_matches else None
-                item_kind=next((kind for kind in ('품목','제품','사업장')
-                               if any(kind in clean(row[1]) for row in grid[:h] if len(row)>1)),None)
-                if item_kind is None:
-                    continue
-                for i in range(h, len(grid)):
-                    row = grid[i]
-                    if len(row) <= col or not row[0] or not row[1] or TOTAL.fullmatch(account(row[0])):
-                        continue
-                    row_measure=measure
-                    if not row_measure:
-                        hint=re.search(r'\((?:단위[:：])?(ton|톤|kg|천톤|EA|M/T)\)',clean(row[1]),re.I)
-                        row_measure='톤' if hint and hint[1].lower() in ('ton','m/t','톤') else hint[1] if hint else None
-                    if not row_measure or row_measure=='%' and '%' not in row[col]:
-                        continue
-                    row_basis=basis
-                    if metric=='가동률' and row_basis=='가동률 산식 미확인':
-                        fields={clean(label):i for i,label in enumerate(grid[h-1])}
-                        cap=number(row[fields['생산능력']]) if '생산능력' in fields else None
-                        out=number(row[fields['생산실적']]) if '생산실적' in fields else None
-                        shown=number(row[col].strip('%'))
-                        found=div(out,cap,100)
-                        if found is not None and shown is not None:
-                            precision=len(row[col].strip('%').split('.')[-1]) if '.' in row[col] else 0
-                            if math.isclose(found,shown,rel_tol=0,abs_tol=.5*10**(-precision)+.0001):
-                                row_basis='생산량 ÷ 생산능력'
-                    cell = note_cell(note, table, grid, i, col, y, row_measure)
-                    if cell and cell['value'] >= 0:
-                        production[y][(row[0], row[1], metric, row_basis, row_measure, item_kind)].append((year, cell))
-    data = []
-    for year, fin in reports.items():
-        research = {}
-        ratio_basis=None
-        ratio_precision=1
-        for key, observations in rd[year].items():
-            newest = max(y for y, _ in observations)
-            cell = unique_cell([c for y, c in observations if y == newest])
-            if cell:
-                research[key] = register(evidence, RD_LABELS[key], cell)
-                if key=='rd_ratio':
-                    ratio_basis=cell.get('declared_scope')
-                    raw=cell['raw'].strip('% ')
-                    ratio_precision=len(raw.split('.')[-1]) if '.' in raw else 0
-        total, ratio = research.get('rd_total'), research.get('rd_ratio')
-        ratio_test = div(total['value'], fin['revenue'], 100) if total and ratio else None
-        ratio_ok=(ratio_basis in (None,scope) and ratio_test is not None
-                  and math.isclose(ratio_test,ratio['value'],rel_tol=0,abs_tol=.5*10**(-ratio_precision)+.0001))
-        if ratio_ok:
-            ratio['evidence_ids'] += total['evidence_ids'] + totals_evidence('revenue', year)
-        output = []
-        for (branch, product, metric, basis, unit, item_kind), observations in production[year].items():
-            newest = max(y for y, _ in observations)
-            cell = unique_cell([c for y, c in observations if y == newest])
-            if cell:
-                output.append({'branch': branch, 'product': product, 'metric': metric, 'basis': basis, 'unit': unit, 'item_kind': item_kind,
-                               **register(evidence, product + ' ' + metric, cell)})
-        from .production import extract as extract_production, scope_of as production_scope
-        modern=extract_production(notes.get(year,[]),year,4,scope,evidence,statements.get(year,[]))
-        # Rather than allowing the old two-column key to collapse multiple sites,
-        # prefer site-aware production points from this year's original report.
-        if modern or production_scope(notes.get(year,[])) not in (None,scope):output=modern
-        data.append({'year': year, 'rd': research, 'rd_ratio_verified': ratio_ok, 'rd_ratio_scope': ratio_basis, 'production': output,
-                     'collected': bool(notes.get(year)), 'sources': sorted({note['document_id'] for note in notes.get(year, [])})})
+                if any('%' in k or '비중' in k for k in headers):continue
+                explicit_total=any(rd_key(cell,True)=='rd_total' for row in grid[h:] for cell in row[:2])
+                found={};bad=False
+                for i,row in enumerate(grid[h:],h):
+                    if col>=len(row):continue
+                    labels=[account(x) for x in row[:col] if x.strip() not in ('','-','—') and number(x.strip().rstrip('%')) is None]
+                    if not labels:continue
+                    key=rd_key(labels[-1],explicit_total)
+                    if key is None:continue
+                    if key=='rd_ratio' and '%' not in row[col]:continue
+                    if key!='rd_ratio' and '%' in row[col]:continue
+                    cell=note_cell(note,table,grid,i,col,y,'%' if key=='rd_ratio' else unit)
+                    if not cell or (cell['value']<0 and key!='rd_subsidy'):continue
+                    if key in found and found[key]['value']!=cell['value']:bad=True;break
+                    found[key]=cell
+                if bad or 'rd_total' not in found:continue
+                marker=(filing_year,note['document_id'],table['locator'])
+                local=rd_scope(table['context'])
+                tables[y][marker]={'cells':found,'scope':local or declared}
+    data=[]
+    for year,fin in reports.items():
+        candidates=[]
+        for marker,item in tables[year].items():
+            cells=item['cells'];ratio=cells.get('rd_ratio')
+            raw=ratio['raw'].strip('% ') if ratio else ''
+            digits=len(raw.split('.')[-1]) if '.' in raw else 0
+            calc=div(cells['rd_total']['value'],fin['revenue'],100)
+            match=bool(ratio and calc is not None and item['scope'] in (None,scope) and
+                       math.isclose(calc,ratio['value'],rel_tol=0,abs_tol=.5*10**(-digits)+.0001))
+            candidates.append((marker,item,match))
+        # A matching full-company denominator is stronger evidence than
+        # newer subsidiary tables. Otherwise only unambiguous source tables.
+        matching=[c for c in candidates if c[2]]
+        pool=matching or [c for c in candidates if c[1]['scope']==scope] or candidates
+        chosen=None
+        if pool:
+            newest=max(c[0][0] for c in pool)
+            eligible=[c for c in pool if c[0][0]==newest]
+            signatures={(c[1]['scope'],tuple(sorted((k,v['value']) for k,v in c[1]['cells'].items()))) for c in eligible}
+            # Never choose an arbitrary subsidiary when two totals remain.
+            if len(signatures)==1:chosen=eligible[0]
+        research={};registered={};ratio_ok=False;ratio_basis=None
+        status='복수 법인·범위 구분 미확인' if candidates else '공시 표 미확인'
+        if chosen:
+            _,item,ratio_ok=chosen
+            ratio_basis=item['scope']
+            # A contradictory scope/denominator is not a company total.
+            # Keep the raw observations linked for review, but exclude them
+            # from company charts and derived analysis.
+            permitted=ratio_ok or ('rd_ratio' not in item['cells'] and ratio_basis==scope)
+            status='선택 재무제표 매출액 대조' if ratio_ok else '공시 범위·매출 기준 미검증'
+            registered={k:register(evidence,RD_LABELS[k],c) for k,c in item['cells'].items()}
+            if permitted:research=registered
+            if ratio_ok:
+                research['rd_ratio']['evidence_ids']+=research['rd_total']['evidence_ids']+totals_evidence('revenue',year)
+        from .production import extract as extract_production
+        # One consistent, site-aware extractor; no legacy fallback with
+        # unverified percentage identities.
+        output=extract_production(notes.get(year,[]),year,4,scope,evidence,statements.get(year,[]))
+        data.append({'year':year,'rd':research,'rd_review':registered if not research else {},'rd_status':status,'rd_ratio_verified':ratio_ok,'rd_ratio_scope':ratio_basis,
+                     'production':output,'collected':bool(notes.get(year)),
+                     'sources':sorted({note['document_id'] for note in notes.get(year,[])})})
     return data
 
 
@@ -811,6 +953,7 @@ def business_report_candidates(notes, year):
     """
     candidates={}
     for note in notes:
+        candidates.update(structured_report_candidates(note,year))
         for t in note['tables']:
             if t.get('layout'):continue
             grid=t.get('expanded_rows') or t['rows']

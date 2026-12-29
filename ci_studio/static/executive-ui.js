@@ -16,10 +16,10 @@ function executiveIntelligence(data,view='all'){
  const latest=points.at(-1), labels=points.map(p=>p.date.slice(0,7)), cover=key=>'확인 '+(latest.coverage[key]||0)+'/'+latest.total+'명';
  const metrics=[['전체 임원',latest.total,'명',latest.total],['평균 연령',latest.average_age,'세',latest.coverage.age],['평균 재직기간',latest.average_tenure,'년',latest.coverage.tenure],['석·박사 확인 비율',latest.advanced_share,'%',latest.coverage.degree],['외부 영입 확인 비율',latest.external_share,'%',latest.coverage.origin]];
  const summary='<div class="exec-kpis">'+metrics.filter((m,i)=>view==='composition'?[0,1,2,4].includes(i):view==='education'?i===3||i===4:true).map(([name,v,unit,coverage])=>'<div class="exec-kpi"><span class="muted small">'+name+'</span><strong>'+esc(executiveValue(v,unit))+'</strong><span class="muted small">확인 '+(coverage||0)+'/'+latest.total+'명</span></div>').join('')+'</div>';
- const distributions=[['universities','출신 대학'],['majors','전공'],['degree','최고 확인 학위'],['origin','영입 유형'],['prior_companies','이전 근무 기업'],['specialties','담당 업무 전문성']];
+ const distributions=[['universities','출신 대학'],['majors','전공'],['degree','최고 확인 학위'],['origin','영입 유형'],['prior_companies','경력 기재 기업'],['specialties','담당 업무 전문성']];
  const line=(name,key,unit)=>({name,unit,values:points.map(p=>p[key]??null)});
  const chart=(title,series,kind='line',foot='')=>v2Card(title,labels,series,kind,foot);
- const composition='<div class="v2-grid">'+chart('경영진 규모 변화',[line('전체','total','명')],'line')+chart('경영진 교체 현황',[line('신규 명단 진입','new','명'),line('명단 이탈','departed','명'),line('유지','retained','명')],'bar','연속 공시의 성명·출생연월 비교 · 실제 선임/퇴임일과 다를 수 있음')+chart('평균 연령',[line('연령','average_age','세')],'line','확인된 인원만 산술평균')+chart('평균 재직기간',[line('재직기간','average_tenure','년')],'line','확인된 인원만 산술평균')+executiveDistribution(latest,'specialties','담당 업무 전문성')+executiveDistribution(latest,'origin','영입 유형')+'</div>';
+ const composition='<div class="v2-grid">'+chart('경영진 규모 변화',[line('전체','total','명')],'line')+chart('경영진 교체 현황',[line('신규 명단 진입','new','명'),line('명단 이탈','departed','명'),line('유지','retained','명')],'bar','연속 공시의 성명·출생연월 비교 · 실제 선임/퇴임일과 다를 수 있음')+chart('평균 연령',[line('연령','average_age','세')],'line','확인된 인원만 산술평균')+chart('평균 재직기간',[line('재직기간','average_tenure','년')],'line','확인된 인원만 산술평균 · '+(latest.tenure_basis||'공시 재직기간 기준'))+executiveDistribution(latest,'specialties','담당 업무 전문성')+executiveDistribution(latest,'origin','영입 유형')+'</div>';
  const education='<div class="v2-grid">'+['degree','universities','majors','prior_companies'].map(k=>executiveDistribution(latest,k,distributions.find(d=>d[0]===k)[1])).join('')+chart('석·박사 및 외부 영입 확인 비율',[line('석·박사','advanced_share','%'),line('외부 영입','external_share','%')],'line','전체 임원 대비 확인 비율 · 미확인 인원이 있어 실제 비율과 다를 수 있음')+'</div>';
  const basis='<details class="panel ui-secondary"><summary>집계 및 산출 기준</summary><div class="panel-body small muted">'+esc(data.method)+'</div></details>';
  const sources=(latest.source_ids||[]).filter(Boolean).map(sourceBtn).join(' ');
@@ -30,7 +30,7 @@ function executivePersonCard(x){
  const values=v=>v?.length?v.join(', '):'미확인';
  const field=(label,value)=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(value||'미확인')+'</dd></div>';
  return '<article class="exec-person"><div class="exec-person-title"><div><h3>'+esc(x.name)+'</h3><p>'+esc(x.position||'직위 미확인')+'</p></div><span class="exec-degree">'+esc(x.degree||'미확인')+'</span></div>'+
- '<p class="exec-job">'+esc(x.job||'담당 업무 미확인')+'</p><dl>'+field('연령',executiveValue(x.age,'세'))+field('재직기간',executiveValue(x.tenure,'년'))+field('출신 대학',values(x.universities))+field('전공',values(x.majors))+field('영입 유형',x.origin)+field('이전 근무 기업',values(x.prior_companies))+'</dl>'+
+ '<p class="exec-job">'+esc(x.job||'담당 업무 미확인')+'</p><dl>'+field('연령',executiveValue(x.age,'세'))+field('재직기간',executiveValue(x.tenure,'년'))+field('출신 대학',values(x.universities))+field('전공',values(x.majors))+field('영입 유형',x.origin)+field('경력 기재 기업',values(x.prior_companies))+'</dl>'+
  '<details><summary>공시 주요 경력</summary><p class="exec-career">'+esc(x.career||'미확인')+'</p></details></article>';
 }
 function executiveDirectory(data){

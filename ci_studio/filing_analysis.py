@@ -19,7 +19,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.13-causal'
+VERSION='filings-2.15-structured'
 # Bounded striped locks prevent duplicate expensive parsing on simultaneous reads.
 _BUILD_LOCKS=tuple(threading.Lock() for _ in range(64))
 
@@ -325,6 +325,7 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
 
 def _build_uncached(cid,as_of,year,quarter,period,scope,demo,start_year,c,docs,verified,fingerprint,cache_key):
     facts=store.facts(cid,as_of,scope,True,demo,True)
+    facts=store.supplement_da(cid,as_of,scope,facts,demo,docs)
     years=range(start_year,year+1) if quarter==4 and period in ('annual','ttm','ytd') else (year,)
     notes_by_year,statements_by_year,business_by_year,unmatched=load_evidence(facts,docs,years,quarter,scope)
     notes=notes_by_year.get(year,[])

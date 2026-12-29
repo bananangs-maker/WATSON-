@@ -12,7 +12,8 @@ from .v2_analysis import period_end
 
 SECTION='원재료및생산설비'
 IDENTITIES={
-    '사업부문':'branch','사업부':'branch','부문':'branch','구분':'branch','사업':'branch',
+    '사업부문':'branch','사업부':'branch','부문':'branch','구분':'branch','사업':'branch','사업구분':'branch',
+    '대상회사':'entity','회사':'entity','회사명':'entity','법인명':'entity','종속회사':'entity','종속기업':'entity',
     '품목':'product','제품':'product','제품명':'product','품목명':'product','생산품목':'product',
     '사업소':'site','사업장':'site','사업장명':'site','공장':'site','공장명':'site','지역':'site','법인':'site','생산거점':'site',
 }
@@ -142,11 +143,11 @@ def extract(notes,year,quarter,scope,evidence,statements=()):
                 if not any(vals.values()) or any(clean(v) in IDENTITIES for v in vals.values() if v):continue
                 total=any(TOTAL.fullmatch(account(v)) for v in vals.values() if v)
                 branch='합계' if total else vals.get('branch','')
-                product='합계' if total else vals.get('product') or branch or vals.get('site','')
-                site='' if total else vals.get('site','')
+                product='합계' if total else vals.get('product') or branch or vals.get('site','') or vals.get('entity','')
+                site='' if total else ' · '.join(dict.fromkeys(v for v in (vals.get('entity',''),vals.get('site','')) if v))
                 # Missing site in a site-classified row is never merged with
                 # another facility. Rowspans are already expanded by parse_notes.
-                if not total and ('site' in ids and not site or not product):continue
+                if not total and (('site' in ids and not vals.get('site')) or ('entity' in ids and not vals.get('entity')) or not product):continue
                 kind='품목' if 'product' in ids else '사업장' if 'site' in ids else '사업부문'
                 ident=(branch or product,product,site,kind,total)
                 unit=physical_unit(context+' '+' '.join(' '.join(x) for x in headers),product)
@@ -154,8 +155,19 @@ def extract(notes,year,quarter,scope,evidence,statements=()):
                     if col>=len(row):continue
                     measure='%' if metric=='rate' else '시간' if metric in ('available','actual') else unit
                     if not measure:continue
+                    # A caption alone must not turn a physical quantity into a percentage.
+                    # Explicit percentage columns may be bare numeric (e.g. 104.5%).
+                    raw=str(row[col]).strip()
+                    if metric=='rate' and not explicit.get(col):
+                        local_units=' '.join(table.get('context','').splitlines()[-2:])
+                        if '%' not in raw and not re.search(r'단위[:：][^)]*%',clean(local_units)):
+                            continue
+                        if unit and '%' not in raw and not re.search(r'단위[:：][^)]*%',clean(local_units)):
+                            continue
+                    if metric!='rate' and '%' in raw:continue
                     cell=note_cell(note,table,grid,ri,col,year,measure)
                     if not cell or cell['value']<0:continue
+                    if metric=='rate' and cell['value']>1000 and '%' not in raw:continue
                     # Source-group ID distinguishes the three columns of the
                     # same utilization table from separately printed tables.
                     pool[ident][metric].append({'cell':cell,'unit':measure,'group':(note['document_id'],table['locator'],ri),

@@ -38,7 +38,7 @@ def age_at(value, end):
     age = end.year-y-(end.month<m)
     return age if 18 <= age <= 110 else None
 
-def tenure(value, end):
+def tenure(value, end, dotted=False):
     t = clean(value)
     m = re.fullmatch(r'(\d+)\s*년(?:\s*(\d+)\s*(?:개월|월))?', t)
     if m:
@@ -50,6 +50,11 @@ def tenure(value, end):
     if m and 1 <= int(m[2]) <= 12:
         months = (end.year-int(m[1]))*12+end.month-int(m[2])
         return round(months/12, 2) if 0 <= months <= 960 else None
+    # Some reports use compact years.months with no units. Accept only
+    # an established notation convention, not arbitrary decimal years.
+    m=re.fullmatch(r'(\d{1,2})[.](\d{1,2})',t)
+    if dotted and m and int(m[1])<=80 and int(m[2])<12:
+        return round(int(m[1])+int(m[2])/12,2)
     return None
 
 def university_name(s):
@@ -83,6 +88,12 @@ def qualifications(career):
             else:
                 c = re.match(r'((?:\(주\)|㈜|주식회사)\s*[^ ]+|[^ ]+\s*(?:\(주\)|㈜|주식회사|Inc\.|Ltd\.))',s)
                 if c: employers.append(c[1])
+        # A career list often uses corporate legal names without a 前 prefix.
+        # Explicit current affiliations and unclear narrative lines are excluded.
+        if not re.match(r'^(?:[현現][)）:：]|\([현現]\)|현재|현직)',part):
+            corporate=re.match(r'^((?:\(주\)|㈜|주식회사)\s*[^ ]+|[^ ]+\s*(?:\(주\)|㈜|주식회사))\s*(.+)$',part)
+            if corporate and re.search(r'대표|사장|상무|전무|이사|센터장|부문장|부장|본부장|팀장|담당|연구위원|경영|영업|PU장|BU장|실장|고문|상담역',corporate[2]):
+                employers.append(corporate[1].replace('(주)','').replace('㈜','').replace('주식회사','').strip())
     return unique(universities), unique(majors), max(degrees, key=DEGREES.index) if degrees else None, unique(employers)
 
 def origin(career):
@@ -119,6 +130,12 @@ def point(entry):
         name=clean(row.get('nm'))
         if not name or norm(name) in ('합계','소계','계','성명','이름','-','해당없음','해당사항없음','총계'): continue
         groups[norm(name)].append(row)
+    # In a homogeneous column, a .10 or .11 entry is evidence for a
+    # years.months notation rather than one-decimal-place rounding.
+    raw_tenures=[clean(r.get('hffc_pd')) for rs in groups.values() for r in rs if clean(r.get('hffc_pd')) not in ('','-','—')]
+    dotted=bool(raw_tenures and all(re.fullmatch(r'\d{1,2}[.]\d{1,2}',v) and int(v.split('.')[1])<12 for v in raw_tenures)
+                and any(v.endswith(('.10','.11')) for v in raw_tenures))
+    decimal_years=bool(raw_tenures and all(re.fullmatch(r'\d{1,2}[.]\d',v) and float(v)<=80 for v in raw_tenures))
     people=[]
     for name, rows in groups.items():
         births=unique(birth(r.get('birth_ym')) for r in rows)
@@ -136,7 +153,7 @@ def point(entry):
             jobs=unique(clean(r.get('chrg_job')) for r in rs)
             positions=unique(clean(r.get('ofcps')) for r in rs)
             spec=[label for label,pattern in SPECIALTIES if re.search(pattern,' '.join(jobs+positions),re.I)]
-            tenures=unique(tenure(r.get('hffc_pd'),end) for r in rs)
+            tenures=unique(tenure(r.get('hffc_pd'),end,dotted) if not decimal_years else float(clean(r.get('hffc_pd'))) if re.fullmatch(r'\d{1,2}[.]\d',clean(r.get('hffc_pd'))) else None for r in rs)
             tenures=[v for v in tenures if v is not None]
             people.append({'name':clean(rs[0].get('nm')),'birth':b,'position':', '.join(positions),'job':', '.join(jobs),
                 'age':age_at(b,end),'tenure':tenures[0] if len(tenures)==1 else None,'universities':universities,
@@ -159,6 +176,7 @@ def point(entry):
     advanced=sum(p['degree'] in ('석사','박사') for p in people)
     external=sum(p['origin']=='외부 영입' for p in people)
     return {'date':entry['date'],'source_id':entry.get('source_id'),'source_ids':entry.get('source_ids',[entry.get('source_id')]),'url':entry.get('url'),
+        'tenure_basis':'공시 소수 연수 표기(월 환산 미적용)' if decimal_years else '년·개월 표기' if dotted else '명시 기간',
         'total':n,'average_age':avg('age'),'average_tenure':avg('tenure'),
         'advanced_count':advanced,'advanced_share':round(advanced/n*100,1) if coverage('degree') else None,
         'external_count':external,'external_share':round(external/n*100,1) if coverage('origin') else None,
@@ -192,4 +210,4 @@ def build(data, originals=(), period='annual'):
         old={(norm(x['name']),x['birth']) for x in prev['people']}
         now={(norm(x['name']),x['birth']) for x in p['people']}
         p.update(new=len(now-old),departed=len(old-now),retained=len(now&old))
-    return {'periods':points,'method':'공시 기말 임원 명단 기준. 연령은 출생연월 기준 근사 만 나이. 재직기간은 공시에 명시된 기간 기준. 학위·영입 비율은 전체 임원 중 공시로 확인된 인원 비율(하한). 이전 근무처·대학·전공·전문성은 복수 집계; 미확인은 별도 표시. 명단 변화는 실제 취임·퇴임일과 다를 수 있음.'}
+    return {'periods':points,'method':'공시 기말 임원 명단 기준. 연령은 출생연월 기준 근사 만 나이. 재직기간은 공시에 명시된 기간 기준. 소수 연수 표기는 공시값 그대로(월 환산 미적용). 학위·영입 비율은 전체 임원 중 공시로 확인된 인원 비율(하한). 이전 근무처·대학·전공·전문성은 복수 집계; 미확인은 별도 표시. 명단 변화는 실제 취임·퇴임일과 다를 수 있음.'}

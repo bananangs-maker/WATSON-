@@ -75,7 +75,7 @@ def parse_notes(content, default_scope="CFS"):
             if text: current['body']+=(text+'\n')
         elif tag=='table' and not el.xpath('ancestor::table'):
             table=[]; has_spans=False
-            for tr in el.xpath('.//tr'):
+            for tr in el.xpath('.//tr[not(ancestor::table[2])]'):
                 cells=tr.xpath('./td|./th|./te')
                 row=[]
                 for td in cells:
@@ -92,7 +92,12 @@ def parse_notes(content, default_scope="CFS"):
                 text=' '.join(' '.join(sibling.itertext()).split())
                 if not text:continue
                 # A previous numeric table is a boundary, not this table's unit/period.
-                if str(sibling.tag).lower()=='table' and sibling.xpath('.//th'):break
+                if str(sibling.tag).lower()=='table':
+                    # DART frequently uses TD for every cell. Do not inherit a
+                    # former data table as a unit or caption for the next table.
+                    if len(sibling.xpath('.//tr'))>1 and any(number(' '.join(c.itertext()).strip().rstrip('%')) is not None
+                        for c in sibling.xpath('.//td|.//th|.//te')):break
+                    if sibling.xpath('.//th'):break
                 nearby.insert(0,text[:1800])
                 if len(nearby)>=3:break
             expanded,cell_paths=expand_table(el)
@@ -102,11 +107,19 @@ def parse_notes(content, default_scope="CFS"):
                 narrative=' '.join(' '.join(row) for row in table).strip()
                 if narrative:current['body']+=(narrative+'\n')
             current['tables'].append({'rows':table,'expanded_rows':expanded,'cell_paths':cell_paths,
-                'header_rows':len(el.xpath('./thead/tr')),'context':context,'layout':is_layout,'merged_cells':has_spans,
+                'header_rows':len(el.xpath('./thead/tr')) or leading_header_rows(el),'context':context,'layout':is_layout,'merged_cells':has_spans,
                 'locator':tree.getpath(el),
                 'status':'병합 셀 수동 확인' if has_spans else '표 추출 / 수치 검증 전'})
     return result
 
+
+def leading_header_rows(el):
+    count=0
+    for row in el.xpath('.//tr[not(ancestor::table[2])]'):
+        cells=row.xpath('./td|./th|./te')
+        if not cells or any(str(c.tag).lower()!='th' for c in cells):break
+        count+=1
+    return count
 
 def expand_table(el):
     """Expand spans without losing the original cell XPath. Bound malformed spans."""

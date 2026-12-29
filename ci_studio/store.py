@@ -1,4 +1,6 @@
 import hashlib,json,uuid
+import threading
+from collections import OrderedDict
 from contextlib import nullcontext
 from .db import connection,rows,now
 from .models import timestamp
@@ -96,8 +98,79 @@ def additional_credit_records(company_id,as_of,demo,scope):
             if record['provider'] in ('DART 신용사건 원문','DART 공시 목록') and record['category']=='event']
 
 
+_DA_CACHE=OrderedDict()
+_DA_LOCK=threading.Lock()
+
+def cached_combined_da(row,d,y,q,revenue,profit):
+    from .disclosure_detail import combined_da
+    key=(d['checksum'],row['locator'],d['scope'],y,q,revenue,profit)
+    with _DA_LOCK:
+        if key in _DA_CACHE:
+            val=_DA_CACHE.pop(key);_DA_CACHE[key]=val
+            return dict(val,document_id=d['id'],url=d['url']) if val else None
+    row['tables']=json.loads(row.pop('tables_json'))
+    row.update(receipt=d['external_id'].split(':')[0],url=d['url'])
+    value=combined_da(row,y,revenue,profit)
+    with _DA_LOCK:
+        _DA_CACHE[key]=value
+        while len(_DA_CACHE)>128:_DA_CACHE.popitem(last=False)
+    return value
+
+def supplement_da(company_id,as_of,scope,facts_list,demo=False,docs=None):
+    """Read only the latest official same-receipt notes for missing D&A.
+    Derived facts exist in the current analysis only; the original DB is unchanged."""
+    if demo:return facts_list
+    import re
+    from .disclosure_detail import unique_cell
+    fin=Financials(facts_list)
+    missing={(y,q) for (k,y,q,b),f in fin.index.items() if k=='revenue' and b=='ytd'
+             and f['value'] is not None and fin.get('da',y,q,'ytd') is None
+             and fin.get('operating_profit',y,q,'ytd') is not None}
+    if not missing:return facts_list
+    if docs is None:
+        with connection() as conn:
+            docs=rows(conn,"""SELECT id,scope,source_type,external_id,reference_date,published_at,
+                provider,title,url,checksum FROM documents
+                WHERE company_id=? AND scope=? AND demo=0 AND published_at<=?
+                AND provider IN ('DART 공시 버전','OpenDART','OpenDART 원문','DART 감사보고서','DART 정기보고서 재무제표')""",
+                (company_id,scope,timestamp(as_of)))
+    source=[d for d in docs if d['scope']==scope and d['source_type'] in ('기업 공시','공공기관 공식 데이터')
+            and re.fullmatch(r'\d{14}',d['external_id'].split(':')[0])]
+    latest={}
+    for d in source:
+        if d['provider'] not in ('DART 공시 버전','OpenDART','DART 감사보고서','DART 정기보고서 재무제표'):continue
+        ref=d['reference_date'];key=(int(ref[:4]),(int(ref[5:7])+2)//3)
+        if key not in missing:continue
+        receipt=d['external_id'].split(':')[0]
+        stamp=(d['published_at'],receipt)
+        if key not in latest or stamp>latest[key][0]:latest[key]=(stamp,receipt)
+    if not latest:return facts_list
+    byid={d['id']:d for d in source if d['provider'] in ('OpenDART 원문','DART 감사보고서','DART 정기보고서 재무제표')
+          and (int(d['reference_date'][:4]),(int(d['reference_date'][5:7])+2)//3) in latest
+          and d['external_id'].split(':')[0]==latest[(int(d['reference_date'][:4]),(int(d['reference_date'][5:7])+2)//3)][1]}
+    if not byid:return facts_list
+    candidates={}
+    with connection() as conn:
+        for row in rows(conn,"SELECT * FROM notes WHERE scope=? AND document_id IN ("+','.join('?' for _ in byid)+") AND (title LIKE '%부문%' OR title LIKE '%감가상각%')", (scope,*byid)):
+            d=byid[row['document_id']];ref=d['reference_date'];y,q=int(ref[:4]),(int(ref[5:7])+2)//3
+            cell=cached_combined_da(row,d,y,q,fin.get('revenue',y,q,'ytd'),fin.get('operating_profit',y,q,'ytd'))
+            if cell:candidates.setdefault((y,q),[]).append(cell)
+    derived=[]
+    for (y,q),cells in candidates.items():
+        cell=unique_cell(cells)
+        if not cell:continue
+        d=byid[cell['document_id']]
+        derived.append({'id':-d['id'],'company_id':company_id,'document_id':d['id'],'metric':'da',
+            'fiscal_year':y,'quarter':q,'basis':'ytd','scope':scope,'currency':'KRW','value':cell['value'],
+            'unit':'KRW 원','state':'산출','locator':cell['locator'],'method':'동일 공시 기업 전체 합계 감가·상각비; 매출·영업이익 대조',
+            **{k:d[k] for k in ('published_at','provider','title','url','source_type','reference_date')}})
+    return facts_list+derived
+
+
 def financials(company_id,as_of,scope='CFS',exclude_news=True,demo=False,strict=False):
-    return Financials(facts(company_id,as_of,scope,exclude_news,demo,strict))
+    official=facts(company_id,as_of,scope,exclude_news,demo,strict)
+    if strict and exclude_news:official=supplement_da(company_id,as_of,scope,official,demo)
+    return Financials(official)
 
 
 class CompanyNotFound(ValueError):
