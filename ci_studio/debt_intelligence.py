@@ -7,7 +7,10 @@ in historical replays; missing terms or settlement confirmation stay unknown.
 import re
 import asyncio
 import logging
-from collections import defaultdict
+import hashlib
+import json
+import threading
+from collections import defaultdict, OrderedDict
 from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
@@ -282,6 +285,40 @@ def stored(cid,cutoff,*,include_content=True,provider=None):
         for row in conn.execute(sql+' ORDER BY published_at,id',args):
             yield dict(row)
 
+# Cache only deterministic parsed text, never raw filings or a risk verdict.
+# Content changes (including corrections) necessarily have a different key.
+# Serialized results are immutable and each consumer gets an independent copy.
+_PARSED_LOCK=threading.Lock()
+_PARSED=OrderedDict()
+_PARSED_MAX_BYTES=8_000_000
+_PARSED_MAX_ENTRIES=96
+_parsed_bytes=0
+
+def parse_body(provider,title,body):
+    global _parsed_bytes
+    # Inventory extraction does not depend on the title.
+    parser_title='' if provider==INVENTORY else plain_title(title) if provider==TERMS else title
+    key=(provider,parser_title,hashlib.sha256(body.encode('utf-8')).digest())
+    with _PARSED_LOCK:
+        cached=_PARSED.get(key)
+        if cached is not None:_PARSED.move_to_end(key)
+    if cached is not None:return json.loads(cached)
+    if provider==INVENTORY:parsed=inventory_rows(body)
+    elif provider==TERMS:
+        kind=KINDS.get(parser_title)
+        parsed=terms_from(body,kind) if kind else None
+    else:parsed=notice_info(title,body)
+    try:encoded=json.dumps(parsed,ensure_ascii=False,allow_nan=False).encode('utf-8')
+    except (TypeError,ValueError):return parsed
+    if len(encoded)<=min(_PARSED_MAX_BYTES,1_000_000):
+        with _PARSED_LOCK:
+            old=_PARSED.pop(key,None)
+            if old is not None:_parsed_bytes-=len(old)
+            _PARSED[key]=encoded;_parsed_bytes+=len(encoded)
+            while len(_PARSED)>_PARSED_MAX_ENTRIES or _parsed_bytes>_PARSED_MAX_BYTES:
+                _,evicted=_PARSED.popitem(last=False);_parsed_bytes-=len(evicted)
+    return parsed
+
 def cash_snapshot(cid,cutoff,demo=False,scope='OFS'):
     fin=store.financials(cid,str(cutoff),scope,True,demo,True)
     cash=[f for f in fin.index.values() if f['metric']=='cash' and f['basis']=='instant' and f['value'] is not None and f['reference_date']<=str(cutoff)]
@@ -299,11 +336,7 @@ def build(cid,cutoff,demo=False,replay=True,prepared=None,settings=None,include_
         prepared=[]
         for doc in stored(cid,cutoff) if not demo else []:
             body=doc.pop('content')
-            if doc['provider']==INVENTORY:parsed=inventory_rows(body)
-            elif doc['provider']==TERMS:
-                k=KINDS.get(plain_title(doc['title']))
-                parsed=terms_from(body,k) if k else None
-            else:parsed=notice_info(doc['title'],body)
+            parsed=parse_body(doc['provider'],doc['title'],body)
             prepared.append(doc|{'parsed':parsed})
     docs=[d for d in prepared if d['published_at']<=timestamp(str(cutoff))]
     # Latest periodic report only. If its inventory cannot be parsed, do not
@@ -583,11 +616,11 @@ async def _collect(cid,cutoff,client):
                 body=None;rounds=[]
                 for heading in headings:
                     body=await client.viewer_section(receipt,heading)
-                    rounds=await asyncio.to_thread(inventory_rows,body)
+                    rounds=await asyncio.to_thread(parse_body,INVENTORY,'',body)
                     if rounds:break
                 if body is None:
                     body=await filing_body(client,receipt)
-                    rounds=await asyncio.to_thread(inventory_rows,body)
+                    rounds=await asyncio.to_thread(parse_body,INVENTORY,'',body)
                 await save(INVENTORY,f,body,ref);count+=1
                 LOG.info('ARGUS debt inventory %s %s rounds=%s',cid,ref,len(rounds))
             except (DartError,ValueError):errors.append(ref+' 미상환 사채 원문 미확보')
@@ -600,7 +633,7 @@ async def _collect(cid,cutoff,client):
             for heading in SECTIONS:
                 try:
                     body=await client.viewer_section(f['rcept_no'],heading)
-                    rounds=await asyncio.to_thread(inventory_rows,body)
+                    rounds=await asyncio.to_thread(parse_body,INVENTORY,'',body)
                     if rounds:break
                 except (DartError,ValueError):continue
             if body is not None and rounds:
@@ -609,7 +642,7 @@ async def _collect(cid,cutoff,client):
     # A current bond may have been issued before this year's disclosure window.
     # Query around each original issue date, then also process the latest
     # amendments from the one-year window. No news or synthetic contract dates.
-    instruments=await asyncio.to_thread(lambda:[x for d in stored(cid,cutoff,provider=INVENTORY) for x in inventory_rows(d['content'])])
+    instruments=await asyncio.to_thread(lambda:[x for d in stored(cid,cutoff,provider=INVENTORY) for x in parse_body(INVENTORY,d['title'],d['content'])])
     months=sorted({x['issue_date'][:7] for x in instruments if x['issue_date']<str(cutoff-timedelta(days=365))})
     for m in months[:12]:
         base=date.fromisoformat(m+'-01')

@@ -1,5 +1,5 @@
 """Fixed-host OpenDART adapter. Credentials never enter URLs stored in DB/logs."""
-import asyncio,io,hashlib,json,os,time,logging,re,calendar
+import asyncio,io,hashlib,json,os,time,logging,re,calendar,copy
 from datetime import date,timedelta,datetime,timezone
 import httpx
 from lxml import etree
@@ -90,17 +90,20 @@ class DartClient:
         self._session_active=False
         self._owned_api=None
         self._owned_viewer=None
+        self._disclosure_windows=[]
 
     async def __aenter__(self):
         # Pools are lazy and scoped to one collection. Cached-only collections
         # need no transport; public viewer reads are independently bounded.
         if self._session_active:raise RuntimeError('DART session already active')
+        self._disclosure_windows.clear()
         self._session_active=True
         return self
 
     async def __aexit__(self,exc_type,exc,tb):
         api,viewer=self._owned_api,self._owned_viewer
         self._session_active=False
+        self._disclosure_windows.clear()
         self._owned_api=self._owned_viewer=None
         if api is not None:self.client=None
         try:
@@ -238,11 +241,54 @@ class DartClient:
         return {'status':'connected','message':'OpenDART 실제 응답으로 인증을 확인했습니다.'}
 
     async def disclosures(self,corp_code,start,end,detail=None):
-        result=[]
+        # A complete list fetched in this collection can answer a narrower
+        # request without another API call. Never infer coverage from a partial
+        # response, another issuer/detail, a prior collection, or refresh mode.
+        def valid_day(value):
+            try:
+                return isinstance(value,str) and bool(re.fullmatch(r'[0-9]{8}',value)) and date.fromisoformat(value[:4]+'-'+value[4:6]+'-'+value[6:]) is not None
+            except ValueError:return False
+        if self.refresh:self._disclosure_windows.clear()
+        reuse=self._session_active and not self.refresh and valid_day(start) and valid_day(end) and start<=end
+        if reuse:
+            for code,kind,lo,hi,items in reversed(self._disclosure_windows):
+                if (code,kind)==(corp_code,detail) and lo<=start<=end<=hi:
+                    return copy.deepcopy([f for f in items if start<=f['rcept_no'][:8]<=end])
+        result=[];complete=True;expected_pages=None;expected_count=None
         for page in range(1,21):
             data=await self.request('list.json',{'corp_code':corp_code,'bgn_de':start,'end_de':end,'page_count':'100','page_no':str(page),'last_reprt_at':'N',**({'pblntf_detail_ty':detail} if detail else {})})
-            result.extend(data.get('list',[]))
-            if page>=int(data.get('total_page',1)): return result
+            items=data.get('list',[])
+            result.extend(items)
+            pages=int(data.get('total_page',1))
+            # Coverage requires explicit pagination (except provider no-data),
+            # and consistent counts across pages. Existing return behavior is
+            # unchanged when a response is usable but not safe for reuse.
+            no_data=data.get('status')=='013' and page==1 and items==[]
+            if not no_data:
+                count=data.get('total_count')
+                if (not isinstance(items,list) or data.get('status')!='000' or
+                    'total_page' not in data or pages<1 or
+                    (expected_pages is not None and pages!=expected_pages) or
+                    (count is not None and (not str(count).isdigit() or
+                    (expected_count is not None and int(count)!=expected_count))) or
+                    (data.get('page_no') is not None and str(data['page_no'])!=str(page)) or
+                    (page<pages and len(items)!=100)):
+                    complete=False
+                expected_pages=pages
+                if count is not None and str(count).isdigit():expected_count=int(count)
+            if page>=pages:
+                if expected_count is not None and expected_count!=len(result):complete=False
+                if reuse and complete and len(result)<=2000 and all(
+                    isinstance(f,dict) and isinstance(f.get('rcept_no'),str)
+                    and re.fullmatch(r'[0-9]{14}',f['rcept_no']) and valid_day(f['rcept_no'][:8])
+                    and start<=f['rcept_no'][:8]<=end
+                    and f.get('rcept_dt',f['rcept_no'][:8])==f['rcept_no'][:8]
+                    and f.get('corp_code',corp_code)==corp_code for f in result
+                ) and len({f['rcept_no'] for f in result})==len(result):
+                    self._disclosure_windows.append((corp_code,detail,start,end,copy.deepcopy(result)))
+                    while len(self._disclosure_windows)>8 or sum(len(w[4]) for w in self._disclosure_windows)>4000:
+                        self._disclosure_windows.pop(0)
+                return result
         raise DartError('공시 목록 2,000건 초과: 기간을 나눠 수집하십시오.')
 
     async def periodic_filing(self, corp_code, year, quarter, end):

@@ -88,10 +88,10 @@ async def job_run(jid,func,*args):
     except Exception as exc:
         logging.getLogger(__name__).error('ARGUS job %s failed: %s',jid,type(exc).__name__)
         detail={'errors':['시스템 처리 오류 · '+type(exc).__name__]};status='failed'
-    await db.finish_job_reliably(jid,status,detail)
+    persisted=await db.finish_job_reliably(jid,status,detail)
     operation=getattr(func,"__name__",type(func).__name__)
     if operation=="prepare_data" and len(args)>1:operation+=":"+str(args[1])
-    logging.getLogger("uvicorn.error").info("ARGUS collection timing job=%s operation=%s status=%s elapsed_ms=%d",jid,operation,status,round((time.monotonic()-started)*1000))
+    logging.getLogger("uvicorn.error").info("ARGUS collection timing job=%s operation=%s status=%s elapsed_ms=%d",jid,operation,status if persisted else "finalization_pending_or_terminal",round((time.monotonic()-started)*1000))
 
 
 PublicGroup=Literal['profile','finance','groups','factories','employment']

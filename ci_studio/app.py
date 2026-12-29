@@ -851,6 +851,7 @@ def start_collect(payload:CollectRequest,tasks:BackgroundTasks):
 
 @app.get('/api/jobs/{job_id}')
 def get_job(job_id:int):
+    db.retry_pending_finish(job_id)
     with db.connection() as conn:
         row=conn.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     if not row:raise HTTPException(404,'수집 작업을 찾지 못했습니다. 무료 서버가 재시작됐는지 확인하십시오.')

@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,13 +87,13 @@ def db_path():
 
 
 @contextmanager
-def connection():
+def connection(timeout=20):
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=20)
+    db = sqlite3.connect(path, timeout=timeout)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON')
-    db.execute('PRAGMA busy_timeout=20000')
+    db.execute(f'PRAGMA busy_timeout={int(timeout*1000)}')
     try:
         yield db
         db.commit()
@@ -163,9 +164,9 @@ def update_job_detail(job_id,detail):
         return True
 
 
-def finish_job(job_id,status,detail):
+def finish_job(job_id,status,detail,*,timeout=20):
     """A late or repeated finalizer cannot change an already terminal job."""
-    with connection() as db:
+    with connection(timeout=timeout) as db:
         db.execute('BEGIN IMMEDIATE')
         row=db.execute("SELECT detail FROM jobs WHERE id=? AND status='running'",(job_id,)).fetchone()
         if row is None:return False
@@ -177,12 +178,48 @@ def finish_job(job_id,status,detail):
         return True
 
 
+# A completed collection can outlive a temporary writer lock. Retain only
+# its terminal metadata (not source documents) until the next poll can commit.
+_PENDING_FINISH={}
+_PENDING_LOCK=threading.Lock()
+_PENDING_LIMIT=256
+
+
+def _busy(exc):
+    return any(word in str(exc).lower() for word in ('locked','busy'))
+
+
+def retry_pending_finish(job_id):
+    key=(str(db_path().resolve()),job_id)
+    with _PENDING_LOCK:pending=_PENDING_FINISH.get(key)
+    if pending is None:return None
+    status,detail=pending
+    try:
+        # Polling should not wait another 20 seconds behind a writer.
+        applied=finish_job(job_id,status,detail,timeout=.25)
+    except sqlite3.OperationalError as exc:
+        if _busy(exc):return None
+        raise
+    with _PENDING_LOCK:
+        if _PENDING_FINISH.get(key) is pending:_PENDING_FINISH.pop(key,None)
+    return applied
+
+
 async def finish_job_reliably(job_id,status,detail):
     # A temporary SQLite writer conflict must not leave a finished job polling
     # forever. Keep retries bounded and never overwrite a terminal transition.
     for attempt in range(3):
         try:return await asyncio.to_thread(finish_job,job_id,status,detail)
         except sqlite3.OperationalError as exc:
-            if not any(word in str(exc).lower() for word in ('locked','busy')) or attempt==2:raise
+            if not _busy(exc):raise
+            if attempt==2:
+                key=(str(db_path().resolve()),job_id)
+                with _PENDING_LOCK:
+                    if key not in _PENDING_FINISH:
+                        if len(_PENDING_FINISH)>=_PENDING_LIMIT:raise
+                        # Freeze the original terminal result before returning.
+                        _PENDING_FINISH[key]=(status,json.loads(json.dumps(detail,ensure_ascii=False)))
+                logging.getLogger(__name__).warning('ARGUS job finalization deferred id=%s',job_id)
+                return False
             logging.getLogger(__name__).warning('ARGUS job finalization retry id=%s',job_id)
             await asyncio.sleep(.25*(2**attempt))
