@@ -6,6 +6,26 @@
   const el=id=>document.getElementById(id);
   const newest=list=>list.at(-1);
   function current(){if(foregroundBlocked)return;return newest([...tasks.values()].filter(t=>t.shown&&!t.minimized))}
+  // Keep activity rows observational. No timer advances the stage list.
+  function paintActivity(container,rows){
+    if(!container)return;
+    const visible=Array.isArray(rows)?rows:[];
+    container.hidden=!visible.length;
+    const signature=JSON.stringify(visible);
+    if(container.activitySignature===signature)return;
+    container.activitySignature=signature;
+    const list=container.querySelector('ul');
+    if(!list)return;
+    list.replaceChildren();
+    for(const row of visible){
+      const li=document.createElement('li');li.dataset.activityState=row.state||'running';
+      const dot=document.createElement('span');dot.className='activity-dot';dot.setAttribute('aria-hidden','true');
+      const body=document.createElement('div'),label=document.createElement('b'),text=document.createElement('span');
+      label.textContent=row.label;text.textContent=row.text;body.append(label,text);li.append(dot,body);list.append(li);
+    }
+  }
+  function activityRows(t){return t.status==='running'?(t.activity||[{label:'요청 처리',text:'확인된 응답을 기다리는 중',state:'running'}]):[]}
+  function syncInline(t){if(t?.inline)paintActivity(t.inline,activityRows(t))}
   function render(){
     const t=current();
     floating.hidden=foregroundBlocked||!!t||![...tasks.values()].some(task=>task.shown);
@@ -13,6 +33,7 @@
     el('progress-title').textContent=t.title;
     el('progress-detail').textContent=t.detail||'';
     dialog.dataset.status=t.status;
+    paintActivity(el('progress-activity'),activityRows(t));
     el('progress-state').textContent=t.status==='running'?'처리 중':t.status==='complete'?'완료':'확인 필요';
     const measured=Number.isFinite(t.completed)&&Number.isFinite(t.total)&&t.total>0;
     const bar=el('progress-bar');
@@ -42,9 +63,10 @@
     if(t.delay)t.timer=setTimeout(show,t.delay);else show();
     return id;
   }
-  function update(id,values){const t=tasks.get(id);if(t&&t.status==='running'){const minimized=t.minimized;Object.assign(t,values);if(minimized||foregroundBlocked)t.minimized=true;render()}}
-  function end(id){const t=tasks.get(id);if(t){clearTimeout(t.timer);tasks.delete(id);render()}}
-  function complete(id,values={}){const t=tasks.get(id);if(!t||t.status!=='running')return;clearTimeout(t.timer);const minimized=t.minimized;Object.assign(t,{status:values.error?'error':'complete',shown:true,...(!t.shown&&t.order<sequence?{minimized:true}:{})},values);if(minimized||foregroundBlocked)t.minimized=true;render()}
+  function update(id,values){const t=tasks.get(id);if(t&&t.status==='running'){const minimized=t.minimized;Object.assign(t,values);if(minimized||foregroundBlocked)t.minimized=true;syncInline(t);render()}}
+  function attachInline(id,container){const t=tasks.get(id);if(t&&container){t.inline=container;syncInline(t)}}
+  function end(id){const t=tasks.get(id);if(t){clearTimeout(t.timer);if(t.inline)paintActivity(t.inline,[]);tasks.delete(id);render()}}
+  function complete(id,values={}){const t=tasks.get(id);if(!t||t.status!=='running')return;clearTimeout(t.timer);const minimized=t.minimized;Object.assign(t,{status:values.error?'error':'complete',shown:true,...(!t.shown&&t.order<sequence?{minimized:true}:{})},values);if(minimized||foregroundBlocked)t.minimized=true;syncInline(t);render()}
   function setForegroundBlocked(blocked){
     foregroundBlocked=Boolean(blocked);
     if(foregroundBlocked)for(const task of tasks.values())task.minimized=true;
@@ -59,5 +81,5 @@
   el('progress-dismiss').addEventListener('click',dismiss);
   dialog.addEventListener('cancel',event=>{event.preventDefault();dismiss()});
   floating.addEventListener('click',()=>{if(foregroundBlocked)return;const shown=[...tasks.values()].filter(task=>task.shown);const t=newest(shown.filter(task=>task.status==='running'))||newest(shown);if(t){t.minimized=false;t.shown=true;render()}});
-  window.CIProgress={begin,update,end,complete,run,setForegroundBlocked,hasJob:()=>[...tasks.values()].some(t=>t.kind==='job'&&t.status==='running'),suspend(){for(const t of tasks.values())clearTimeout(t.timer);tasks.clear();render()}};
+  window.CIProgress={begin,update,end,complete,run,attachInline,paintActivity,setForegroundBlocked,hasJob:()=>[...tasks.values()].some(t=>t.kind==='job'&&t.status==='running'),suspend(){for(const t of tasks.values()){clearTimeout(t.timer);if(t.inline)paintActivity(t.inline,[])}tasks.clear();render()}};
 })();

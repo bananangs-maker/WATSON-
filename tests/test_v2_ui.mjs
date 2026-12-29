@@ -70,7 +70,7 @@ function preparationHarness(){
  const scope={value:'CFS'};
  const main={innerHTML:'',attrs:{},setAttribute(k,v){this.attrs[k]=v}};
  const state={route:'v2-business',company:'enchem',demo:false,companies:[]};
- const progress={active:new Set(),seq:0,hasJob(){return false},begin(){this.active.add(++this.seq);return this.seq},end(id){this.active.delete(id)}};
+ const progress={active:new Set(),updates:[],seq:0,update(id,v){if(this.active.has(id))this.updates.push(v.activity)},hasJob(){return false},begin(){this.active.add(++this.seq);return this.seq},end(id){this.active.delete(id)}};
  const vmContext=vm.createContext({state,window:{CIProgress:progress},$:(s)=>s==='#main'?main:s==='#scope'?scope:null,
   nav(){},updateCompanySelect(){},sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)},companyName:()=>state.company,heading:(t)=>t,panel:(t,b)=>t+b,empty:(t,b,btn)=>t+b+btn,esc,
   ctx:()=>({year:2025,quarter:4,period:'annual',scope:scope.value,as_of:'2026-12-23',demo:state.demo}),
@@ -452,4 +452,21 @@ test('fatal server replacement releases summary before unrelated pending work se
  const h=preparationHarness();
  h.run("v2PrepareRequest=kind=>kind==='market'?Promise.reject(Object.assign(Error('서버 재시작'),{code:'server_changed'})):new Promise(()=>{})");
  await assert.rejects(h.run("v2AutoPrepare(false,v2Context(),['business','market','debt'])"),e=>e.code==='server_changed');
+});
+
+test('existing job poll displays verified stages and shared jobs preserve the current view',async()=>{
+ const h=preparationHarness();
+ const first=h.run('render()');
+ await h.answer('/api/v2/prepare/industry',{status:'running',job_id:81});
+ await h.pulse();
+ await h.answer('/api/jobs/81',{status:'running',progress:[{track:'industry',label:'공식 산업 자료 조회 중',period:'2025년'}]});
+ assert.ok(h.progress.updates.some(rows=>rows?.some(r=>r.text==='2025년 · 공식 산업 자료 조회 중')));
+ const second=h.run('render()');await h.tick();
+ assert.equal(h.calls.filter(c=>c.path==='/api/v2/prepare/industry').length,1);
+ assert.ok(h.progress.updates.at(-1).some(r=>r.text==='2025년 · 공식 산업 자료 조회 중'));
+ await h.pulse();await h.answer('/api/jobs/81',{status:'partial'});
+ await Promise.all([first,second]);
+ assert.ok(h.progress.updates.some(rows=>rows?.some(r=>r.state==='review')));
+ assert.equal(h.progress.active.size,0);
+ assert.equal(h.calls.filter(c=>c.path==='/api/jobs/81').length,2);
 });

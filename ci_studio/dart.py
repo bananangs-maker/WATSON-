@@ -191,8 +191,13 @@ class DartClient:
                 if owns: await client.aclose()
 
     async def companies(self):
+        from . import job_progress
+        if job_progress.has_track('catalog'):
+            job_progress.step('catalog','공식 기업 목록 파일 다운로드 중')
         data=await self.request('corpCode.xml',binary=True)
         if not isinstance(data,bytes): raise DartError('고유번호 ZIP 미제공')
+        if job_progress.has_track('catalog'):
+            job_progress.step('catalog','기업 고유번호 XML 파싱·검색 목록 저장 중')
         return await asyncio.to_thread(self.store_companies,data)
 
     @staticmethod

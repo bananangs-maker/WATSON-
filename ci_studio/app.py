@@ -8,7 +8,7 @@ from fastapi import FastAPI,HTTPException,Request,Query,BackgroundTasks
 from fastapi.responses import JSONResponse,FileResponse,Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
-from . import db,store,reports,note_analysis,filing_analysis,report_evidence,workspace_backup,benchmark,turso
+from . import db,store,reports,note_analysis,filing_analysis,report_evidence,workspace_backup,benchmark,turso,job_progress
 from .models import StrictModel,CompanyIn,BundleIn,SyncIn,StressIn,timestamp
 from .dart import DartClient,DartError,DartUnavailable
 from .risk import evaluate,DEFAULT,VERSION as RISK_VERSION,backtest,GRADE_ORDER,config_with_defaults,validate_config
@@ -194,6 +194,11 @@ def search_companies(tasks:BackgroundTasks,q:str=Query(min_length=1,max_length=1
 
 
 async def catalog_job(job_id):
+    with job_progress.track(job_id):
+        job_progress.step('catalog','OpenDART 기업 목록 갱신 여부 확인 중')
+        await _catalog_job(job_id)
+
+async def _catalog_job(job_id):
     try:
         result=await asyncio.wait_for(DartClient().ensure_catalog(refresh_stale=True),timeout=180);status='completed'
     except asyncio.CancelledError:
@@ -866,6 +871,9 @@ def get_job(job_id:int):
     result=dict(row)
     try:result['detail']=json.loads(result['detail'])
     except ValueError:pass
+    if result['status']=='running':
+        activity=job_progress.snapshot(job_id)
+        if activity:result['progress']=activity
     return result
 
 

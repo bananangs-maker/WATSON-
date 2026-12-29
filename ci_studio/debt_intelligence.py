@@ -15,7 +15,7 @@ from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 from lxml import html
-from . import db, store, credit_events, debt_stress
+from . import db, store, credit_events, debt_stress, job_progress
 from .finance import div
 from .models import BundleIn, timestamp
 from .parsing import expand_table, safe_zip_entries
@@ -576,6 +576,7 @@ async def collect(cid,cutoff):
         return await _collect(cid,cutoff,client)
 
 async def _collect(cid,cutoff,client):
+    job_progress.step('debt','기업 및 보관 사채 공시 확인 중')
     c=store.company(cid);errors=[];count=0
     if not c.get('corp_code'):
         await client.ensure_catalog();c=store.company(cid)
@@ -586,6 +587,7 @@ async def _collect(cid,cutoff,client):
         await save_document(BundleIn(document={'company_id':cid,'provider':provider,'title':filing['report_nm'],'url':'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+receipt,'scope':'OFS','external_id':receipt,'published_at':published,'reference_date':reference,'source_type':'기업 공시','content':body}))
         existing.add((provider,receipt))
     end=cutoff.strftime('%Y%m%d')
+    job_progress.step('debt','채무 관련 공시 목록 조회 중')
     filings=await client.disclosures(c['corp_code'],(cutoff-timedelta(days=550)).strftime('%Y%m%d'),end)
     eligible=[f for f in filings if re.fullmatch(r'\d{14}',f.get('rcept_no','')) and f['rcept_no'][:8]<=end and '철' not in f.get('rm','')]
     periodic={}
@@ -596,6 +598,7 @@ async def _collect(cid,cutoff,client):
             if key not in periodic or periodic[key]['rcept_no']<f['rcept_no']:periodic[key]=f
     # Four latest public periods supply point-in-time financial history.
     for (y,q),f in sorted(periodic.items(),reverse=True)[:5]:
+        job_progress.step('debt','현금·유동성 주석 및 미상환 사채 확인 중',period=f'{y}년 Q{q}')
         receipt=f['rcept_no']; ref=f'{y}-{["03-31","06-30","09-30","12-31"][q-1]}'
         for scope in ('OFS','CFS'):
             try:
@@ -642,6 +645,7 @@ async def _collect(cid,cutoff,client):
     # A current bond may have been issued before this year's disclosure window.
     # Query around each original issue date, then also process the latest
     # amendments from the one-year window. No news or synthetic contract dates.
+    job_progress.step('debt','사채 발행 이력 및 계약 원문 탐색 중')
     instruments=await asyncio.to_thread(lambda:[x for d in stored(cid,cutoff,provider=INVENTORY) for x in parse_body(INVENTORY,d['title'],d['content'])])
     months=sorted({x['issue_date'][:7] for x in instruments if x['issue_date']<str(cutoff-timedelta(days=365))})
     for m in months[:12]:
@@ -652,6 +656,7 @@ async def _collect(cid,cutoff,client):
         except DartError:errors.append(m+' 발행 공시 검색 미확인')
     targets={f['rcept_no']:f for f in eligible if plain_title(f.get('report_nm','')) in set(KINDS)|{'사채권자집회소집','사채권자집회결의','상장채권관련기타주요사항'}}
     for receipt,f in sorted(targets.items(),reverse=True)[:80]:
+        job_progress.step('debt','발행·정정·사채권자집회 공시 확인 중')
         title=plain_title(f['report_nm']); provider=TERMS if title in KINDS else NOTICE
         if (provider,receipt) in existing:continue
         try:
@@ -659,10 +664,12 @@ async def _collect(cid,cutoff,client):
             await save(provider,f,body,day(receipt[:4]+'-'+receipt[4:6]+'-'+receipt[6:8]));count+=1
         except (DartError,ValueError):errors.append(receipt+' 사채 공시 원문 미확보')
     try:
+        job_progress.step('debt','채무불이행·신용사건 공시 확인 중')
         credit=await client.credit_disclosures(cid,'OFS',cutoff)
         count+=credit['added'];errors+=credit['gaps']
     except (DartError,ValueError):errors.append('신용사건 공시 수집 미확인')
     if len(targets)>80:errors.append('사채 공시 80건 제한 · 이전 접수번호 추가 확인 필요')
+    job_progress.step('debt','채무 계약과 상환 근거 대조 중')
     final=await asyncio.to_thread(build,cid,cutoff,replay=False)
     if not final['inventory_source']:errors.append('정기보고서 미상환 사채 원문 미확보')
     if final['coverage']['count']>final['coverage']['terms']:errors.append('일부 회차 조건 미확인')

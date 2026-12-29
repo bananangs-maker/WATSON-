@@ -8,7 +8,7 @@ class Element {
   setAttribute(k,v){this.attrs[k]=v}
   removeAttribute(k){delete this.attrs[k];if(k==='value')delete this.value}
   addEventListener(k,v){this.events[k]=v}
-  querySelector(){return this.span}
+  querySelector(selector){return selector==='ul'?this.list:this.span}
   replaceChildren(){this.children=[]}
   append(...nodes){this.children.push(...nodes)}
   showModal(){this.open=true}
@@ -16,7 +16,8 @@ class Element {
   click(){this.events.click?.({})}
 }
 function progressHarness(){
-  const ids=new Map(['analysis-progress','progress-resume','progress-title','progress-detail','progress-state','progress-bar','progress-count','progress-results','progress-dismiss','progress-hint','progress-elapsed'].map(id=>[id,new Element()]));
+  const ids=new Map(['analysis-progress','progress-resume','progress-title','progress-detail','progress-state','progress-bar','progress-count','progress-results','progress-dismiss','progress-hint','progress-elapsed','progress-activity'].map(id=>[id,new Element()]));
+  ids.get('progress-activity').list=new Element();
   const timeouts=new Map();let count=0;
   const context={window:{},document:{querySelector:q=>ids.get(q.slice(1)),getElementById:id=>ids.get(id),createElement:()=>new Element()},Date,Map,Number,
     setTimeout:fn=>{const id=++count;timeouts.set(id,fn);return id},clearTimeout:id=>timeouts.delete(id),setInterval:()=>1,clearInterval:()=>{}};
@@ -199,4 +200,21 @@ test('automatic page progress is non-blocking without losing the resume control'
  assert.equal(el('progress-resume').hidden,false);
  p.end(id);assert.equal(el('analysis-progress').open,false);
  assert.equal(el('progress-resume').hidden,true);
+});
+
+test('live activity synchronizes inline and popup, stays minimized, and clears on completion',()=>{
+ const {p,el,flush}=progressHarness(),inline=new Element();inline.list=new Element();
+ const id=p.begin('기업 요약',{minimized:true,delay:250,activity:[{label:'사업정보',text:'공시 확인 중',state:'running'}]});
+ p.attachInline(id,inline);flush();
+ assert.equal(el('analysis-progress').open,false);
+ assert.equal(inline.list.children[0].children[1].children[1].textContent,'공시 확인 중');
+ const updated=[{label:'사업정보',text:'2025년 · 원문 수집 중',state:'running'}];
+ p.update(id,{activity:updated});
+ el('progress-resume').click();
+ assert.equal(el('analysis-progress').open,true);
+ assert.equal(el('progress-activity').list.children[0].children[1].children[1].textContent,updated[0].text);
+ p.end(id);
+ assert.equal(inline.hidden,true);assert.equal(el('analysis-progress').open,false);assert.equal(el('progress-resume').hidden,true);
+ p.update(id,{activity:[{label:'old',text:'late'}]});
+ assert.equal(el('analysis-progress').open,false);assert.equal(inline.hidden,true);
 });

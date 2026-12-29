@@ -6,7 +6,7 @@ from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
 from pydantic import Field
-from . import db, store, deep_analysis, supplemental, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, research_import, public_data, public_analysis, patent_intelligence
+from . import db, store, job_progress, deep_analysis, supplemental, v2_analysis, external_data, filing_analysis, v2_business, industry_auto, production, ownership, debt_intelligence, executive_intelligence, research_workforce, research_import, public_data, public_analysis, patent_intelligence
 from .dart import DartClient, DartError, DartUnavailable, REPORT_CODES, remember
 from .models import StrictModel, BundleIn, timestamp
 from .report_blocks import blocks
@@ -77,6 +77,11 @@ def job_start(tasks,operation,func,*args):
     return {'job_id':jid,'status':'running','operation':operation,'started_at':started_at}
 
 async def job_run(jid,func,*args):
+    with job_progress.track(jid):
+        job_progress.step('operation','수집 작업 실행 중')
+        await _job_run(jid,func,*args)
+
+async def _job_run(jid,func,*args):
     started=time.monotonic()
     try:
         detail=await asyncio.wait_for(func(*args),timeout=720);status='completed' if not detail.get('errors') else ('partial' if detail.get('collected') else 'failed')
@@ -89,6 +94,7 @@ async def job_run(jid,func,*args):
     except Exception as exc:
         logging.getLogger(__name__).error('ARGUS job %s failed: %s',jid,type(exc).__name__)
         detail={'errors':['시스템 처리 오류 · '+type(exc).__name__]};status='failed'
+    job_progress.step('operation','수집 결과 상태 저장 중',replace=True)
     persisted=await db.finish_job_reliably(jid,status,detail)
     operation=getattr(func,"__name__",type(func).__name__)
     if operation=="prepare_data" and len(args)>1:operation+=":"+str(args[1])
@@ -187,13 +193,14 @@ async def _collect_market(ctx,c,stack):
     cid=ctx.company_id
     if not c.get('stock_code'):
         await DartClient().ensure_catalog();c=await asyncio.to_thread(store.company,cid)
+    job_progress.step('market','보관 시세 확인 중')
     quotes=await asyncio.to_thread(db.setting,'v2_quotes:'+cid,{})
     dates=[v2_analysis.period_end(y,q) for y in range(ctx.start_year,ctx.year+1) for q in ([4] if ctx.period=='annual' else range(1,5)) if (y,q)<=(ctx.year,4 if ctx.period=='annual' else ctx.quarter)]
     errors=[];count=0;known=next((q.get('market') for q in quotes.values() if q.get('market')),None)
     global_error=None
     for d in reversed(dates):
         if d>ctx.as_of or d>date.today():continue
-        day=d.isoformat();cached=quotes.get(day,{})
+        day=d.isoformat();job_progress.step('market','보관 시세 확인 중',period=day);cached=quotes.get(day,{})
         if cached.get('date','')<=str(ctx.as_of) and (cached.get('market_cap') or 0)>0:
             await asyncio.to_thread(external_data.remember_market_error,cid,day,None);continue
         reason=None
@@ -203,6 +210,7 @@ async def _collect_market(ctx,c,stack):
             try:
                 if client is None:
                     client=await stack.enter_async_context(httpx.AsyncClient(timeout=25,follow_redirects=False,limits=httpx.Limits(max_connections=2,max_keepalive_connections=2)))
+                job_progress.step('market','거래소·공식 시세 조회 중',period=day)
                 quote=await external_data.quote_at(c['stock_code'],d,preferred=known,client=client)
                 if quote:
                     quotes[day]=quote;count+=1;known=quote['market']
@@ -216,6 +224,7 @@ async def _collect_market(ctx,c,stack):
             errors.append(day+' '+reason)
             logger.warning('ARGUS market %s %s %s',cid,day,reason)
         await asyncio.to_thread(external_data.remember_market_error,cid,day,reason)
+    job_progress.step('market','시세 조회 처리 종료')
     logger.info('ARGUS market %s collected=%s failures=%s',cid,count,len(errors))
     return {'collected':count,'errors':errors,'provider':'FSC' if external_data.key_config('FSC') else 'KRX'}
 
@@ -284,6 +293,7 @@ async def _collect_disclosures(ctx,c,kind,client):
         end=v2_analysis.period_end(y,q)
         if end>ctx.as_of:continue
         if q==4 and date(y+1,1,1)>ctx.as_of:continue
+        job_progress.step(kind,'정기보고서 주요정보 및 보관 자료 확인 중',period=f'{y}년 Q{q}')
         report_receipt=None
         if kind=='ownership':
             try:
@@ -595,7 +605,10 @@ async def prepare_filing_data(ctx,kind):
 async def _prepare_filing_data(ctx,kind,client):
     errors=[];count=0;results=[]
     # Prevent simultaneous duplicate syncs while switching views.
+    track='financial' if kind=='financial' else kind
+    job_progress.step(track,'동시 공시 수집 작업 순서 대기 중')
     async with PREPARE_LANES.hold(ctx.company_id):
+        job_progress.step(track,'기업 고유번호 및 저장 자료 확인 중')
         c=store.company(ctx.company_id)
         if not c.get('corp_code'):
             await client.ensure_catalog()
@@ -603,11 +616,14 @@ async def _prepare_filing_data(ctx,kind,client):
         if not c.get('corp_code'):return {'collected':0,'errors':['기업 고유번호 미확인']}
         periods=prepare_periods(ctx,kind)
         for y,q in periods:
+            period=f'{y}년' if ctx.period=='annual' else f'{y}년 Q{q}'
             try:
+                job_progress.step(track,'보관 공시 및 데이터 누락 여부 확인 중',period=period)
                 coverage=await asyncio.to_thread(client.period_coverage,ctx.company_id,y,q,ctx.scope,False,False,str(ctx.as_of))
                 receipt=coverage.get('receipt')
                 # Only sync a missing/revision-incomplete period; saved facts stay intact.
                 if not receipt or coverage['gaps']:
+                    job_progress.step(track,'공식 재무제표 조회·수치 추출 중',period=period)
                     result=await client.sync(ctx.company_id,y,q,ctx.scope,as_of=str(ctx.as_of))
                     receipt=result.get('receipt')
                     status=result.get('status','source_error')
@@ -621,13 +637,16 @@ async def _prepare_filing_data(ctx,kind,client):
                 if not receipt or receipt[:8]>ctx.as_of.strftime('%Y%m%d'):continue
                 if kind in ('business','narrative','deep'):
                     headings=BUSINESS_SECTIONS if kind in ('narrative','deep') else ('주요제품및서비스','매출및수주상황','원재료및생산설비','주요계약및연구개발활동') if q==4 else ('주요제품및서비스','매출및수주상황','원재료및생산설비')
+                    job_progress.step(track,'사업보고서 원문 수집·표 구조화 중',period=period)
                     section=await client.business_sections(ctx.company_id,y,receipt,ctx.scope,q,headings)
                     count+=len(section['document_ids'])
                     errors.extend(f'{y}.{q*3:02d} {x}' for x in section['gaps'])
                     if kind in ('business','deep'):
+                        job_progress.step(track,'재무제표 주석 보관 상태 확인 중',period=period)
                         notes=await asyncio.to_thread(client.period_coverage,ctx.company_id,y,q,ctx.scope,True,False,str(ctx.as_of))
                         if not notes.get('notes'):
                             try:
+                                job_progress.step(track,'재무제표 주석 원문 수집·파싱 중',period=period)
                                 await client.document(ctx.company_id,receipt,ctx.scope,prefer_viewer=True);count+=1
                             except (DartError,ValueError):errors.append(f'{y}.{q*3:02d} 주석 미확인')
                     if kind=='business' and (y,q)==periods[0]:
@@ -641,6 +660,7 @@ async def _prepare_filing_data(ctx,kind,client):
                         if not any(deep_analysis.REASON.search(row['body']) and deep_analysis.CHANGE.search(row['body']) for row in cached):
                             additional=tuple(k for k in ('사업의개요','기타참고사항') if k not in headings)
                             if additional:
+                                job_progress.step(track,'심층 분석 관련 사업 문맥 확인 중',period=period)
                                 extra=await client.business_sections(ctx.company_id,y,receipt,ctx.scope,q,additional)
                                 count+=len(extra['document_ids'])
                                 errors.extend(f'{y}.{q*3:02d} 심층 문맥 {x}' for x in extra['gaps'])
@@ -653,6 +673,7 @@ async def _prepare_filing_data(ctx,kind,client):
                 logging.getLogger(__name__).error('ARGUS period %s/%s %s %s',y,q,kind,type(exc).__name__)
                 errors.append(f'{y}.{q*3:02d} 시스템 처리 오류 · {type(exc).__name__}')
                 results.append({'year':y,'quarter':q,'status':'system_error','message':type(exc).__name__})
+    job_progress.step(track,'기간별 공시 확인 처리 종료')
     return {'collected':count,'errors':errors,'results':results}
 
 async def collect_production(ctx):
@@ -673,10 +694,12 @@ async def _collect_production(ctx,client):
         if y<ctx.start_year:continue
         if q==4 and date(y+1,1,1)>ctx.as_of:continue
         try:
+            job_progress.step('production','정기보고서 생산설비 항목 탐색 중',period=f'{y}년 Q{q}')
             filing=await client.periodic_filing(c['corp_code'],y,q,ctx.as_of.strftime('%Y%m%d'))
             if not filing:continue
             receipt=str(filing.get('rcept_no',''))
             if not re.fullmatch(r'\d{14}',receipt) or receipt[:8]>ctx.as_of.strftime('%Y%m%d'):continue
+            job_progress.step('production','생산설비 원문 수집·표 구조화 중',period=f'{y}년 Q{q}')
             result=await client.business_sections(ctx.company_id,y,receipt,ctx.scope,q,(production.SECTION,))
             count+=len(result['document_ids'])
             errors.extend(f'{y}.{q*3:02d} {e}' for e in result['gaps'])
@@ -812,19 +835,26 @@ async def prepare_data(ctx,kind):
         async with PREPARE_LANES.hold(ctx.company_id):
             return await collect_research_workforce(ctx)
     if kind=='debt':
+        job_progress.step('debt','동시 공시 수집 작업 순서 대기 중')
         async with PREPARE_LANES.hold(ctx.company_id):
             return await debt_intelligence.collect(ctx.company_id,ctx.as_of)
     if kind in ('industry','production'):
+        job_progress.step(kind,'동시 공시 수집 작업 순서 대기 중')
         async with PREPARE_LANES.hold(ctx.company_id):
+            job_progress.step(kind,'공식 산업·생산 자료 확인 중')
             return await (collect_industry(ctx) if kind=='industry' else collect_production(ctx))
     if kind=='narrative':
+        job_progress.step(kind,'동시 공시 수집 작업 순서 대기 중')
         async with PREPARE_LANES.hold(ctx.company_id):
+            job_progress.step(kind,'사업보고서 원문 조회 중')
             c=store.company(ctx.company_id)
             if not c.get('corp_code'):
                 await DartClient().ensure_catalog();c=store.company(ctx.company_id)
             return await collect_narrative(ctx,c)
     if kind in ('staff','investments','ownership',*STAFF_KINDS):
+        job_progress.step(kind,'동시 공시 수집 작업 순서 대기 중')
         async with PREPARE_LANES.hold(ctx.company_id):
+            job_progress.step(kind,'기업 고유번호 및 공시 확인 중')
             c=store.company(ctx.company_id)
             if not c.get('corp_code'):
                 await DartClient().ensure_catalog();c=store.company(ctx.company_id)

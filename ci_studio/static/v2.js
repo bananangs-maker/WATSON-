@@ -514,6 +514,23 @@ function v2PreparationStatus(jobs){
  (scope?'<button data-v2="scope" data-value="'+scope+'">'+(scope==='OFS'?'별도':'연결')+' 재무제표 보기</button>':'')+'<button data-v2="retry">다시 확인</button></div>';
 
 }
+// Optional observers consume the existing shared preparation entry and polls.
+// They neither start additional jobs nor influence collection success.
+function v2NotifyActivity(entry){
+ for(const observer of entry.observers||[]){try{observer(entry)}catch(_){/* progress must not break analysis */}}
+}
+function v2ActivityRows(kind,entry){
+ const label=V2_PREPARE_LABELS[kind]||kind,status=entry?.status||'starting';
+ if(status==='completed')return [{label,text:'자료 확인 완료',state:'done'}];
+ if(['partial','partial_or_pending','failed','unverified','interrupted'].includes(status))return [{label,text:status==='partial'||status==='partial_or_pending'?'처리 종료 · 일부 자료 미확인':'처리 상태 또는 자료 확인 필요',state:'review'}];
+ const tracks=Array.isArray(entry?.progress)?entry.progress.filter(r=>r&&typeof r.label==='string').slice(0,5):[];
+ if(tracks.length)return tracks.map(r=>({
+   label:tracks.length>1?({financial:'재무제표',market:'거래시세',catalog:'기업 고유번호'}[r.track]||label):label,
+   text:[r.period,r.label].filter(Boolean).join(' · '),
+   state:/대기 중|처리 종료/.test(r.label)?'waiting':'running'
+ }));
+ return [{label,text:status==='starting'?'수집 요청·저장 자료 확인 중':'서버 작업 상태 확인 중',state:status==='starting'?'waiting':'running'}];
+}
 function v2PrepareRequest(kind,context,refresh=false){
  const key=v2PrepareKey(kind,context),existing=v2State.prepared.get(key);
  if(existing?.promise)return existing.promise;
@@ -523,7 +540,7 @@ function v2PrepareRequest(kind,context,refresh=false){
   try{
    const path='/api/v2/prepare/'+(kind==='staff-financial'?'financial':kind);
    let response=await api(path+(refresh?'?refresh=true':''),context),recoveries=0,polls=0;
-   entry.status=response.status;entry.detail=response.detail;
+   entry.status=response.status;entry.detail=response.detail;entry.progress=response.progress;v2NotifyActivity(entry);
    const collectedNow=['running','starting','queued','pending'].includes(entry.status);
    const deadline=Date.now()+5*60*1000;
    // A job remains pending until the server confirms a terminal result. Never
@@ -540,35 +557,47 @@ function v2PrepareRequest(kind,context,refresh=false){
       const error=Error('수집 작업이 교체되었습니다.');error.status=404;throw error;
      }
      if(job.status==='interrupted'){const error=Error('수집 작업이 중단되었습니다.');error.status=404;throw error}
-     entry.status=job.status;entry.detail=job.detail;
+     entry.status=job.status;entry.detail=job.detail;entry.progress=job.progress;v2NotifyActivity(entry);
     }catch(error){
      if(error.status!==404||recoveries>=2)throw error;
      // A redeploy can erase ephemeral job IDs or reuse an old number.
      // Reconnect by the original collection context, never trust another job.
      recoveries++;
      response=await api(path,context);
-     entry.status=response.status;entry.detail=response.detail;
+     entry.status=response.status;entry.detail=response.detail;entry.progress=response.progress;v2NotifyActivity(entry);
     }
    }
    if(!['completed','failed','partial','partial_or_pending'].includes(entry.status))throw Error('수집 완료 여부를 확인하지 못했습니다.');
    if(collectedNow&&typeof uiInvalidate==='function')uiInvalidate();
    entry.finished=Date.now();return entry;
-  }catch(e){entry.error=e;entry.status='unverified';throw e}
+  }catch(e){entry.error=e;entry.status='unverified';entry.progress=null;v2NotifyActivity(entry);throw e}
   finally{delete entry.promise}
  })();
  return entry.promise;
 }
-async function v2AutoPrepare(refresh=false,context=v2Context(),kinds=v2PrepareKind()){
+async function v2AutoPrepare(refresh=false,context=v2Context(),kinds=v2PrepareKind(),onProgress=null){
  if(context.demo||!context.company_id||!kinds.length)return [];
  // Wait for every required source, including multi-source summary pages.
  const results=await Promise.all(kinds.map(async k=>{
-  try{return {status:'fulfilled',value:await v2PrepareRequest(k,k.startsWith('staff')?{...context,scope:'OFS',period:context.period==='annual'?'annual':'ytd'}:context,refresh)}}
+  const requestContext=k.startsWith('staff')?{...context,scope:'OFS',period:context.period==='annual'?'annual':'ytd'}:context;
+  let observed,observer;
+  try{
+   const pending=v2PrepareRequest(k,requestContext,refresh);
+   if(onProgress){
+    observed=v2State.prepared.get(v2PrepareKey(k,requestContext));
+    observer=entry=>{try{onProgress(k,v2ActivityRows(k,entry))}catch(_){/* cosmetic only */}};
+    if(observed){if(observed.promise)(observed.observers??=new Set()).add(observer);observer(observed)}
+   }
+   const value=await pending;if(observer)observer(value);
+   return {status:'fulfilled',value};
+  }
   catch(reason){
    // A login expiry or replaced server invalidates the whole context,
    // so fail fast rather than waiting for unrelated collection jobs.
    if(reason.status===401||['server_changed','company_not_found'].includes(reason.code))throw reason;
+   if(observer)observer({status:'unverified'});
    return {status:'rejected',reason};
-  }
+  }finally{if(observer)observed?.observers?.delete(observer)}
  }));
  const rejected=results.filter(r=>r.status==='rejected');
  if(rejected.length===results.length&&!kinds.every(k=>k==='patents'||k==='research-workforce'||k.startsWith('public-')))throw rejected[0].reason;
