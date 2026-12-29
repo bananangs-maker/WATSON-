@@ -109,6 +109,17 @@ def stored_receipts(cid,scope):
     with db.connection() as c:
         return {r[0] for r in c.execute('SELECT external_id FROM documents WHERE company_id=? AND scope=? AND provider=?',(cid,scope,DART_PROVIDER))}
 
+def financial_receipt(docs,year,scope,as_of):
+    """Latest known primary annual receipt, with an actual statement source.
+    A later correction marker without values must block the old receipt."""
+    valid=[d for d in docs if d.get('scope')==scope and d.get('source_type')=='기업 공시'
+           and d.get('provider') in ('OpenDART','DART 정기보고서 재무제표','DART 공시 버전')
+           and d.get('reference_date')==f'{year}-12-31' and d.get('published_at','')[:10]<=str(as_of)
+           and re.fullmatch(r'\d{14}',d.get('external_id',''))]
+    if not valid:return None
+    latest=max(valid,key=lambda d:(d['published_at'],d['external_id']))['external_id']
+    return latest if any(d['external_id']==latest and d['provider']!='DART 공시 버전' for d in valid) else None
+
 async def collect_dart(ctx,c,client):
     # One listing window per focal fiscal year, capped at as-of / year+4 months.
     # For current-year monitoring allow intervening disclosures until as-of;
@@ -118,22 +129,36 @@ async def collect_dart(ctx,c,client):
     if last<first:return {'collected':0,'errors':[]}
     start,end=first.strftime('%Y%m%d'),last.strftime('%Y%m%d')
     deadline=time.monotonic()+62
-    entries=await asyncio.wait_for(client.disclosures(c['corp_code'],start,end),timeout=20)
+    errors=[]
+    listing_confirmed=False
+    try:
+        entries=await asyncio.wait_for(client.disclosures(c['corp_code'],start,end),timeout=20)
+        listing_confirmed=True
+    except (DartError,asyncio.TimeoutError,ValueError):
+        # The already collected primary receipt is still usable for its own
+        # MD&A, even when supplemental discovery is limited. Never label it
+        # as a freshly verified full disclosure listing.
+        entries=[];errors.append('추가 공시 목록 미확인 · 보관 재무공시의 원문 설명 우선 확인')
     selected=select_filings(entries,c['corp_code'],start,end)
     annual=latest_filing(entries,f'사업보고서({ctx.year}.12)',end) if ctx.period=='annual' else None
     if annual and annual.get('corp_code')==c['corp_code']:
         selected.insert(0,{'receipt':annual['rcept_no'],'title':annual['report_nm']+' · 경영진 진단 및 분석의견',
             'category':'경영진 실적·유동성 설명','ambiguous':False,'management':True})
-        selected=selected[:LIMIT]
-    # Exact as-of listing verification is separately tracked so the immutable
-    # document cannot inherit a later correction flag or confer validity on an
-    # earlier/later analysis date. Historical windows capped before as-of are
-    # context only.
-    validated=[x['receipt'] for x in selected if not x['ambiguous']] if last==ctx.as_of else []
-    with db.connection() as conn:
-        conn.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?)',(manifest_key(ctx.company_id,ctx.scope,ctx.year,ctx.as_of),time.time()+21600,json.dumps(validated)))
+    elif ctx.period=='annual' and not listing_confirmed:
+        docs=await asyncio.to_thread(store.documents,ctx.company_id,str(ctx.as_of),True,False)
+        receipt=financial_receipt(docs,ctx.year,ctx.scope,ctx.as_of)
+        if receipt:
+            selected.insert(0,{'receipt':receipt,'title':f'{ctx.year}년 경영진 실적·유동성 설명 (보관 재무공시)',
+                'category':'경영진 실적·유동성 설명','ambiguous':True,'management':True})
+    selected=selected[:LIMIT]
+    # Do not discard a previously verified manifest merely because the
+    # discovery endpoint was temporarily unavailable.
+    if listing_confirmed:
+        validated=[x['receipt'] for x in selected if not x['ambiguous']] if last==ctx.as_of else []
+        with db.connection() as conn:
+            conn.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?)',(manifest_key(ctx.company_id,ctx.scope,ctx.year,ctx.as_of),time.time()+21600,json.dumps(validated)))
     done=await asyncio.to_thread(stored_receipts,ctx.company_id,ctx.scope)
-    errors=[];count=0
+    count=0
     for item in selected:
         receipt=item['receipt']
         if receipt in done:continue
@@ -275,6 +300,7 @@ def evidence(docs,year,as_of,verified=(),scope='CFS',period='annual'):
     unless scope/period appear explicitly and correction lineage is safe."""
     allowed=[d for d in docs if d['provider'] in PROVIDERS and f'{year}-01-01'<=d['published_at'][:10]<=min(str(as_of),f'{year+1}-12-31')]
     notes=[];sources=[]
+    primary=financial_receipt(docs,year,scope,as_of) if period=='annual' else None
     # Do not use a same-title filing as causal evidence if more than one
     # version was discovered, even on a subsequent refresh.
     names=Counter(normalized_title(d['title']) for d in allowed if d['provider']==DART_PROVIDER)
@@ -294,18 +320,21 @@ def evidence(docs,year,as_of,verified=(),scope='CFS',period='annual'):
                 if '기업설명회' in d['title'] or 'IR개최' in d['title']:item['source_kind']+=' · 개최 안내일 수 있음 (발표자료 전문 아님)'
                 sections=payload.get('sections',[])
                 if sections:item['summary']=sections[0].get('body','')[:350]
-                if not ambiguous:
+                same_primary=bool(primary and d['external_id']==primary and payload.get('management') and names[normalized_title(d['title'])]==1)
+                if same_primary:
+                    item['source_kind']+=' · 분석 재무제표와 동일 접수번호'
+                if not ambiguous or same_primary:
                     for s in sections:
                         if period=='annual' and payload.get('management') and s.get('actual_scope')==scope:
                             for result in management_reasons(s['body']):
                                 notes.append({'document_id':d['id'],'locator':s['heading']+' · 경영진 설명',
-                                    'body':'','supplemental':True,'management_reason':result})
-                        if period=='annual' and '손익구조' in d['title']:
+                                    'body':'','supplemental':True,'management_reason':result|{'receipt_only':ambiguous}})
+                        if not ambiguous and period=='annual' and '손익구조' in d['title']:
                             reason=explicit_loss_reason(s['body'],year,scope)
                             if reason:
                                 notes.append({'document_id':d['id'],'locator':s['heading']+' · 매출액 또는 손익구조 변동 주요원인',
                                     'body':'','supplemental':True,'disclosed_reason':reason})
-                        notes.append({'document_id':d['id'],'locator':s['heading']+' · 원문 문장',
+                        if not ambiguous:notes.append({'document_id':d['id'],'locator':s['heading']+' · 원문 문장',
                             'body':s['body'],'supplemental':True})
             sources.append(item)
     return notes,sources

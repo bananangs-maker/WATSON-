@@ -152,3 +152,54 @@ async def verify_basic_regression():
             log.info('ARGOS basic reference audit stock=%s status=%s',stock,json.dumps({r['metric']+':'+str(r.get('year'))+':'+r.get('scope',''):r['status'] for r in result['checks'] if r['issuer']==name},sort_keys=True))
     except Exception as exc:
         log.warning('ARGOS basic regression probe interrupted: %s',type(exc).__name__)
+
+
+async def verify_recovery_window():
+    """Bounded real-service regression on both reported companies. First
+    inspect the deep result for the focal year, then check older periods
+    with the same production collection function; never import expectations."""
+    import asyncio, logging, os
+    from datetime import date
+    from . import db, store, filing_analysis, supplemental
+    from .dart import DartClient, DartError, remember
+    from .v2_routes import Context, prepare_filing_data
+    log=logging.getLogger('uvicorn.error')
+    if db.setting('basic_recovery_window_v1') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    remember('basic_recovery_window_v1',True)
+    cutoff=date.today()
+    targets=[]
+    with db.connection() as conn:
+        for ticker in ('015760','950160'):
+            matches=conn.execute('SELECT id FROM companies WHERE stock_code=? AND demo=0',(ticker,)).fetchall()
+            if len(matches)==1:targets.append((ticker,matches[0][0]))
+    verified=[]
+    for ticker,cid in targets:
+        for scope in ('CFS','OFS'):
+            data=await asyncio.to_thread(store.financials,cid,str(cutoff),scope,True,False,True)
+            if all(data.value(k,2025,4,'annual') is not None for k in ('revenue','operating_profit')):
+                verified.append((ticker,cid,scope))
+                break
+        else:continue
+        context=Context(company_id=cid,as_of=cutoff,year=2025,quarter=4,period='annual',scope=scope,start_year=2024)
+        try:
+            async with DartClient() as client:
+                outcome=await asyncio.wait_for(supplemental.collect_dart(context,store.company(cid),client),timeout=35)
+            d=await asyncio.to_thread(filing_analysis.build,cid,str(cutoff),2025,4,'annual',scope,False,2024)
+            bridge=d['profit_bridge'];causes=d.get('deep_analysis',{}).get('cases',{}).get('financial',{}).get('direct_causes',[])
+            direct=sum(bool(x.get('sources')) and '회계적 기여분' not in x['text'] for x in causes)
+            log.info('ARGOS deep endpoint probe stock=%s scope=%s collected=%s bridge=%s business_explanations=%s',ticker,scope,outcome['collected'],bool(bridge.get('effects')),direct)
+        except (DartError,ValueError,asyncio.TimeoutError) as exc:
+            log.warning('ARGOS deep endpoint probe stock=%s status=%s',ticker,type(exc).__name__)
+    for y in range(2024,2020,-1):
+        for ticker,cid,scope in verified:
+            try:
+                fin=await asyncio.to_thread(store.financials,cid,str(cutoff),scope,True,False,True)
+                keys=('revenue','operating_profit','net_income','assets','liabilities','equity')
+                missing=[k for k in keys if fin.value(k,y,4,'annual') is None]
+                if missing:
+                    ctx=Context(company_id=cid,as_of=cutoff,year=y,quarter=4,period='annual',scope=scope,start_year=y)
+                    await asyncio.wait_for(prepare_filing_data(ctx,'financial'),timeout=45)
+                fin=await asyncio.to_thread(store.financials,cid,str(cutoff),scope,True,False,True)
+                log.info('ARGOS basic history probe stock=%s year=%s scope=%s core=%s/6',ticker,y,scope,sum(fin.value(k,y,4,'annual') is not None for k in keys))
+            except (DartError,ValueError,asyncio.TimeoutError) as exc:
+                log.warning('ARGOS basic history probe stock=%s year=%s status=%s',ticker,y,type(exc).__name__)

@@ -51,11 +51,12 @@ async def lifespan(app):
         market_probe=asyncio.create_task(sequential_probes())
     if os.getenv('RENDER')=='true':
         async def diagnostic_cohort():
-            from .cohort_audit import startup_summary,verify_basic_regression
+            from .cohort_audit import startup_summary,verify_basic_regression,verify_recovery_window
             try:
                 await asyncio.sleep(2)
                 await asyncio.to_thread(startup_summary)
                 await verify_basic_regression()
+                await verify_recovery_window()
             except Exception as exc:
                 logging.getLogger('uvicorn.error').warning('ARGOS cohort diagnostic unavailable: %s',type(exc).__name__)
         cohort_probe=asyncio.create_task(diagnostic_cohort())

@@ -16,3 +16,7 @@ test('unreconciled bridge is not presented as explained',()=>{
  const html=run(`deepPanel({scope:'CFS',year:2025,cases:{financial:{domain:'financial',title:'성과',phenomenon:[]}}},['financial'],false,{profit_bridge:{previous:1,current:2,change:1,effects:[{label:'invalid',amount:100}]}})`);
  assert.doesNotMatch(html,/얼마나 영향을/);assert.match(html,/검증된 비교 수치가 부족/);
 });
+test('margin contribution in percentage points immediately follows amount decomposition',()=>{
+ const html=run(`deepPanel({scope:'CFS',year:2025,cases:{financial:{domain:'financial',title:'성과',phenomenon:[]}}},['financial'],false,{performance:{bridges:[{label:'영업이익률',change:-5,reconciles:true,effects:[{label:'매출원가율',amount:-3.5},{label:'판관비율',amount:-1.5}]}]}})`);
+ assert.match(html,/영업이익률 -5\.00%p/);assert.match(html,/매출원가율 -3\.50%p/);assert.match(html,/판관비율 -1\.50%p/);
+});

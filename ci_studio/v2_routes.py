@@ -917,7 +917,7 @@ async def prepare(kind:Literal['deep','deep-sources','financial','market','busin
         return await asyncio.to_thread(job_start,tasks,operation,public_data.collect_auto,ctx,c,group)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
     operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v4' if kind=='debt' else '')+(' collection-v8' if kind in ('business','market','financial') else '')
-    if kind=='deep-sources':operation=f'V2 심층 추가 탐색 {ctx.company_id} {ctx.scope} {ctx.year} {ctx.as_of} v1'
+    if kind=='deep-sources':operation=f'V2 심층 추가 탐색 {ctx.company_id} {ctx.scope} {ctx.year} {ctx.as_of} v2'
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,started_at,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
     if existing:

@@ -84,3 +84,29 @@ class Sources(unittest.TestCase):
             self.assertTrue(any('제품 수요' in x['text'] for x in valid['deep_analysis']['cases']['financial']['direct_causes']))
             self.assertIsNone(valid['financials']['values']['revenue'])
             self.assertNotEqual(after['fingerprint'],valid['fingerprint'])
+
+class SameReceiptFallback(unittest.IsolatedAsyncioTestCase):
+    async def test_limited_listing_still_reads_primary_management_without_claiming_revision_search(self):
+        from ci_studio.dart import DartUnavailable
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{'CI_DATA_DIR':tmp}):
+            db.init()
+            with db.connection() as c:c.execute("INSERT INTO companies(id,name,corp_code) VALUES('x','표본','12345678')")
+            receipt='20260301000001'
+            store.save_bundle(BundleIn(document={'company_id':'x','provider':'OpenDART','title':'재무제표','external_id':receipt,'reference_date':'2025-12-31','published_at':'2026-03-01','scope':'CFS','source_type':'기업 공시','content':'{}'}))
+            cli=SimpleNamespace(disclosures=AsyncMock(side_effect=DartUnavailable('추가 자료 한도')))
+            ctx=SimpleNamespace(year=2025,period='annual',scope='CFS',company_id='x',as_of=date(2026,12,30))
+            sections=[{'heading':'재무상태및영업실적','body':'원재료 가격 하락으로 인해 영업이익이 증가하였습니다.','actual_scope':'CFS'}]
+            with patch.object(s,'filing_sections',new=AsyncMock(return_value=sections)) as view:
+                r=await s.collect_dart(ctx,store.company('x'),cli)
+            self.assertEqual(r['collected'],1);self.assertTrue(r['errors'])
+            view.assert_awaited_once_with(cli,receipt,True)
+            self.assertEqual(s.manifest('x','CFS',2025,ctx.as_of),[])
+            docs=store.documents('x',str(ctx.as_of),True,False)
+            notes,sources=s.evidence(docs,2025,str(ctx.as_of),[],'CFS','annual')
+            self.assertEqual(len(notes),1);self.assertTrue(notes[0]['management_reason']['receipt_only'])
+            self.assertFalse(notes[0]['body'])  # no cross-document inferred path
+            self.assertIn('동일 접수번호',sources[0]['source_kind'])
+            self.assertFalse(s.evidence(docs,2025,'2026-02-28',[],'CFS','annual')[0])
+            # A later correction marker blocks use of the earlier management text.
+            store.save_bundle(BundleIn(document={'company_id':'x','provider':'DART 공시 버전','title':'정정','external_id':'20260401000001','reference_date':'2025-12-31','published_at':'2026-04-01','scope':'CFS','source_type':'기업 공시','content':'{}'}))
+            self.assertFalse(s.evidence(store.documents('x',str(ctx.as_of),True,False),2025,str(ctx.as_of),[],'CFS','annual')[0])

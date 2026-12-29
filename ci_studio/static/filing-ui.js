@@ -651,8 +651,13 @@ function deepPanel(data,domains=['financial'],refresh=false,analysis=null){
   const effects=b?[...b.effects].sort((a,z)=>Math.abs(z.amount)-Math.abs(a.amount)):[];
   const scale=Math.max(1,...effects.map(e=>Math.abs(e.amount)));
   const rows=effects.map(e=>'<div class="deep-driver"><span>'+esc(e.label)+'</span><span class="deep-driver-track" aria-hidden="true"><i class="'+(e.amount<0?'adverse':'favorable')+'" style="width:'+Math.min(100,Math.abs(e.amount)/scale*100)+'%"></i></span><strong>'+esc(signed(e.amount))+'</strong></div>').join('');
-  const quantified=b?'<section class="deep-focus"><h4>얼마나 영향을 주었는가</h4>'+rows+'<small class="muted">'+esc(b.method)+' · 증감 합계 일치. 회계적 기여분이며 사업적 원인과는 구분합니다.</small></section>':'';
-  const opLines=confirmed(c.direct_causes).filter(i=>!i.text.includes('회계적 기여분'));
+  const margin=isFinancial?(analysis?.performance?.bridges||[]).find(x=>x.label==='영업이익률'&&x.reconciles&&Number.isFinite(x.change)&&x.effects?.length):null;
+  const pp=v=>(v>0?'+':'')+num(v,2)+'%p';
+  const marginText=margin?'<div class="deep-margin"><strong>영업이익률 '+esc(pp(margin.change))+'</strong><small>'+margin.effects.map(e=>esc(e.label)+' '+esc(pp(e.amount))).join(' · ')+'</small></div>':'';
+  const quantified=b||margin?'<section class="deep-focus"><h4>얼마나 영향을 주었는가</h4>'+rows+marginText+'<small class="muted">'+esc(b?.method||margin?.method||'')+' · 증감 합계 일치. 회계적 기여분이며 사업적 원인과는 구분합니다.</small></section>':'';
+
+  const priority=i=>(/경영진이 밝힌 원인|매출·손익구조 변동 주요원인/.test(i.text)?4:0)+(isFinancial&&/영업이익|영업손익|손익구조/.test(i.text)?2:0);
+  const opLines=confirmed(c.direct_causes).filter(i=>!i.text.includes('회계적 기여분')).sort((a,z)=>priority(z)-priority(a));
   const causes=[...opLines,...confirmed(c.root_causes)].slice(0,3);
   const root=causes.length?causes.map(line).join(''):'<p class="muted">공시로 입증된 사업적 원인은 아직 확인하지 못했습니다.</p>';
   const hypotheses=isFinancial?(analysis?.performance?.hypotheses||[]).filter(h=>['확인','부분 확인','반증'].includes(h.status)&&h.evidence_ids?.length).slice(0,3):[];
@@ -661,7 +666,7 @@ function deepPanel(data,domains=['financial'],refresh=false,analysis=null){
   const missing=(c.gaps||[]).slice(0,2);
   const action=hypotheses.filter(h=>h.status!=='반증'&&h.next_step).map(h=>h.next_step).slice(0,2);
   const watch=next.length||action.length||missing.length?next.map(line).join('')+action.map(t=>'<p>'+esc(t)+'</p>').join('')+missing.map(line).join(''):'<p class="muted">추가 공시 확인 전 구조적 원인과 회복 조건을 확정하지 않습니다.</p>';
-  const refs=b?[...new Set([...(b.total_evidence_ids||[]),...effects.flatMap(e=>e.evidence_ids||[])])].filter(id=>analysis?.evidence?.[id]):[];
+  const refs=(b||margin)?[...new Set([...(b?.total_evidence_ids||[]),...effects.flatMap(e=>e.evidence_ids||[]),...(margin?.evidence_ids||[])])].filter(id=>analysis?.evidence?.[id]):[];
   const numericProof=refs.length?'<details class="deep-proof"><summary>정량 근거 및 산식 · '+refs.length+'개</summary>'+table(['항목','기간','원문 수치','원문 위치','접수번호','출처'],filingEvidenceRows(refs,analysis.evidence),true)+'</details>':'';
   return '<article class="deep-case"><h3>'+esc(c.title)+'</h3><section class="deep-focus deep-headline"><h4>무엇이 변화했는가</h4>'+lead+'</section>'+quantified+'<section class="deep-focus"><h4>왜 변화했는가</h4>'+root+'</section>'+validation+'<section class="deep-focus"><h4>다음 확인 사항</h4>'+watch+'</section>'+numericProof+'<details class="deep-proof deep-details"><summary>전체 분석 과정 및 근거</summary><div class="deep-stages">'+blocks+'</div>'+proof+'</details></article>';
  }).join('');
