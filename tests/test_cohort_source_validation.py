@@ -129,7 +129,7 @@ class CohortAudit(unittest.TestCase):
         import json
         from pathlib import Path
         data=json.loads((Path(__file__).parent/'cohort_expected.json').read_text())
-        self.assertEqual(len(data['issuers']),7)
+        self.assertEqual(len(data['issuers']),13)
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{'CI_DATA_DIR':d,'CI_ENABLE_DEMO':'false'}):
             db.init()
             with db.connection() as c:

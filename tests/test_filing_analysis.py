@@ -36,12 +36,17 @@ class AnalysisAPI(unittest.TestCase):
  def test_empty_company_has_gaps_not_invented_findings(self):
   r=self.client.get('/api/filing-analysis/jaewon?year=2025').json()
   self.assertEqual(r['findings'],[]);self.assertTrue(r['gaps']);self.assertEqual(r['statements'],[])
+  self.assertEqual(r['performance']['status'],'unverified');self.assertEqual(r['performance']['bridges'],[])
  def test_bounds_and_scope(self):
   self.assertEqual(self.client.get('/api/filing-analysis/dongjin?quarter=5').status_code,422)
   self.assertEqual(self.client.get('/api/filing-analysis/dongjin?year=2025&start_year=2026').status_code,422)
  def test_source_excerpt_is_not_full_statement_or_notes(self):
   r=self.client.get('/api/filing-analysis/dongjin?year=2025').json()
   self.assertTrue(r['findings']);self.assertEqual(r['coverage']['notes'],0)
+  self.assertEqual(r['performance']['version'],1)
+  for b in r['performance']['bridges']:
+   self.assertTrue(b['reconciles'])
+   self.assertTrue(all(e in r['evidence'] for e in b['evidence_ids']))
   for f in r['findings']:
    self.assertTrue(f['evidence_ids'])
    for eid in f['evidence_ids']:self.assertIn(eid,r['evidence'])

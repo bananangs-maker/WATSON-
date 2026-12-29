@@ -242,7 +242,7 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
     last=min(year,as_of.year)
     if period!='annual' and quarter<4:last=min(last,year-1)
     data=filing_analysis.build(cid,str(as_of),last,4,'annual',scope,demo,start_year) if last>=start_year and (view!='production' or demo) else {}
-    result={k:data.get(k) for k in ('business','operations','rd_labels','business_metrics','evidence','cash_details','cash_labels','note_tables','financials','year','scope','deep_analysis')}
+    result={k:data.get(k) for k in ('business','operations','rd_labels','business_metrics','evidence','cash_details','cash_labels','note_tables','financials','year','scope','deep_analysis','performance')}
     for k in ('business','operations','business_metrics','cash_details','note_tables','financials'):
         if result[k] is None:result[k]=[]
     for k in ('rd_labels','evidence','cash_labels'):
@@ -265,7 +265,10 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
     if view=='overview':
         # The charts use only these groups. Do not ship note tables, cash
         # details or every other analysis evidence record to business tabs.
-        result={k:result[k] for k in ('business','operations','rd_labels','evidence','note','year','scope','deep_analysis')}
+        result={k:result[k] for k in ('business','operations','rd_labels','evidence','note','year','scope','deep_analysis','performance')}
+        if result.get('performance'):
+            p=result['performance']
+            result['performance']={k:p.get(k) for k in ('version','status','bank','scope','as_of','prices','price_levels','gaps')}|{'hypotheses':[h for h in p.get('hypotheses',[]) if any(word in h['title'] for word in ('산업','원가','전가'))]}
         def evidence_ids(value):
             if isinstance(value,dict):
                 for k,v in value.items():
@@ -273,7 +276,7 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
                     else:yield from evidence_ids(v)
             elif isinstance(value,list):
                 for v in value:yield from evidence_ids(v)
-        needed=set(evidence_ids(result['business']))|set(evidence_ids(result['operations']))
+        needed=set(evidence_ids(result['business']))|set(evidence_ids(result['operations']))|set(evidence_ids(result.get('performance')))
         result['evidence']={k:v for k,v in result['evidence'].items() if k in needed}
     return result
 

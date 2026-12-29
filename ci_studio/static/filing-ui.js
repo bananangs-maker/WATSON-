@@ -226,6 +226,90 @@ async function filingPage(preparation='') {
  return html+(active==='review'?await notesPage():filingNotes(data));
 }
 
+function performanceAssumptions(p,financial,risk) {
+ if(p.bank||!p.annual)return '';
+ const value=k=>p.series?.find(r=>r.key===k)?.points?.at(-1)?.value;
+ const field=(name,label,unit)=>'<label class="filing-trend-control">'+esc(label)+' ('+esc(unit)+')<input type="number" step="any" required name="'+name+'" placeholder="직접 입력"></label>';
+ let html='';
+ if(financial&&Number.isFinite(value('nopat'))&&Number.isFinite(value('invested_capital_proxy'))&&value('invested_capital_proxy')>0){
+  html+='<details class="filing-finding"><summary>WACC · EVA 가정 계산</summary><form data-performance-calc="wacc" data-nopat="'+value('nopat')/1e8+'" data-capital="'+value('invested_capital_proxy')/1e8+'" class="finding-detail"><p class="small muted">NOPAT 및 평균투하자본 대용치 · 시장 입력은 임의 적용하지 않습니다. 부채는 시장가치 또는 명시적 장부가치 대용을 입력하십시오.</p><div class="filing-scorecard">'+[['rf','무위험수익률','%'],['beta','베타','배'],['premium','시장위험프리미엄','%'],['debtRate','타인자본비용','%'],['tax','적용세율','%'],['equity','자기자본 시장가치','억원'],['debt','부채 가치','억원']].map(a=>field(...a)).join('')+'</div><button type="submit">가정 계산</button><p data-calc-result role="status" class="small"></p></form></details>';
+ }
+ if(risk&&['revenue','operating_profit','cfo','capex'].every(k=>Number.isFinite(value(k)))){
+  html+='<details class="filing-finding"><summary>손익·FCF 가정 민감도</summary><form data-performance-calc="scenario" data-sales="'+value('revenue')/1e8+'" data-op="'+value('operating_profit')/1e8+'" data-ocf="'+value('cfo')/1e8+'" data-capex="'+value('capex')/1e8+'" class="finding-detail"><p class="small muted">다른 조건 유지 가정. 판가와 판매량의 교차효과는 곱으로 반영합니다. 비용 변동과 영업현금 변동은 별도로 입력하며, 이익 변동을 현금으로 자동 가정하지 않습니다. 변동이 없으면 0 입력.</p><div class="filing-scorecard">'+[['price','평균 판매가격 변동','%'],['volume','판매량 변동','%'],['cost','영업비용 변동액','억원'],['ocf','영업현금 변동액','억원'],['capex','CAPEX 변동액','억원']].map(a=>field(...a)).join('')+'</div><button type="submit">가정 계산</button><p data-calc-result role="status" class="small"></p></form></details>';
+ }
+ return html;
+}
+function performanceAssumptionResult(kind,input,base){
+ if(!Object.values(input).every(Number.isFinite))return null;
+ if(kind==='wacc'){
+  const {rf,beta,premium,debtRate,tax,equity,debt}=input;
+  if(tax<0||tax>100||equity<0||debt<0||equity+debt<=0||!(base.capital>0))return null;
+  const rate=((rf+beta*premium)*equity+debtRate*(1-tax/100)*debt)/(equity+debt);
+  return {wacc:rate,eva:base.nopat-rate/100*base.capital};
+ }
+ if(kind==='scenario'){
+  if(input.price< -100||input.volume< -100||base.capex+input.capex<0)return null;
+  const revenue=base.sales*(1+input.price/100)*(1+input.volume/100);
+  const profit=base.op+(revenue-base.sales)-input.cost;
+  return {revenue,profit,margin:revenue>0?profit/revenue*100:null,ocf:base.ocf+input.ocf,fcf:base.ocf+input.ocf-base.capex-input.capex};
+ }
+ return null;
+}
+document.addEventListener('submit',event=>{
+ const form=event.target.closest('[data-performance-calc]');if(!form)return;
+ event.preventDefault();
+ const input={};for(const [k,v] of new FormData(form)){input[k]=String(v).trim()===''?NaN:Number(v);}
+ const base={};for(const [k,v] of Object.entries(form.dataset))if(k!=='performanceCalc')base[k]=Number(v);
+ const result=performanceAssumptionResult(form.dataset.performanceCalc,input,base),target=form.querySelector('[data-calc-result]');
+ if(!result){target.textContent='유효한 가정을 모두 입력하십시오.';return;}
+ if('wacc' in result)target.textContent='가정 결과 · WACC '+num(result.wacc,2)+'% · EVA '+num(result.eva,2)+'억원 (추정)';
+ else target.textContent='가정 결과 · 매출 '+num(result.revenue,2)+'억원 · 영업이익 '+num(result.profit,2)+'억원 · 영업이익률 '+(result.margin==null?'미산출':num(result.margin,2)+'%')+' · OCF '+num(result.ocf,2)+'억원 · FCF '+num(result.fcf,2)+'억원';
+});
+
+function performancePanel(data, domains=['financial','risk','business','production']){
+ const p=data?.performance;if(!p)return '';
+ const ev=data.evidence||{};
+ const money=(v,u)=>v==null?'미확인':num(v/(u==='원'?1e8:1),2)+(u==='원'?'억원':u==='%p'?'%':u);
+ const change=(v,u)=>v==null?'미확인':signedValue(v,u==='원'?'억원':u,u==='원'?1e8:1);
+ const source=(refs)=>{const unique=[...new Set((refs||[]).filter(id=>ev[id]))];
+  return unique.length?'<details><summary class="small muted">산식 입력 근거 · '+unique.length+'개</summary>'+table(['항목','기간','원문 수치','원문 위치','접수번호','출처'],filingEvidenceRows(unique,ev),true)+'</details>':''};
+ const financial=domains.includes('financial'),risk=domains.includes('risk'),business=domains.includes('business'),production=domains.includes('production');
+ const cashNames=['영업현금흐름','FCF','재무활동현금흐름','투자활동현금흐름','순차입금'];
+ const selected=(p.bridges||[]).filter(b=>financial&&!cashNames.includes(b.label)||risk&&cashNames.includes(b.label));
+ let blocks='';
+ if(selected.length)blocks+=selected.map(b=>{
+  const max=Math.max(1e-12,...b.effects.map(e=>Math.abs(e.amount)));
+  const rows=b.effects.map(e=>[esc(e.label),change(e.amount,b.unit),e.contribution==null?'—':num(e.contribution,1)+'%',
+   '<span class="bridge-mini-track" style="display:block;width:100%;min-width:60px;height:6px;background:var(--line,transparent);border-radius:3px"><i style="display:block;height:100%;width:'+Math.min(100,Math.abs(e.amount)/max*100)+'%;background:'+(e.amount<0?'#b86b6b':'#3584e4')+';border-radius:3px"></i></span>']);
+  return '<details class="filing-finding"><summary><span class="finding-title">'+esc(b.label)+'</span><strong class="small">'+change(b.change,b.unit)+'</strong></summary><div class="finding-detail"><p class="small muted">'+money(b.previous,b.unit)+' → '+money(b.current,b.unit)+' · '+esc(b.method)+'</p>'+table(['변동 요인','기여액 / 폭','기여 비중','상대 규모'],rows,true)+'<p class="small muted">실제 변동과 합계 '+(b.reconciles?'일치':'검증 필요')+' · 상쇄효과는 음수 또는 100% 초과 가능 · 미설명 잔차 '+change(b.residual,b.unit)+'</p>'+source(b.evidence_ids)+'</div></details>';
+ }).join('');
+ const prices=p.prices||[];
+ if(business&&prices.length)blocks+='<div class="panel-body"><h3>판가와 원재료 가격 전년비</h3>'+table(['사업부문','판매가격','원재료 가격','스프레드'],prices.map(r=>[esc(r.branch),r.sale?((r.sale.approximate?'약 ':'')+change(r.sale.value,'%')):'미확인',r.input?((r.input.approximate?'약 ':'')+change(r.input.value,'%')):'미확인',change(r.spread,'%p')]),true)+'<p class="small muted">공시 부문 기준 상대 가격 변화이며, 실제 마진 변동폭이나 가격 전가율과 같지 않습니다.</p>'+source(prices.flatMap(r=>[...(r.sale?.evidence_ids||[]),...(r.input?.evidence_ids||[])]))+'</div>';
+ const levels=p.price_levels||[];
+ if(business&&levels.length){
+  const years=[...new Set(levels.flatMap(r=>r.points.map(p=>p.year)))].sort((a,b)=>a-b);
+  blocks+='<details class="filing-finding"><summary>제품·원재료 단가 추이 (공시 단위)</summary><div class="finding-detail">'+table(['품목 · 구분','단위',...years,'전년비'],levels.map(r=>[esc(r.label)+'<div class="small muted">'+esc(r.caption)+'</div>',esc(r.unit),...years.map(y=>{const v=r.points.find(p=>p.year===y)?.value;return v==null?'—':num(v,2)}),change(r.yoy,'%')]),true)+source(levels.flatMap(r=>r.points.flatMap(x=>x.evidence_ids)))+'</div></details>';
+ }
+ const metricKeys=financial?['revenue','cogs','sga','gross','operating_profit','operating_margin','cost_ratio','sga_ratio','pnl_da','performance_ebitda','performance_ebitda_margin','gpa','roe','roa','roic_proxy','leverage','ic_turnover','asset_turnover_perf','revenue_growth','cogs_growth','sga_growth','gross_growth','operating_profit_growth','incremental_roic_1','incremental_roic_3','incremental_roic_5']:risk?['cfo','cfi','cff','fcf','capex','ocf_capex_coverage','debt','net_debt','net_debt_ebitda_verified','debt_ocf','interest','interest_coverage','cum_fcf','debt_assets','cash_conversion']:production?['capex','capex_ratio','capex_ocf','capex_ebitda','capex_da','ppe','ppe_turnover','asset_turnover_perf','pnl_da','da_ratio','roic_proxy','capex_growth','ppe_growth','cum_capex','cip','cip_additions','cip_transfers']:[];
+ const rows=(p.series||[]).filter(r=>metricKeys.includes(r.key));
+ if(rows.length){
+  const years=rows[0].points.map(x=>x.year);
+  blocks+='<details class="filing-finding"><summary>동일 기준 연도별 상세 지표</summary><div class="finding-detail">'+table(['항목',...years],rows.map(r=>[esc(r.label),...r.points.map(x=>money(x.value,r.unit))]),true)+source(rows.flatMap(r=>r.points.flatMap(x=>x.evidence_ids)))+'</div></details>';
+  const charts=financial?[['영업이익·EBITDA',['operating_profit','performance_ebitda'],'억원'],['비용률·영업이익률',['cost_ratio','sga_ratio','operating_margin'],'%']]:risk?[['현금흐름과 잉여현금',['cfo','cfi','cff','fcf'],'억원']]:production?[['설비투자 및 손익 반영 상각',['capex','pnl_da'],'억원']]:[];
+  for(const [title,keys,u] of charts){
+   const series=rows.filter(r=>keys.includes(r.key)).map(r=>({name:r.label,values:r.points.map(x=>x.value==null?null:x.value/(u==='억원'?1e8:1))}));
+   if(series.length>1)blocks+='<div class="panel-body">'+chart(years,series,title,u)+'</div>';
+  }
+ }
+ blocks+=performanceAssumptions(p,financial,risk);
+ if(production&&p.production_changes?.length)blocks+='<details class="filing-finding"><summary>생산·가동률 동기간 변화</summary><div class="finding-detail">'+table(['동일 분류','항목','전기','당기','증감','기준'],p.production_changes.map(r=>[esc(r.label),esc(r.metric),num(r.previous,2)+' '+esc(r.unit),num(r.current,2)+' '+esc(r.unit),change(r.change,r.unit==='%'?'%p':r.unit),esc(r.scope+' · '+r.basis)]),true)+source(p.production_changes.flatMap(r=>r.evidence_ids))+'</div></details>';
+ const hs=(p.hypotheses||[]).filter(h=>financial||risk&&/자금조달/.test(h.title)||production&&/상각|설비|회수/.test(h.title)||business&&/전가|산업|원가/.test(h.title));
+ if(hs.length)blocks+='<div class="panel-body"><h3>가설 검증 및 반증</h3>'+hs.map(h=>'<details class="filing-finding"><summary><span class="finding-title">'+esc(h.title)+'</span>'+badge(h.status,h.status==='근거 부족'?'amber':'')+'</summary><div class="finding-detail"><p>'+esc(h.reason)+'</p><p class="small muted">다음 검증 · '+esc(h.next_step)+'</p>'+source(h.evidence_ids)+'</div></details>').join('')+'</div>';
+ if(!blocks&&p.bank&&!financial)return '';
+ if(p.gaps?.length)blocks+='<details class="filing-finding"><summary>데이터 확보 한계 및 미확인 사항</summary><div class="finding-detail">'+p.gaps.map(g=>'<p class="small muted">'+esc(g)+'</p>').join('')+'</div></details>';
+ return blocks?panel('재무성과 요인분해 · 교차 검증','<p class="panel-body small muted">확인된 수치와 회계적으로 산출한 기여도 · 사업 원인 가설은 별도 표시 · '+esc(p.scope||data.scope||'')+' · 기준일 '+esc(p.as_of||data.as_of||'')+'</p>'+blocks):'';
+}
+
 function filingCore(data) {
  const riskCount = data.findings.filter(row => row.tone === 'negative').length;
  const improvements = data.findings.filter(row => row.tone === 'positive').length;
@@ -241,7 +325,7 @@ function filingCore(data) {
  </details>`;
  const narrative = data.narratives.length ? panel('함께 확인할 공시 문장', data.narratives.slice(0, 5).map(note =>
   `<details class="filing-finding"><summary><span class="finding-title">${esc(note.title)}</span></summary><div class="finding-detail"><p>${esc(note.excerpt)}</p><p class="small muted">${esc(note.status)}</p>${sourceBtn(note.document_id)}</div></details>`).join('')) : '';
- return deepPanel(data.deep_analysis,['financial','risk'],true) + filingScorecard(data) + checks + filingBridge(data) + trend + narrative + coverage;
+ return deepPanel(data.deep_analysis,['financial','risk'],true) + filingScorecard(data) + performancePanel(data,['financial','risk','business','production']) + checks + filingBridge(data) + trend + narrative + coverage;
 }
 
 function filingEvidencePeriod(cell) {
@@ -258,7 +342,7 @@ function filingEvidenceRows(ids, records=state.filing.evidence) {
  }).map(([evidence, cell]) => [
   esc(evidence.label), esc(filingEvidencePeriod(cell)),
   esc(cell.raw !== undefined ? cell.raw + (cell.raw.endsWith('%') && cell.original_unit === '%' ? '' : ' ' + cell.original_unit) : num(cell.value, 0) + '원'),
-  `<span class="small">${esc(cell.note_title || cell.title || '')}<br>${esc(cell.locator)}${cell.method ? '<br>' + esc(cell.method) : ''}</span>`, esc(cell.receipt || ''), sourceBtn(cell.document_id)
+  `<span class="small">${esc(cell.note_title || cell.title || '')}<br>${esc(cell.locator)}${cell.method ? '<br>' + esc(cell.method) : ''}</span>`, esc(cell.receipt || '')+((cell.published_at||evidence.published_at)?'<div class="small muted">'+esc(String(cell.published_at||evidence.published_at).slice(0,10))+'</div>':''), sourceBtn(cell.document_id)
  ]);
 }
 function showFilingEvidence(id) {
@@ -413,7 +497,7 @@ function filingBusiness(data,view='all') {
    <div id="business-detail-${esc(group.key)}">${businessYear(group, latest.year)}</div>
   </div>`);
  });
- return charts.join('') + (view==='sales'?'':filingCommercial(data) + filingOperations(data) + revisionPanel(data));
+ return charts.join('') + performancePanel(data,['business']) + (view==='sales'?'':filingCommercial(data) + filingOperations(data) + revisionPanel(data));
 }
 
 function filingCashDetail(data, year) {
@@ -442,7 +526,7 @@ function filingCashDetail(data, year) {
 
 function filingCash(data) {
  if (!data.cash_details) return annualDetailEmpty();
- return filingInvestment(data) + panel('연도별 현금 변동 근거', `<div class="panel-body">
+ return filingInvestment(data) + performancePanel(data,['risk']) + panel('연도별 현금 변동 근거', `<div class="panel-body">
    ${annualPicker('cash-detail-year', '상세 기준연도', data.cash_details.map(item => item.year), data.year)}
    <div id="cash-detail-period">${filingCashDetail(data, data.year)}</div>
  </div>`);
@@ -561,7 +645,8 @@ function deepHydrate(main,token){
  loadFilingAnalysis().then(data=>{
   if(!current())return;
   for(const slot of slots)if(main.contains(slot)){
-   const html=deepPanel(data.deep_analysis,slot.dataset.deepDomains.split(','),true);
+   const domains=slot.dataset.deepDomains.split(',');
+   const html=deepPanel(data.deep_analysis,domains,true)+performancePanel(data,domains);
    if(html){slot.outerHTML=html}else slot.innerHTML='<div class="panel-header"><h2>심층 원인 분석</h2></div>'+empty('심층 근거 미확인','','<button data-v2="deep-refresh">관련 공시 추가 확인</button>');
   }
   if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);

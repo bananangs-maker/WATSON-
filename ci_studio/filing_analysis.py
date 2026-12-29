@@ -19,7 +19,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.16-portability'
+VERSION='filings-2.17-performance'
 # Bounded striped locks prevent duplicate expensive parsing on simultaneous reads.
 _BUILD_LOCKS=tuple(threading.Lock() for _ in range(64))
 
@@ -542,7 +542,13 @@ def _build_uncached(cid,as_of,year,quarter,period,scope,demo,start_year,c,docs,v
         'gaps':gaps,'checks':current['checks'],'source_ids':sorted({e['document_id'] for e in evidence.values()}),
         'limits':['분석 해석은 수치 관계에 대한 조건부 설명입니다. 원인·사업 전망을 확정하지 않습니다.',
                   '분기·누적·TTM 선택 시 재무제표는 해당 기준, 주석 비교는 동일 분기 공시의 당기·전기 표시 기준입니다.']}
-    from . import deep_analysis
+    from . import deep_analysis, performance
+    try:
+        result['performance']=performance.build(result,fin,notes_by_year,statements_by_year,business_by_year,docs,fact_evidence)
+        result['source_ids']=sorted({e['document_id'] for e in evidence.values()})
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError) as exc:
+        logging.getLogger(__name__).warning('Performance analysis unavailable: %s',type(exc).__name__)
+        result['performance']={'status':'unverified','gaps':['재무성과 검증 실패 · 기존 재무 데이터 유지']}
     try:
         extra_notes,extra_sources=supplemental.evidence(docs,year,as_of,verified,scope,period) if not demo else ([],[])
         result['deep_analysis']=deep_analysis.build(result,notes+business_by_year.get(year,[]),docs,extra_notes,extra_sources)

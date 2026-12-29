@@ -305,8 +305,23 @@ def draft_sections(ctx,template_sections=None):
                                                   f['evidence_ids']),
                            paragraph(f['interpretation'],'interpretation',f['source_ids']),
                            paragraph(f['follow_up'],'implication',f['source_ids'])])
+    performance=analysis.get('performance',{})
+    if end not in pending:
+        for b in performance.get('bridges',[]):
+            unit='억원' if b['unit']=='원' else b['unit']
+            scale=1e8 if b['unit']=='원' else 1
+            item=table(['요인 · '+b['label'],'기여 ('+unit+')','기여 비중(%)'],
+                       [[e['label'],round(e['amount']/scale,2),'미확인' if e['contribution'] is None else round(e['contribution'],2)] for e in b['effects']], 'calculated')
+            item['description']=b['method']+' · 실제 변동 '+str(round(b['change']/scale,2))+unit
+            linked.append(report_evidence.sourced(analysis,item,b['evidence_ids']))
+        hypotheses=performance.get('hypotheses',[])
+        if hypotheses:
+            linked.append(report_evidence.sourced(analysis,table(['원인 가설','검증 상태','검증·반증 및 후속 확인'],
+                [[h['title'],h['status'],h['reason']+' '+h['next_step']] for h in hypotheses],'interpretation'),
+                [ref for h in hypotheses for ref in h['evidence_ids']]))
     if 'financial' in chosen:
         lookup['financial']['blocks'].extend(linked)
+        lookup['financial']['missing']+=performance.get('gaps',[])
         lookup['financial']['missing']+=analysis['gaps']
     risk_gaps=next((section['missing'] for section in result if section['key']=='risks'),[])
     priorities=list(dict.fromkeys([*risk_gaps,*(f['follow_up'] for f in analysis['findings'][:2] if end not in pending)]))
