@@ -91,6 +91,12 @@ class CollectionRecovery(unittest.IsolatedAsyncioTestCase):
             client.viewer_section=section
             result=await client.sync('listed',2025,4,'CFS','2026-12-24')
             self.assertEqual((result['status'],result['available_scope']),('scope_mismatch','OFS'))
+            saved=client.period_coverage('listed',2025,4,'CFS',False,False,'2026-12-24')
+            self.assertEqual(saved['scope_status'],'scope_mismatch')
+            calls=client.request.await_count
+            repeat=await client.sync('listed',2025,4,'CFS','2026-12-24')
+            self.assertEqual(repeat['status'],'scope_mismatch')
+            self.assertEqual(client.request.await_count,calls)
             self.assertIsNone(build('listed','2026-12-24',2025,4,'annual','CFS',False,2025)['rows'][0]['values']['revenue'])
             self.assertEqual((await client.sync('listed',2025,4,'OFS','2026-12-24'))['status'],'collected')
             self.assertEqual(build('listed','2026-12-24',2025,4,'annual','OFS',False,2025)['rows'][0]['values']['revenue'],400000)

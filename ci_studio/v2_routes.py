@@ -84,7 +84,7 @@ async def job_run(jid,func,*args):
 async def _job_run(jid,func,*args):
     started=time.monotonic()
     try:
-        detail=await asyncio.wait_for(func(*args),timeout=720);status='completed' if not detail.get('errors') else ('partial' if detail.get('collected') else 'failed')
+        detail=await asyncio.wait_for(func(*args),timeout=720);status='completed' if not detail.get('errors') else ('partial' if detail.get('collected') or any(r.get('core_status') in ('complete','partial') for r in detail.get('results',[])) else 'failed')
     except asyncio.CancelledError:
         reason='수집이 중단되었습니다. 다시 확인하면 저장된 자료를 재사용합니다.'
         await db.finish_job_reliably(jid,'interrupted',{'errors':[reason],'reason':reason})
@@ -642,28 +642,74 @@ async def _prepare_filing_data(ctx,kind,client):
             c=store.company(ctx.company_id)
         if not c.get('corp_code'):return {'collected':0,'errors':['기업 고유번호 미확인']}
         periods=prepare_periods(ctx,kind)
+        # First guarantee statement coverage for EVERY requested period before
+        # any optional narrative or notes collection can exhaust API capacity.
+        ready=[];provider_blocked=None
         for index,(y,q) in enumerate(periods,1):
             period=f'{y}년' if ctx.period=='annual' else f'{y}년 Q{q}'
             try:
-                job_progress.step(track,f'분석 대상 {index}/{len(periods)}기간 · 보관 공시 및 데이터 누락 여부 확인 중',period=period)
+                job_progress.step(track,f'기본 재무정보 {index}/{len(periods)}기간 · 보관 공시 및 필수 계정 확인 중',period=period)
                 coverage=await asyncio.to_thread(client.period_coverage,ctx.company_id,y,q,ctx.scope,False,False,str(ctx.as_of))
                 receipt=coverage.get('receipt')
-                # Only sync a missing/revision-incomplete period; saved facts stay intact.
-                if not receipt or coverage['gaps']:
+                status='reused'
+                result=coverage
+                if coverage.get('scope_status')=='scope_mismatch':
+                    status='scope_mismatch'
+                    result=coverage|{'message':'공시 원문에서 확인된 재무 범위 불일치'}
+                elif not receipt or coverage.get('core_gaps',coverage['gaps']):
                     job_progress.step(track,'공식 재무제표 조회·수치 추출 중',period=period)
-                    result=await client.sync(ctx.company_id,y,q,ctx.scope,as_of=str(ctx.as_of))
-                    receipt=result.get('receipt')
+                    if provider_blocked and not receipt:
+                        result={'status':'source_unavailable','core_status':coverage.get('core_status','unverified'),
+                                'core_gaps':coverage.get('core_gaps',[]),'message':provider_blocked}
+                    else:result=await client.sync(ctx.company_id,y,q,ctx.scope,as_of=str(ctx.as_of))
+                    receipt=result.get('receipt') or receipt
                     status=result.get('status','source_error')
-                    results.append({'year':y,'quarter':q,'status':status,'message':result.get('message',''),
-                                    'available_scope':result.get('available_scope'),'receipt':receipt})
-                    if status=='collected':count+=1
-                    elif status=='partial':
-                        count+=int(bool(result.get('facts')));errors.append(f'{y}.{q*3:02d} {result.get("message",status)}')
-                    else:errors.append(f'{y}.{q*3:02d} {result.get("message",status)}')
-                    if result.get('basis')=='audit' or status=='scope_mismatch':continue
-                else:
-                    results.append({'year':y,'quarter':q,'status':'reused','receipt':receipt})
-                if not receipt or receipt[:8]>ctx.as_of.strftime('%Y%m%d'):continue
+                core_status=result.get('core_status')
+                if status in ('collected','reused') and core_status in ('partial','unverified'):
+                    status='partial'
+                message=result.get('message','')
+                if core_status in ('partial','unverified') and status!='scope_mismatch':
+                    message='기본 재무정보 미확보: '+', '.join(result.get('core_gaps',[]))+((' · '+message) if message else '')
+                entry={'year':y,'quarter':q,'status':status,'message':message,
+                       'available_scope':result.get('available_scope'),'receipt':receipt,
+                       'core_status':core_status,'core_gaps':result.get('core_gaps',[]),
+                       'optional_gaps':result.get('optional_gaps',[]),'balance_check':result.get('balance_check')}
+                results.append(entry)
+                if status=='collected':count+=1
+                elif status=='partial':
+                    count+=int(bool(result.get('facts')));errors.append(f'{y}.{q*3:02d} {message}')
+                elif status!='reused':errors.append(f'{y}.{q*3:02d} {message or status}')
+                if result.get('balance_check')=='review':
+                    errors.append(f'{y}.{q*3:02d} 자산·부채·자본 합계 불일치 · 원문 검토 필요')
+                if receipt and receipt[:8]<=ctx.as_of.strftime('%Y%m%d') and status!='scope_mismatch':
+                    ready.append((y,q,receipt,entry,result.get('basis')=='audit' or result.get('provider')=='DART 감사보고서'))
+            except DartUnavailable as e:
+                provider_blocked=str(e)
+                errors.append(str(e))
+                results.append({'year':y,'quarter':q,'status':'source_unavailable','message':str(e),'core_status':'unverified'})
+                # Continue with stored periods. Do not consume further authenticated
+                # capacity once the provider is unavailable; known receipts may
+                # still be recovered through the viewer by the collector.
+                continue
+            except (DartError,ValueError) as e:
+                errors.append(f'{y}.{q*3:02d} {e}')
+                results.append({'year':y,'quarter':q,'status':'source_error','message':str(e),'core_status':'unverified'})
+            except Exception as exc:
+                logging.getLogger(__name__).error('ARGOS core period %s/%s %s %s',y,q,kind,type(exc).__name__)
+                errors.append(f'{y}.{q*3:02d} 시스템 처리 오류 · {type(exc).__name__}')
+                results.append({'year':y,'quarter':q,'status':'system_error','message':type(exc).__name__,'core_status':'unverified'})
+        for y,q,receipt,entry,is_audit in ready:
+            period=f'{y}년' if ctx.period=='annual' else f'{y}년 Q{q}'
+            try:
+                # Retry optional financial accounts only after the core pass.
+                if entry['status']=='reused' and entry.get('optional_gaps'):
+                    job_progress.step(track,'현금흐름·투자계정 추가 확인 중',period=period)
+                    supplemental=await client.sync(ctx.company_id,y,q,ctx.scope,as_of=str(ctx.as_of))
+                    if supplemental.get('receipt')==receipt:
+                        entry['optional_gaps']=supplemental.get('optional_gaps',entry['optional_gaps'])
+                if entry.get('optional_gaps'):
+                    errors.append(f'{y}.{q*3:02d} '+', '.join(entry['optional_gaps']))
+                if is_audit:continue
                 if kind in ('business','narrative','deep'):
                     headings=BUSINESS_SECTIONS if kind in ('narrative','deep') else ('주요제품및서비스','매출및수주상황','원재료및생산설비','주요계약및연구개발활동') if q==4 else ('주요제품및서비스','매출및수주상황','원재료및생산설비')
                     job_progress.step(track,'사업보고서 원문 수집·표 구조화 중',period=period)
@@ -693,18 +739,12 @@ async def _prepare_filing_data(ctx,kind,client):
                                 extra=await client.business_sections(ctx.company_id,y,receipt,ctx.scope,q,additional)
                                 count+=len(extra['document_ids'])
                                 errors.extend(f'{y}.{q*3:02d} 심층 문맥 {x}' for x in extra['gaps'])
-            except DartUnavailable as e:
-                errors.append(str(e))
-                results.append({'year':y,'quarter':q,'status':'source_unavailable','message':str(e)})
-                logging.getLogger('uvicorn.error').warning('ARGOS financial collection unavailable: %s',str(e))
-                break
             except (DartError,ValueError) as e:
-                errors.append(f'{y}.{q*3:02d} {e}')
-                results.append({'year':y,'quarter':q,'status':'source_error','message':str(e)})
+                errors.append(f'{y}.{q*3:02d} 보충 자료: {e}')
+                if isinstance(e,DartUnavailable):break
             except Exception as exc:
-                logging.getLogger(__name__).error('ARGUS period %s/%s %s %s',y,q,kind,type(exc).__name__)
-                errors.append(f'{y}.{q*3:02d} 시스템 처리 오류 · {type(exc).__name__}')
-                results.append({'year':y,'quarter':q,'status':'system_error','message':type(exc).__name__})
+                logging.getLogger(__name__).error('ARGOS supplemental period %s/%s %s %s',y,q,kind,type(exc).__name__)
+                errors.append(f'{y}.{q*3:02d} 보충 자료 처리 오류 · {type(exc).__name__}')
     job_progress.step(track,'기간별 공시 확인 처리 종료')
     return {'collected':count,'errors':errors,'results':results}
 
@@ -916,7 +956,7 @@ async def prepare(kind:Literal['deep','deep-sources','financial','market','busin
         if not due:return {'status':'failed' if errors else 'completed','detail':{'collected':0,'errors':errors}}
         return await asyncio.to_thread(job_start,tasks,operation,public_data.collect_auto,ctx,c,group)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v4' if kind=='debt' else '')+(' collection-v8' if kind in ('business','market','financial') else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v4' if kind=='debt' else '')+(' collection-v9' if kind in ('business','market','financial') else '')
     if kind=='deep-sources':operation=f'V2 심층 추가 탐색 {ctx.company_id} {ctx.scope} {ctx.year} {ctx.as_of} v3'
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,started_at,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()
@@ -929,7 +969,11 @@ async def prepare(kind:Literal['deep','deep-sources','financial','market','busin
             if finished is not None:
                 if finished.tzinfo is None:finished=finished.replace(tzinfo=timezone.utc)
                 age=datetime.now(timezone.utc)-finished
-                if detail and timedelta(0)<=age<timedelta(hours=6):
+                incomplete_core=any(r.get('core_status') in ('partial','unverified') or r.get('status') in
+                                    ('source_unavailable','source_error','parse_error','currency_unverified','system_error','revision_pending','after_cutoff','no_data')
+                                    for r in detail.get('results',[])) if detail else False
+                ttl=timedelta(minutes=2) if incomplete_core else timedelta(hours=6)
+                if detail and timedelta(0)<=age<ttl:
                     return {'job_id':existing['id'],'status':existing['status'],'detail':detail}
     return await asyncio.to_thread(job_start,tasks,operation,prepare_data,ctx,kind)
 

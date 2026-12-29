@@ -68,7 +68,7 @@ class CoreBudget(unittest.IsolatedAsyncioTestCase):
         store.save_bundle(bundle('OpenDART',{'revenue':100,'operating_profit':20},'API'))
         store.save_bundle(bundle('DART 정기보고서 재무제표',{'cfo':25,'capex':10},'viewer'))
         result=dart.DartClient.period_coverage('a',2025,4,'CFS',False,False,'2026-12-30')
-        self.assertEqual(result['gaps'],[]);self.assertEqual(result['facts'],4)
+        self.assertEqual(result['core_status'],'partial');self.assertEqual(len(result['core_gaps']),4);self.assertEqual(result['optional_gaps'],[]);self.assertEqual(result['facts'],4)
         self.assertIsNone(dart.DartClient.period_coverage('a',2025,4,'OFS',False,False,'2026-12-30')['receipt'])
 
     async def test_foreign_api_fallback_uses_same_receipt_without_extra_list(self):

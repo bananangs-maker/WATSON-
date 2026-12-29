@@ -530,7 +530,7 @@ function v2PreparationStatus(jobs){
  const details=[...new Set(jobs.flatMap(j=>j.detail?.errors||[]))],results=jobs.flatMap(j=>j.detail?.results||[]);
  const unavailable=results.find(r=>r.status==='source_unavailable')?.message||details.find(e=>/일일 조회 상한|OpenDART 오류|OpenDART 연동 대기/.test(e));
  const focal=results.filter(r=>r.year===v2Context().year&&r.quarter===(v2Context().period==='annual'?4:v2Context().quarter));
- const incomplete=focal.some(r=>['source_unavailable','source_error','parse_error','currency_unverified','partial','system_error'].includes(r.status))&&!focal.some(r=>['collected','reused'].includes(r.status));
+ const incomplete=focal.some(r=>['partial','unverified'].includes(r.core_status)||['source_unavailable','source_error','parse_error','currency_unverified','partial','system_error','revision_pending','after_cutoff','no_data'].includes(r.status))&&!focal.some(r=>r.core_status==='complete'||(!r.core_status&&['collected','reused'].includes(r.status)));
  const scope=results.find(r=>r.status==='scope_mismatch'&&['OFS','CFS'].includes(r.available_scope))?.available_scope;
  return '<div class="v2-preparation" role="status">'+(incomplete||unavailable?'<p><strong>'+esc(incomplete?'기본 재무정보 수집 미완료':'일부 자료 수집 제한')+'</strong> · '+esc(unavailable||'원문 공시 수집 또는 검증이 완료되지 않았습니다.')+' · 미공시로 확정된 것이 아닙니다.</p>':'')+'<details><summary>일부 자료 미확인</summary>'+details.map(e=>'<p>'+esc(e)+'</p>').join('')+'</details>'+
  (scope?'<button data-v2="scope" data-value="'+scope+'">'+(scope==='OFS'?'별도':'연결')+' 재무제표 보기</button>':'')+'<button data-v2="retry">다시 확인</button></div>';
@@ -557,7 +557,9 @@ function v2ActivityRows(kind,entry){
 function v2PrepareRequest(kind,context,refresh=false){
  const key=v2PrepareKey(kind,context),existing=v2State.prepared.get(key);
  if(existing?.promise)return existing.promise;
- if(kind!=='patents'&&!kind.startsWith('public-')&&existing&&!refresh&&!existing.error&&['completed','partial'].includes(existing.status)&&Date.now()-existing.finished<6*60*60*1000)return Promise.resolve(existing);
+ const incompleteCore=existing?.detail?.results?.some(r=>['partial','unverified'].includes(r.core_status)||['source_unavailable','source_error','parse_error','currency_unverified','system_error','revision_pending','after_cutoff','no_data'].includes(r.status));
+ const ttl=incompleteCore?2*60*1000:6*60*60*1000;
+ if(kind!=='patents'&&!kind.startsWith('public-')&&existing&&!refresh&&!existing.error&&['completed','partial'].includes(existing.status)&&Date.now()-existing.finished<ttl)return Promise.resolve(existing);
  const entry={kind,status:'starting',finished:0};v2State.prepared.set(key,entry);
  entry.promise=(async()=>{
   try{

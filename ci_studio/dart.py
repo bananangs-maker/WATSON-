@@ -1,6 +1,7 @@
 """Fixed-host OpenDART adapter. Credentials never enter URLs stored in DB/logs."""
 import asyncio,io,hashlib,json,os,time,logging,re,calendar,copy
 from contextvars import ContextVar
+from contextlib import nullcontext
 from datetime import date,timedelta,datetime,timezone
 import httpx
 from lxml import etree
@@ -18,7 +19,24 @@ logging.getLogger('httpx').setLevel(logging.WARNING)
 logging.getLogger('httpcore').setLevel(logging.WARNING)
 
 REPORT_CODES={1:'11013',2:'11012',3:'11014',4:'11011'}
-REQUIRED_METRICS={'revenue':'매출액','operating_profit':'영업이익','cfo':'영업현금흐름','capex':'CAPEX'}
+# Minimum statement coverage is independent of optional investment/cash-flow data.
+CORE_METRICS={'revenue':'매출액','operating_profit':'영업이익','net_income':'당기순이익',
+              'assets':'자산총계','liabilities':'부채총계','equity':'자본총계'}
+REQUIRED_METRICS={'cfo':'영업현금흐름','capex':'CAPEX'}
+
+def core_requirements(values):
+    requirements=dict(CORE_METRICS)
+    if has_bank_observations(values):
+        requirements.pop('revenue')
+        requirements.update(net_interest_income='순이자이익',net_fee_income='순수수료이익')
+    return requirements
+
+def core_values(facts,year,quarter):
+    return {f['metric']:f['value'] for f in facts
+            if f['fiscal_year']==year and f['quarter']==quarter
+            and f['basis']==('instant' if f['metric'] in ('assets','liabilities','equity') else 'ytd')
+            and f['value'] is not None}
+
 BUSINESS_HEADINGS=('원재료및생산설비','주요계약및연구개발활동','매출및수주상황')
 ALLOWED={'corpCode.xml','list.json','company.json','fnlttSinglAcntAll.json','empSttus.json','document.xml','exctvSttus.json','unrstExctvMendngSttus.json','drctrAdtAllMendngSttusMendngPymntamtTyCl.json','otrCprInvstmntSttus.json','alotMatter.json','stockTotqySttus.json','hyslrSttus.json','mrhlSttus.json'}
 GATE=asyncio.Lock()
@@ -324,7 +342,12 @@ class DartClient:
     async def sync(self,company_id,year,quarter,scope,as_of=None):
         token=FINANCIAL_PRIORITY.set(True)
         try:
-            return await self._sync_financial(company_id,year,quarter,scope,as_of)
+            existing=await asyncio.to_thread(self.period_coverage,company_id,year,quarter,scope,False,False,as_of)
+            if existing.get('scope_status')=='scope_mismatch' and not self.refresh:
+                return existing|{'status':'scope_mismatch','message':'동일 공시 원문에서 확인된 재무 범위 불일치'}
+            result=await self._sync_financial(company_id,year,quarter,scope,as_of)
+            coverage=await asyncio.to_thread(self.period_coverage,company_id,year,quarter,scope,False,False,as_of)
+            return result|{k:coverage[k] for k in ('core_metrics','core_gaps','core_status','optional_gaps','balance_check')}
         finally:
             FINANCIAL_PRIORITY.reset(token)
 
@@ -342,6 +365,12 @@ class DartClient:
             # document viewer, not another authenticated API request.
             coverage=await asyncio.to_thread(self.period_coverage,company_id,year,quarter,scope,False,False,as_of)
             receipt=coverage.get('receipt')
+            if not receipt:
+                opposite=await asyncio.to_thread(self.period_coverage,company_id,year,quarter,'OFS' if scope=='CFS' else 'CFS',False,False,as_of)
+                # A different-scope periodic receipt is only a navigation hint.
+                # Audit receipts are separate filings and cannot be substituted.
+                if opposite.get('provider') in ('OpenDART','DART 정기보고서 재무제표','DART 공시 버전'):
+                    receipt=opposite.get('receipt')
             if quarter==4 and receipt:
                 alternative=await self.sync_periodic_viewer(c,year,quarter,scope,
                     {'rcept_no':receipt,'report_nm':f'{year}년 정기보고서 (보관 접수번호)'},str(exc))
@@ -378,7 +407,7 @@ class DartClient:
         if selected and selected['rcept_no']!=receipt:
             target=selected['rcept_no']
             coverage=self.period_coverage(company_id,year,quarter,scope,False,False,as_of)
-            if coverage['receipt']==target and not coverage['gaps']:
+            if coverage['receipt']==target and not coverage['core_gaps']:
                 return {'status':'collected','receipt':target,'message':'공개 기준일에 해당하는 보관 공시의 수치를 사용했습니다.',
                         'latest_receipt':target}
             if quarter==4:
@@ -409,7 +438,8 @@ class DartClient:
         # Preserve the API response and all independently confirmed observations
         # before requesting a supplemental view of the same filing. Otherwise
         # returning from the viewer path discards valid API-only accounts.
-        if quarter==4 and not ({'operating_profit'}|({'net_interest_income','net_fee_income'} if is_bank else {'revenue'}))<=core:
+        current=core_values(facts,year,quarter)
+        if quarter==4 and not set(core_requirements(current))<=current.keys():
             # API receipt already identifies this report. Do not consume another
             # list request or lose foreign-currency recovery to a list failure.
             filing=selected or {'rcept_no':receipt,'report_nm':f'{year}년 정기보고서 (재무 API 접수번호)'}
@@ -464,6 +494,8 @@ class DartClient:
                 alternate=await self.viewer_section(receipt,other_heading)
                 # Do not silently relabel or mix financial scopes.
                 if statement_has_amounts(alternate):
+                    await save_document(BundleIn(document=doc|{'provider':'DART 재무 범위 확인',
+                        'content':json.dumps({'available_scope':other,'absence_source':content,'alternate_source':alternate},ensure_ascii=False)}))
                     return {'status':'scope_mismatch','receipt':receipt,'available_scope':other,
                             'message':f'{heading} 미공시 · {other_heading} 확인'}
                 return {'status':'not_applicable','receipt':receipt,'message':f'{heading} 작성 대상 아님(원문 명시)'}
@@ -474,7 +506,7 @@ class DartClient:
             currencies=statement_foreign_currencies(content)
             current={f['metric']:f['value'] for f in facts if f['fiscal_year']==year}
             summary=''
-            if currencies or ('revenue' not in current and not has_bank_observations(current)):
+            if currencies or not set(core_requirements(current))<=current.keys():
                 try:
                     summary=await self.viewer_section(receipt,'요약재무정보')
                     other='연결재무제표' if scope=='OFS' else '재무제표'
@@ -499,7 +531,7 @@ class DartClient:
                 except (DartError,ValueError,etree.LxmlError):
                     pass
             current={f['metric']:f['value'] for f in facts if f['fiscal_year']==year}
-            if not ('revenue' in current or has_bank_observations(current)):
+            if not current:
                 currencies=statement_foreign_currencies(content)
                 if currencies:
                     return {'status':'currency_unverified','receipt':receipt,'currencies':currencies,'message':f'{heading} 외화 표시 원문 확보 · 원화 환산 기준 미검증 ({", ".join(currencies)})'}
@@ -668,21 +700,30 @@ class DartClient:
         return {'document_ids': [v for k,v in saved.items() if k.rsplit(':',1)[-1] in headings], 'gaps': errors}
 
     @staticmethod
-    def period_coverage(company_id, year, quarter, scope, include_notes, include_business, as_of=None):
+    def period_coverage(company_id, year, quarter, scope, include_notes, include_business, as_of=None, *, conn=None):
         reference=f'{year}-{["03-31","06-30","09-30","12-31"][quarter-1]}'
         cutoff=timestamp(as_of) if as_of else now()
-        with connection() as conn:
+        with (connection() if conn is None else nullcontext(conn)) as conn:
             documents=rows(conn,"""SELECT id,external_id,provider,scope,published_at
                 FROM documents WHERE company_id=? AND (reference_date=? OR (?=4 AND provider='DART 감사보고서' AND substr(reference_date,1,4)=?)) AND source_type='기업 공시'
-                AND provider IN ('DART 감사보고서','DART 정기보고서 재무제표','OpenDART','DART 공시 버전') AND (provider!='DART 감사보고서' OR ?=4) AND published_at<=?
-                ORDER BY published_at DESC,external_id DESC,(provider='DART 공시 버전') ASC,id DESC""", (company_id,reference,quarter,str(year),quarter,cutoff))
+                AND provider IN ('DART 감사보고서','DART 정기보고서 재무제표','OpenDART','DART 공시 버전','DART 재무 범위 확인') AND (provider!='DART 감사보고서' OR ?=4) AND published_at<=?
+                ORDER BY published_at DESC,external_id DESC,(provider IN ('DART 공시 버전','DART 재무 범위 확인')) ASC,id DESC""", (company_id,reference,quarter,str(year),quarter,cutoff))
             valid=[doc for doc in documents if re.fullmatch(r'\d{14}',doc['external_id'])]
             document=next((doc for doc in valid if doc['scope']==scope),None)
             receipt=document['external_id'] if document else None
             observations=[]
             notes=0
             business=[]
+            available_scope=None
             if document:
+                if valid and valid[0]['external_id']==receipt:
+                    marker=next((d for d in valid if d['scope']==scope and d['external_id']==receipt and d['provider']=='DART 재무 범위 확인'),None)
+                    if marker:
+                        try:
+                            verified=json.loads(conn.execute('SELECT content FROM documents WHERE id=?',(marker['id'],)).fetchone()[0])
+                            other='OFS' if scope=='CFS' else 'CFS'
+                            if verified.get('available_scope')==other:available_scope=other
+                        except (ValueError,TypeError):pass
                 observations=rows(conn,"""SELECT f.*,d.published_at FROM facts f JOIN documents d ON d.id=f.document_id
                     WHERE f.company_id=? AND f.fiscal_year=? AND f.quarter=? AND f.scope=? AND f.currency='KRW'
                     AND f.state IN ('확인','산출') AND d.published_at<=? AND d.source_type='기업 공시'
@@ -703,16 +744,26 @@ class DartClient:
             reason='연결·별도 범위 불일치' if valid else '미수집'
         else:
             reason='선택 공시 버전 수치 미확보' if document['provider']=='DART 공시 버전' else '원문 수치 미확인·추출 점검 필요'
-        requirements=dict(REQUIRED_METRICS)
-        if all(fin.value(metric,year,quarter,'ytd') is not None for metric in ('net_interest_income','net_fee_income')):
-            requirements.pop('revenue',None);requirements.pop('capex',None)
-            requirements.update(net_interest_income='순이자이익',net_fee_income='순수수료이익')
-        metrics={metric:'확인' if fin.value(metric,year,quarter,'ytd') is not None else reason
-                 for metric in requirements}
-        gaps=[requirements[key]+' · '+status for key,status in metrics.items() if status!='확인']
+        values={metric:fin.value(metric,year,quarter,'ytd') for metric in (*CORE_METRICS,'net_interest_income','net_fee_income')}
+        core=core_requirements(values)
+        optional=dict(REQUIRED_METRICS)
+        if has_bank_observations(values):optional.pop('capex',None)
+        requirements=core|optional
+        metrics={metric:'확인' if fin.value(metric,year,quarter,'ytd') is not None else reason for metric in requirements}
+        core_gaps=[core[key]+' · '+metrics[key] for key in core if metrics[key]!='확인']
+        optional_gaps=[optional[key]+' · '+metrics[key] for key in optional if metrics[key]!='확인']
+        core_status='complete' if not core_gaps else ('partial' if any(metrics[k]=='확인' for k in core) else 'unverified')
+        # Check the accounting identity, but never alter official values to force it.
+        a,l,e=(values[k] for k in ('assets','liabilities','equity'))
+        balance_check='unverified' if None in (a,l,e) else ('consistent' if abs(a-l-e)<=max(1,abs(a)*0.00001) else 'review')
+        if available_scope and core_status!='unverified':available_scope=None
+        gaps=core_gaps+optional_gaps
         if include_notes and not notes:
             gaps.append('재무제표 주석 미확보')
-        return {'receipt':receipt,'facts':len(observations),'metrics':metrics,'gaps':gaps+business,
+        return {'receipt':receipt,'provider':document['provider'] if document else None,'facts':len(observations),'metrics':metrics,'gaps':gaps+business,
+                'core_metrics':{k:metrics[k] for k in core},'core_gaps':core_gaps,'core_status':core_status,
+                'optional_gaps':optional_gaps,'balance_check':balance_check,
+                'scope_status':'scope_mismatch' if available_scope else None,'available_scope':available_scope,
                 'notes':{'status':'extracted'} if notes else None}
 
     @staticmethod

@@ -87,10 +87,22 @@ def krw_summary(content,year,scope,*,scope_verified=False):
                 layout=compact(table_text(prev))
                 if len(layout)<=80:unit=re.findall(r'단위[:：](백만원|천원|억원|원)(?=[)）]|$)',layout)
         if len(set(unit))!=1:continue
-        if '연결' in text and '별도' in text:continue
-        if '요약연결' in text and scope!='CFS':continue
-        if '요약별도' in text and scope!='OFS':continue
-        if not scope_verified and not (('요약연결' in text and scope=='CFS') or ('요약별도' in text and scope=='OFS')):continue
+        # A foreign-currency table often precedes the KRW counterpart.
+        # Walk back within this summary section for the nearest explicit
+        # scope heading even when an intervening amount table exists.
+        explicit_scope=None
+        for sibling in table.itersiblings(preceding=True):
+            if sibling.tag not in ('p','h1','h2','h3','h4','div','title'):continue
+            label=compact(table_text(sibling))
+            m=re.fullmatch(r'(?:[가-힣A-Za-z0-9]+[.、)]|\d+-\d+[.]?)?요약(연결|별도)재무정보(?:[()])?',label)
+            if m:
+                explicit_scope='CFS' if m.group(1)=='연결' else 'OFS';break
+            if re.fullmatch(r'(?:\d+[.、)]?)?요약재무정보',label):break
+        if explicit_scope is None:
+            if '요약연결' in text and '요약별도' not in text:explicit_scope='CFS'
+            elif '요약별도' in text and '요약연결' not in text:explicit_scope='OFS'
+        if explicit_scope and explicit_scope!=scope:continue
+        if not scope_verified and explicit_scope!=scope:continue
         mul={'원':1,'천원':1000,'백만원':1000000,'억원':100000000}[unit[0]]
         # Summary is not a note table; require balance sheet identities or
         # recognizable statement totals, and only exact row names.

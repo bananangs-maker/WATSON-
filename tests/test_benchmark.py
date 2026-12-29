@@ -111,7 +111,9 @@ class BenchmarkAPI(unittest.TestCase):
         self.assertEqual(result.json()['companies'][1]['evidence'][refs[0]]['receipt'],'20260316001567')
 
     def test_saved_period_reuses_receipt_without_api_call_and_checks_scope(self):
-        data=self.add_facts('dongjin',RECEIPT,2025,100e6,{'operating_profit':10e6,'cfo':20e6,'capex':5e6})
+        data=self.add_facts('dongjin',RECEIPT,2025,100e6,{'operating_profit':10e6,'net_income':7e6,'cfo':20e6,'capex':5e6})
+        save_bundle(BundleIn(document=data|{'provider':'DART 정기보고서 재무제표','content':'balance sheet'},
+            facts=[{'metric':k,'value':v,'basis':'instant','fiscal_year':2025,'quarter':4,'scope':'CFS','state':'확인','locator':k} for k,v in {'assets':200e6,'liabilities':80e6,'equity':120e6}.items()]))
         self.assertIsNone(DartClient.saved_period('dongjin',2025,4,'CFS',True,False))
         save_bundle(BundleIn(document=data|{'provider':'OpenDART 원문','external_id':RECEIPT+':viewer-notes','content':SALES},
                              parse_notes=True))

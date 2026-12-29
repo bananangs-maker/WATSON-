@@ -1,0 +1,89 @@
+"""Issuer-agnostic regression fixtures: no issuer-specific parsing rules."""
+import os,tempfile,unittest
+from unittest.mock import patch,AsyncMock
+from ci_studio import db,store,dart,annual_summary
+from ci_studio.models import BundleIn
+
+RECEIPT='20260312001234'
+NEW='20260415001234'
+BASE={'revenue':100,'operating_profit':0,'net_income':-10,'assets':250,'liabilities':150,'equity':100}
+
+class Coverage(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.patch=patch.dict(os.environ,{'CI_DATA_DIR':self.tmp.name})
+        self.patch.start();db.init()
+        with db.connection() as conn:
+            conn.execute("INSERT INTO companies(id,name,corp_code,stock_code) VALUES('issuer','검증','11111111','111111')")
+            conn.execute("INSERT INTO companies(id,name,corp_code,stock_code) VALUES('other','다른 기업','22222222','222222')")
+    async def asyncTearDown(self):
+        self.patch.stop();self.tmp.cleanup()
+    def save(self,values,scope='CFS',receipt=RECEIPT,provider='OpenDART',currency='KRW',basis=None,cid='issuer',quarter=4):
+        date=receipt[:4]+'-'+receipt[4:6]+'-'+receipt[6:8]
+        doc={'company_id':cid,'provider':provider,'external_id':receipt,'title':'synthetic statement','scope':scope,
+             'reference_date':'2025-12-31' if quarter==4 else '2025-06-30','published_at':date,
+             'source_type':'기업 공시','url':'https://dart.fss.or.kr/','content':repr(values)}
+        facts=[{'metric':k,'value':v,'basis':basis or ('instant' if k in ('assets','liabilities','equity') else 'ytd'),
+                'quarter':quarter,'fiscal_year':2025,'scope':scope,'currency':currency,'state':'확인','locator':k} for k,v in values.items()]
+        store.save_bundle(BundleIn(document=doc,facts=facts))
+    def coverage(self,scope='CFS',cutoff='2026-12-30',q=4):
+        return dart.DartClient.period_coverage('issuer',2025,q,scope,False,False,cutoff)
+    async def test_zero_negative_and_optional_absence(self):
+        self.save(BASE)
+        r=self.coverage()
+        self.assertEqual(r['core_status'],'complete')
+        self.assertEqual(r['balance_check'],'consistent')
+        self.assertEqual(len(r['core_metrics']),6)
+        self.assertEqual(len(r['optional_gaps']),2)
+        self.assertEqual(self.coverage('OFS')['core_status'],'unverified')
+    async def test_revision_and_scope_and_issuer_nonmixing(self):
+        self.save(BASE)
+        self.save({'revenue':150},receipt=NEW)
+        self.save(BASE,scope='OFS',receipt=NEW)
+        self.save(BASE,cid='other',receipt=NEW)
+        self.assertEqual(self.coverage()['core_status'],'partial')
+        self.assertEqual(len(self.coverage()['core_gaps']),5)
+        self.assertEqual(self.coverage(cutoff='2026-04-01')['core_status'],'complete')
+        self.save({k:v for k,v in BASE.items() if k!='revenue'},receipt=NEW,provider='DART 정기보고서 재무제표')
+        self.assertEqual(self.coverage()['core_status'],'complete')
+    async def test_bank_structure_and_wrong_period(self):
+        self.save({k:v for k,v in BASE.items() if k!='revenue'}|{'net_interest_income':40,'net_fee_income':20})
+        r=self.coverage()
+        self.assertEqual(r['core_status'],'complete')
+        self.assertNotIn('revenue',r['core_metrics'])
+        self.assertEqual(len(r['core_metrics']),7)
+        self.assertEqual(len(r['optional_gaps']),1)
+        self.assertEqual(self.coverage(q=2)['core_status'],'unverified')
+    async def test_core_incomplete_api_uses_viewer_if_balance_missing(self):
+        client=dart.DartClient()
+        client.request=AsyncMock(return_value={'list':[
+            dict(rcept_no=RECEIPT,sj_div='IS',account_id='ifrs-full_Revenue',account_nm='매출액',thstrm_amount='100',currency='KRW'),
+            dict(rcept_no=RECEIPT,sj_div='IS',account_id='dart_OperatingIncomeLoss',account_nm='영업이익',thstrm_amount='0',currency='KRW')
+        ]})
+        async def viewer(c,y,q,scope,filing,api_error=None):
+            self.save({k:v for k,v in BASE.items() if k not in ('revenue','operating_profit')},provider='DART 정기보고서 재무제표')
+            return {'status':'collected','receipt':RECEIPT}
+        client.sync_periodic_viewer=AsyncMock(side_effect=viewer)
+        result=await client.sync('issuer',2025,4,'CFS','2026-12-30')
+        self.assertEqual(result['core_status'],'complete')
+        client.sync_periodic_viewer.assert_awaited_once()
+    async def test_no_foreign_or_quarter_basis_substitution(self):
+        self.save(BASE)
+        with db.connection() as conn:conn.execute("UPDATE facts SET currency='USD' WHERE company_id='issuer'")
+        self.assertEqual(self.coverage()['core_status'],'unverified')
+        self.save({k:v for k,v in BASE.items() if k not in ('assets','liabilities','equity')},provider='DART 정기보고서 재무제표',basis='quarter')
+        self.assertEqual(self.coverage()['core_status'],'unverified')
+    async def test_accounting_identity_flag_not_rewritten(self):
+        self.save(BASE|{'assets':999})
+        self.assertEqual(self.coverage()['balance_check'],'review')
+
+class BothScopes(unittest.TestCase):
+    def test_foreign_summary_two_scopes_with_intervening_tables(self):
+        def table(unit,base):
+            return '<p>(단위 : '+unit+')</p><table><tr><th>구분</th><th>2025년</th><th>2024년</th></tr>'+''.join(
+                '<tr><td>'+label+'</td><td>'+str(v)+'</td><td>'+str(v)+'</td></tr>' for label,v in
+                [('자산총계',3*base),('부채총계',2*base),('자본총계',base),('매출액',10*base),('영업이익',base),('당기순이익',base)])+'</table>'
+        h='<p>가. 요약 연결재무정보</p>'+table('USD',10)+table('원',100)+'<p>나. 요약 별도재무정보</p>'+table('USD',5)+table('원',50)
+        for scope,expected in [('CFS',1000),('OFS',500)]:
+            facts=annual_summary.krw_summary(h,2025,scope)
+            self.assertEqual(next(f['value'] for f in facts if f['metric']=='revenue' and f['fiscal_year']==2025),expected)

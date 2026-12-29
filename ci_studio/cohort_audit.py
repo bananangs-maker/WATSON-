@@ -68,6 +68,7 @@ def audit(conn,manifest,as_of):
 def run(conn,as_of):
     manifest=json.loads(Path(__file__).with_name('cohort_expected.json').read_text())
     result=audit(conn,manifest,as_of)
+    from .dart import DartClient
     coverage=[]
     for issuer in manifest['issuers']:
         key='corp_code' if 'corp_code' in issuer else 'stock_code'
@@ -82,8 +83,20 @@ def run(conn,as_of):
         indexed={(r['fiscal_year'],r['quarter'],r['scope']):r['n'] for r in observations}
         periods=[{'year':y,'quarter':q,'scopes':{s:indexed.get((y,q,s),0) for s in ('CFS','OFS')}}
                  for y in range(2021,2027) for q in (range(1,4) if y==2026 else (4,))]
-        coverage.append({'issuer':issuer['name'],'registered':bool(cid),'periods':periods})
+        for period in periods:
+            y,q=period['year'],period['quarter']
+            period['core']={}
+            for scope in ('CFS','OFS'):
+                state=DartClient.period_coverage(cid,y,q,scope,False,False,as_of,conn=conn) if cid else {}
+                period['core'][scope]={k:state.get(k) for k in ('core_status','core_gaps','core_metrics','receipt','balance_check','scope_status','available_scope')}
+                if not cid:period['core'][scope]['core_status']='identity_unresolved'
+        coverage.append({'issuer':issuer['name'],'registered':bool(cid),'holdout':bool(issuer.get('holdout')),'periods':periods})
     result['coverage']=coverage
+    result['core_coverage']={str(y):dict(Counter(
+        'complete' if any(v['core_status']=='complete' and v.get('balance_check')!='review' for v in p['core'].values()) else
+        'review' if any(v['core_status'] in ('complete','partial') for v in p['core'].values()) else 'unverified'
+        for c in coverage for p in c['periods'] if p['year']==y and p['quarter']==4))
+        for y in range(2021,2026)}
     result['limitation']='저장된 공시 수치의 독립 기대값 표본 검증 및 기간별 확보 현황. 확보 건수는 원문 전체의 정확도나 공시 부재를 증명하지 않습니다.'
     return result
 
@@ -98,6 +111,7 @@ def startup_summary():
         conn.execute('PRAGMA query_only=ON')
         r=run(conn,date.today().isoformat())
     log=logging.getLogger('uvicorn.error')
+    log.info('ARGOS generic core coverage %s',json.dumps(r['core_coverage'],sort_keys=True))
     log.info('ARGOS cohort audit checks=%s registered=%s/%s period_cells_with_facts=%s/%s status=%s',
              len(r['checks']),sum(x['registered'] for x in r['coverage']),len(r['coverage']),
              sum(any(p['scopes'].values()) for c in r['coverage'] for p in c['periods']),
@@ -203,3 +217,69 @@ async def verify_recovery_window():
                 log.info('ARGOS basic history probe stock=%s year=%s scope=%s core=%s/6',ticker,y,scope,sum(fin.value(k,y,4,'annual') is not None for k in keys))
             except (DartError,ValueError,asyncio.TimeoutError) as exc:
                 log.warning('ARGOS basic history probe stock=%s year=%s status=%s',ticker,y,type(exc).__name__)
+
+
+async def verify_generic_cohort():
+    """One bounded deployment check over the entire independent test manifest.
+    Names/codes select audit subjects only; all use the same production collector.
+    No fabricated values or bulk multi-year collection on a free server."""
+    import asyncio,logging,os,time
+    from datetime import date
+    from . import db,v2_analysis
+    from .dart import DartClient,DartError,DartUnavailable,remember,daily_limits
+    from .v2_routes import PREPARE_LANES
+    log=logging.getLogger('uvicorn.error')
+    if db.setting('generic_core_probe_v1') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    cutoff=date.today().isoformat()
+    manifest=json.loads(Path(__file__).with_name('cohort_expected.json').read_text())
+    year=date.today().year-1
+    # Always leave sufficient quota for real user requests.
+    deadline=time.monotonic()+240
+    checked=0
+    async with DartClient() as client:
+        for issuer in manifest['issuers']:
+            if time.monotonic()>deadline:break
+            key='corp_code' if 'corp_code' in issuer else 'stock_code'
+            code=issuer[key]
+            with db.connection() as conn:
+                ids=conn.execute(f'SELECT id FROM companies WHERE {key}=? AND demo=0',(code,)).fetchall()
+                calls=conn.execute('SELECT calls FROM usage WHERE day=?',(cutoff,)).fetchone()
+                active=conn.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
+            if active or (calls and calls[0]>=daily_limits()[0]-100):
+                log.info('ARGOS generic probe deferred active_jobs=%s',active);break
+            if len(ids)!=1:log.warning('ARGOS generic probe issuer=%s identity_unresolved',code);continue
+            cid=ids[0][0]
+            try:
+                async with PREPARE_LANES.hold(cid):
+                    scope='CFS'
+                    current=await asyncio.to_thread(client.period_coverage,cid,year,4,scope,False,False,cutoff)
+                    separate=await asyncio.to_thread(client.period_coverage,cid,year,4,'OFS',False,False,cutoff)
+                    if current['core_status']!='complete':
+                        if current.get('scope_status')=='scope_mismatch' and separate['core_status']=='complete':
+                            scope='OFS';current=separate
+                        else:
+                            outcome=await asyncio.wait_for(client.sync(cid,year,4,scope,cutoff),timeout=28)
+                            if outcome.get('status')=='scope_mismatch' and outcome.get('available_scope')=='OFS':
+                                scope='OFS'
+                                if separate['core_status']!='complete':await asyncio.wait_for(client.sync(cid,year,4,scope,cutoff),timeout=28)
+                            current=await asyncio.to_thread(client.period_coverage,cid,year,4,scope,False,False,cutoff)
+                    response=await asyncio.to_thread(v2_analysis.build,cid,cutoff,year,4,'annual',scope,False,year)
+                    values=response['rows'][-1]['values']
+                    covered=sum(values.get(k) is not None for k in current['core_metrics'])
+                    log.info('ARGOS generic probe issuer=%s year=%s scope=%s core=%s endpoint=%s/%s balance=%s gaps=%s',
+                             code,year,scope,current['core_status'],covered,len(current['core_metrics']),current['balance_check'],json.dumps(current['core_gaps'],ensure_ascii=False))
+                    checked+=1
+            except (DartError,asyncio.TimeoutError,ValueError) as exc:
+                log.warning('ARGOS generic probe issuer=%s result=%s',code,type(exc).__name__)
+                if isinstance(exc,DartUnavailable):break
+            await asyncio.sleep(.25)
+    with db.connection() as conn:
+        result=run(conn,cutoff)
+    log.info('ARGOS generic probe summary checked=%s/%s core=%s comparisons=%s',checked,len(manifest['issuers']),
+        json.dumps(result['core_coverage'],sort_keys=True),json.dumps(result['counts'],sort_keys=True))
+    for issuer in manifest['issuers']:
+        if issuer.get('holdout'):
+            log.info('ARGOS generic holdout issuer=%s comparisons=%s',issuer['stock_code'],json.dumps({r['metric']:r['status'] for r in result['checks'] if r['issuer']==issuer['name']},sort_keys=True))
+    # A deferred/interrupted run remains visibly incomplete and may be retried
+    # after the next deployment; no claim of universal coverage.
+    if checked==len(manifest['issuers']):remember('generic_core_probe_v1',True)

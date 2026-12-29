@@ -967,6 +967,156 @@
           "tolerance": 500000
         }
       ]
+    },
+    {
+      "name": "SK하이닉스",
+      "stock_code": "000660",
+      "purpose": "독립 검증 · 제조업·연결재무제표",
+      "holdout": true,
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-17",
+          "source": "https://kind.krx.co.kr/external/2026/03/17/000735/20260317002879/11011.htm",
+          "metric": "revenue",
+          "expected": 97146675000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-17",
+          "source": "https://kind.krx.co.kr/external/2026/03/17/000735/20260317002879/11011.htm",
+          "metric": "operating_profit",
+          "expected": 47206319000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-17",
+          "source": "https://kind.krx.co.kr/external/2026/03/17/000735/20260317002879/11011.htm",
+          "metric": "net_income",
+          "expected": 42947902000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-17",
+          "source": "https://kind.krx.co.kr/external/2026/03/17/000735/20260317002879/11011.htm",
+          "metric": "assets",
+          "expected": 176107659000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-17",
+          "source": "https://kind.krx.co.kr/external/2026/03/17/000735/20260317002879/11011.htm",
+          "metric": "liabilities",
+          "expected": 55440908000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-17",
+          "source": "https://kind.krx.co.kr/external/2026/03/17/000735/20260317002879/11011.htm",
+          "metric": "equity",
+          "expected": 120666751000000,
+          "tolerance": 500000
+        }
+      ]
+    },
+    {
+      "name": "소마젠",
+      "stock_code": "950200",
+      "purpose": "독립 검증 · 외국법인·연결/별도 동시 외화 공시",
+      "holdout": true,
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-23",
+          "source": "https://kind.krx.co.kr/external/2026/03/23/002536/20260323010692/11011.htm",
+          "metric": "revenue",
+          "expected": 59191856313,
+          "tolerance": 1
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-23",
+          "source": "https://kind.krx.co.kr/external/2026/03/23/002536/20260323010692/11011.htm",
+          "metric": "operating_profit",
+          "expected": -2254864388,
+          "tolerance": 1
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-23",
+          "source": "https://kind.krx.co.kr/external/2026/03/23/002536/20260323010692/11011.htm",
+          "metric": "net_income",
+          "expected": -4134171674,
+          "tolerance": 1
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-23",
+          "source": "https://kind.krx.co.kr/external/2026/03/23/002536/20260323010692/11011.htm",
+          "metric": "assets",
+          "expected": 49782120706,
+          "tolerance": 1
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-23",
+          "source": "https://kind.krx.co.kr/external/2026/03/23/002536/20260323010692/11011.htm",
+          "metric": "liabilities",
+          "expected": 24067379684,
+          "tolerance": 1
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-23",
+          "source": "https://kind.krx.co.kr/external/2026/03/23/002536/20260323010692/11011.htm",
+          "metric": "equity",
+          "expected": 25714741022,
+          "tolerance": 1
+        }
+      ]
+    },
+    {
+      "name": "신한지주",
+      "stock_code": "055550",
+      "purpose": "독립 검증 · 금융지주·비교 재무정보",
+      "holdout": true,
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-05-15",
+          "source": "https://kind.krx.co.kr/external/2026/05/15/002491/20260515005622/11013.htm",
+          "metric": "operating_profit",
+          "expected": 7023357000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-05-15",
+          "source": "https://kind.krx.co.kr/external/2026/05/15/002491/20260515005622/11013.htm",
+          "metric": "assets",
+          "expected": 786013485000000,
+          "tolerance": 500000
+        }
+      ]
     }
   ]
 }
