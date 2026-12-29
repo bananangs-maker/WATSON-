@@ -8,7 +8,8 @@ from lxml import etree
 from .db import connection,rows,now
 from . import credit_events, job_progress
 from .parsing import safe_zip_entries,dart_facts
-from .models import BundleIn, timestamp
+from .models import BundleIn, FactIn, timestamp
+from pydantic import ValidationError
 from .store import save_bundle,company
 from .finance import Financials
 from .annual_summary import disclosed_usd_rates,krw_summary
@@ -36,6 +37,18 @@ def core_values(facts,year,quarter):
             if f['fiscal_year']==year and f['quarter']==quarter
             and f['basis']==('instant' if f['metric'] in ('assets','liabilities','equity') else 'ytd')
             and f['value'] is not None}
+
+def validated_facts(facts):
+    """Reject malformed observations individually; never discard a whole
+    official filing because one optional account has an invalid sign/basis."""
+    accepted=[];rejected=[]
+    for fact in facts:
+        try:
+            FactIn.model_validate(fact)
+        except ValidationError as exc:
+            rejected.append({'metric':fact.get('metric'),'reason':'; '.join(str(e['msg']) for e in exc.errors(include_input=False,include_url=False,include_context=False))})
+        else:accepted.append(fact)
+    return accepted,rejected
 
 BUSINESS_HEADINGS=('원재료및생산설비','주요계약및연구개발활동','매출및수주상황')
 ALLOWED={'corpCode.xml','list.json','company.json','fnlttSinglAcntAll.json','empSttus.json','document.xml','exctvSttus.json','unrstExctvMendngSttus.json','drctrAdtAllMendngSttusMendngPymntamtTyCl.json','otrCprInvstmntSttus.json','alotMatter.json','stockTotqySttus.json','hyslrSttus.json','mrhlSttus.json'}
@@ -426,6 +439,9 @@ class DartClient:
                     'message':'재무 API가 공개 기준일 이후의 공시 버전만 반환했습니다.'}
         job_progress.detail(f'재무 API {len(items)}개 계정 · 기간·표시통화·계정 매핑 검증 중',period=period)
         facts,rejected=dart_facts(items,year,quarter,scope)
+        facts,invalid=validated_facts(facts)
+        rejected+=invalid
+        if invalid:logging.getLogger('uvicorn.error').warning('ARGOS statement rejected rows=%s',json.dumps(invalid[:8],ensure_ascii=False))
         core={fact['metric'] for fact in facts if fact['fiscal_year']==year and fact['basis']=='ytd'}
         is_bank={'net_interest_income','net_fee_income'}<=core
         published=f'{receipt[:4]}-{receipt[4:6]}-{receipt[6:8]}'
@@ -514,7 +530,7 @@ class DartClient:
                         sole=statement_absent(await self.viewer_section(receipt,other))
                     except DartError:
                         sole=False
-                    if currencies and sole and all(v.upper()=='USD' for v in currencies):
+                    if currencies and all(v.upper()=='USD' for v in currencies):
                         rates=await asyncio.to_thread(disclosed_usd_rates,summary,year)
                         if rates:
                             _,facts=await asyncio.to_thread(audit_statements,content,year,scope,12,rates)
@@ -530,14 +546,16 @@ class DartClient:
                     facts=[f for f in facts if key(f) not in exact]+published
                 except (DartError,ValueError,etree.LxmlError):
                     pass
+            facts,invalid=validated_facts(facts)
             current={f['metric']:f['value'] for f in facts if f['fiscal_year']==year}
+            if invalid:logging.getLogger('uvicorn.error').warning('ARGOS viewer rejected rows=%s',json.dumps(invalid[:8],ensure_ascii=False))
             if not current:
                 currencies=statement_foreign_currencies(content)
                 if currencies:
                     return {'status':'currency_unverified','receipt':receipt,'currencies':currencies,'message':f'{heading} 외화 표시 원문 확보 · 원화 환산 기준 미검증 ({", ".join(currencies)})'}
                 return {'status':'parse_error','receipt':receipt,'message':f'{heading} 원문 확보 · 기간·단위·금액 열 검증 실패'}
             result=await save_document(BundleIn(document=doc|{'provider':'DART 정기보고서 재무제표','content':content+('\n<!-- Same receipt: summary financial information -->\n'+summary if summary else '')},facts=facts))
-            return result|{'status':'collected','receipt':receipt,'basis':'periodic_viewer','message':'정기보고서 재무제표 원문에서 검증된 수치를 수집했습니다.'}
+            return result|{'status':'collected','receipt':receipt,'basis':'periodic_viewer','mapping_review':invalid,'message':'정기보고서 재무제표 원문에서 검증된 수치를 수집했습니다.'}
         except (DartError,ValueError,etree.LxmlError) as exc:
             return {'status':'source_error','receipt':receipt,'message':f'{heading} 원문 조회·처리 실패 · {type(exc).__name__}'}
 
@@ -804,6 +822,7 @@ class DartClient:
                     'message':'최신 공개 감사보고서 접수번호와 보관 자료가 일치하여 재사용했습니다.'}
         content=await self.viewer_section(receipt,'연결재무제표' if scope=='CFS' else '재무제표')
         _,facts=await asyncio.to_thread(audit_statements,content,year,scope,fiscal_month)
+        facts,invalid=validated_facts(facts)
         if not any(fact['fiscal_year']==year for fact in facts):
             raise DartError(f'{year}년 {title} 원문을 찾았으나 재무제표 기간·단위 또는 금액 열을 확인하지 못했습니다.')
         day=receipt[:8]

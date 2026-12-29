@@ -229,7 +229,7 @@ async def verify_generic_cohort():
     from .dart import DartClient,DartError,DartUnavailable,remember,daily_limits
     from .v2_routes import PREPARE_LANES
     log=logging.getLogger('uvicorn.error')
-    if db.setting('generic_core_probe_v1') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    if db.setting('generic_core_probe_v2') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
     cutoff=date.today().isoformat()
     manifest=json.loads(Path(__file__).with_name('cohort_expected.json').read_text())
     year=date.today().year-1
@@ -270,7 +270,7 @@ async def verify_generic_cohort():
                              code,year,scope,current['core_status'],covered,len(current['core_metrics']),current['balance_check'],json.dumps(current['core_gaps'],ensure_ascii=False))
                     checked+=1
             except (DartError,asyncio.TimeoutError,ValueError) as exc:
-                log.warning('ARGOS generic probe issuer=%s result=%s',code,type(exc).__name__)
+                log.warning('ARGOS generic probe issuer=%s result=%s detail=%s',code,type(exc).__name__,json.dumps([{'loc':e['loc'],'msg':e['msg']} for e in exc.errors(include_input=False,include_url=False,include_context=False)][:5],ensure_ascii=False) if hasattr(exc,'errors') else '')
                 if isinstance(exc,DartUnavailable):break
             await asyncio.sleep(.25)
     with db.connection() as conn:
@@ -282,4 +282,4 @@ async def verify_generic_cohort():
             log.info('ARGOS generic holdout issuer=%s comparisons=%s',issuer['stock_code'],json.dumps({r['metric']:r['status'] for r in result['checks'] if r['issuer']==issuer['name']},sort_keys=True))
     # A deferred/interrupted run remains visibly incomplete and may be retried
     # after the next deployment; no claim of universal coverage.
-    if checked==len(manifest['issuers']):remember('generic_core_probe_v1',True)
+    if checked==len(manifest['issuers']):remember('generic_core_probe_v2',True)

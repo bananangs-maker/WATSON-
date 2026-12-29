@@ -28,9 +28,10 @@ def _year_columns(grid,year):
 
 def disclosed_usd_rates(content,year):
     root=_root(content); text=compact(table_text(root))
-    if not ('USD로표시' in text and '재무상태표항목은기말환율' in text and
-            re.search(r'손익계산서[,，·및과와]*현금흐름표항목은평균환율',text)):
+    if not ('USD로표시' in text and re.search(r'재무상태표(?:항목)?(?:은|는)(?:각)?기말환율',text)
+            and re.search(r'손익계산서(?:[,，·및과와]*현금흐름표)?(?:항목)?(?:은|는)(?:각해당기간의|각|해당기간의)?평균환율',text)):
         return {}
+    cf_disclosed=bool(re.search(r'현금흐름표(?:항목)?(?:은|는)(?:각해당기간의|각|해당기간의)?평균환율',text))
     candidates=[]
     for table in root.xpath('//table[not(ancestor::table)]'):
         grid,paths=expand_table(table)
@@ -40,7 +41,7 @@ def disclosed_usd_rates(content,year):
         # explicitly establishes the quote in won per stated USD.
         previous=table.getprevious()
         nearby=compact(table_text(previous)) if previous is not None else ''
-        if not re.search(r'단위[:：]원(?:[)）]|$)|USD/KRW',nearby):continue
+        if not re.search(r'단위[:：]원(?:/[$]|/USD)?(?:[)）]|$)|USD/KRW|원/[$]',nearby):continue
         rate_rows={}
         for row in grid[idx+1:]:
             if row and compact(row[0]) in ('기말환율','평균환율'):
@@ -50,6 +51,8 @@ def disclosed_usd_rates(content,year):
         if set(rate_rows)=={'BS','FLOW'}:
             rates={y:{k:v[y] for k,v in rate_rows.items()} for y in columns}
             if all(all(x is not None and math.isfinite(x) and x>0 for x in rr.values()) for rr in rates.values()):
+                if not cf_disclosed:
+                    for rr in rates.values():rr['CF']=None
                 candidates.append(rates)
     return candidates[0] if candidates and all(c==candidates[0] for c in candidates) else {}
 

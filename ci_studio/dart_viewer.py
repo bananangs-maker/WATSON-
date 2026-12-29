@@ -286,7 +286,8 @@ def audit_statements(content, year, scope, fiscal_month=12, fx_rates=None):
                     if value is None:
                         continue
                     if amount_unit=='USD':
-                        rate=(fx_rates or {}).get(year-index,{}).get('BS' if kind=='BS' else 'FLOW')
+                        rate_row=(fx_rates or {}).get(year-index,{})
+                        rate=rate_row.get('BS') if kind=='BS' else rate_row.get('CF',rate_row.get('FLOW')) if kind=='CF' else rate_row.get('FLOW')
                         if rate is None:continue
                         original=value
                         value=round(value*rate)
@@ -313,6 +314,11 @@ def audit_statements(content, year, scope, fiscal_month=12, fx_rates=None):
 
     facts = []
     for (metric, fiscal_year), pairs in observations.items():
+        # A directly disclosed KRW amount takes precedence over a rounded
+        # conversion from the same scoped statement; conflicts between direct
+        # observations remain unresolved.
+        direct=[p for p in pairs if 'USD/KRW' not in p[2]]
+        pairs=direct or pairs
         values = {value for value, _, _ in pairs}
         if len(values) != 1:
             continue
