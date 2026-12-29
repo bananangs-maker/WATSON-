@@ -1,5 +1,6 @@
 """Deterministic financial calculations. Missing evidence remains None."""
 from datetime import date
+from .statement_profiles import BANK_METRICS, has_bank_observations
 
 METRICS = {
  'revenue': ('매출액','flow'), 'operating_profit': ('영업이익','flow'),
@@ -22,6 +23,7 @@ METRICS = {
  'debt_due_12m': ('12개월 이내 만기 원금','instant'),
  'credit_line': ('확정 미사용 약정한도','instant'),
 }
+METRICS.update(BANK_METRICS)
 FLOW = {k for k,v in METRICS.items() if v[1]=='flow'}
 
 FORMULAS = {
@@ -175,6 +177,11 @@ class Financials:
             v['dio'] = div(average('inventory'),v['cogs'],365)
             v['dpo'] = div(average('payables'),v['cogs'],365)
             v['ccc'] = minus(plus(v['dso'],v['dio']),v['dpo'])
+        banking=has_bank_observations(v)
+        if banking:
+            # Financial institutions do not share the manufacturing operating cycle.
+            for k in ('dso','dio','dpo','ccc','quick_ratio','current_ratio','interest_coverage','net_debt_ebitda','cogs_ratio','ebitda','ebitda_margin','fcf','capex_ratio'):
+                v[k]=None
         errors = []
         diff = minus(v['assets'],plus(v['liabilities'],v['equity']))
         if diff is not None and abs(diff)>max(1,abs(v['assets'])*0.001):
@@ -183,7 +190,8 @@ class Financials:
             errors.append('사용제한액이 현금성자산 초과: 사용제한 범위 확인 필요')
         provenance = sorted(self.used)
         return {'values':v, 'source_ids':provenance, 'checks':errors,
-                'coverage':round(sum(x is not None for x in v.values())/len(v)*100,1),
+                'coverage':round(sum(x is not None for k,x in v.items() if banking or k not in BANK_METRICS)/sum(banking or k not in BANK_METRICS for k in v)*100,1),
+                'statement_profile':'financial_institution' if banking else 'general',
                 'year':year,'quarter':quarter,'period':period,
                 'formulas':FORMULAS, 'labels':LABELS}
 

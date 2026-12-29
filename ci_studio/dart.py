@@ -9,6 +9,8 @@ from .parsing import safe_zip_entries,dart_facts
 from .models import BundleIn, timestamp
 from .store import save_bundle,company
 from .finance import Financials
+from .annual_summary import disclosed_usd_rates,krw_summary
+from .statement_profiles import has_bank_observations
 from .dart_viewer import annual_cash_flow, audit_statements, viewer_sections, statement_absent, statement_has_amounts, statement_foreign_currencies
 
 logging.getLogger('httpx').setLevel(logging.WARNING)
@@ -367,11 +369,7 @@ class DartClient:
         job_progress.detail(f'재무 API {len(items)}개 계정 · 기간·표시통화·계정 매핑 검증 중',period=period)
         facts,rejected=dart_facts(items,year,quarter,scope)
         core={fact['metric'] for fact in facts if fact['fiscal_year']==year and fact['basis']=='ytd'}
-        if quarter==4 and not {'revenue','operating_profit'}<=core:
-            filing=selected or await self.periodic_filing(c['corp_code'],year,quarter,end)
-            if filing and filing['rcept_no']==receipt:
-                alternative=await self.sync_periodic_viewer(c,year,quarter,scope,filing)
-                if alternative['status']=='collected':return alternative
+        is_bank={'net_interest_income','net_fee_income'}<=core
         published=f'{receipt[:4]}-{receipt[4:6]}-{receipt[6:8]}'
         bundle=BundleIn(document={'company_id':company_id,'provider':'OpenDART','title':f'{c["name"]} {year} Q{quarter} 재무제표',
             'url':f'https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}','external_id':receipt,
@@ -379,6 +377,14 @@ class DartClient:
             'content':json.dumps(data,ensure_ascii=False)},facts=facts)
         job_progress.detail(f'확인된 재무 관측값 {len(facts)}개 · 출처 및 회계 범위 기록 중',period=period)
         result=await save_document(bundle)
+        # Preserve the API response and all independently confirmed observations
+        # before requesting a supplemental view of the same filing. Otherwise
+        # returning from the viewer path discards valid API-only accounts.
+        if quarter==4 and not ({'operating_profit'}|({'net_interest_income','net_fee_income'} if is_bank else {'revenue'}))<=core:
+            filing=selected or await self.periodic_filing(c['corp_code'],year,quarter,end)
+            if filing and filing['rcept_no']==receipt:
+                alternative=await self.sync_periodic_viewer(c,year,quarter,scope,filing)
+                if alternative['status']=='collected':return alternative
         if not facts:
             currencies=sorted({str(i.get('currency')) for i in items if i.get('currency') and i.get('currency')!='KRW'})
             return {**result,'status':'currency_unverified' if currencies else 'parse_error','receipt':receipt,'currencies':currencies,'mapping_review':rejected,
@@ -431,12 +437,40 @@ class DartClient:
                 return {'status':'source_error' if api_error else 'parse_error','receipt':receipt,
                         'message':api_error or '분기 재무 원문은 확인했으나 누적·당분기 금액 열의 검증이 필요합니다.'}
             _,facts=await asyncio.to_thread(audit_statements,content,year,scope)
-            if not any(f['fiscal_year']==year and f['metric']=='revenue' for f in facts):
+            currencies=statement_foreign_currencies(content)
+            current={f['metric']:f['value'] for f in facts if f['fiscal_year']==year}
+            summary=''
+            if currencies or ('revenue' not in current and not has_bank_observations(current)):
+                try:
+                    summary=await self.viewer_section(receipt,'요약재무정보')
+                    other='연결재무제표' if scope=='OFS' else '재무제표'
+                    try:
+                        sole=statement_absent(await self.viewer_section(receipt,other))
+                    except DartError:
+                        sole=False
+                    if currencies and sole and all(v.upper()=='USD' for v in currencies):
+                        rates=await asyncio.to_thread(disclosed_usd_rates,summary,year)
+                        if rates:
+                            _,facts=await asyncio.to_thread(audit_statements,content,year,scope,12,rates)
+                    published=await asyncio.to_thread(krw_summary,summary,year,scope,scope_verified=sole)
+                    # Exact reference amounts take precedence over converted values.
+                    # Refuse a mismatching converted annual section, rather than
+                    # mixing balances or a different reporting period.
+                    key=lambda f:(f['metric'],f['fiscal_year'],f['basis'])
+                    exact={key(f):f for f in published}
+                    conflict=any(abs(f['value']-exact[key(f)]['value'])>max(1,abs(exact[key(f)]['value'])*.0001) for f in facts if key(f) in exact)
+                    if conflict:
+                        facts=[f for f in facts if 'USD/KRW' not in f['method']]
+                    facts=[f for f in facts if key(f) not in exact]+published
+                except (DartError,ValueError,etree.LxmlError):
+                    pass
+            current={f['metric']:f['value'] for f in facts if f['fiscal_year']==year}
+            if not ('revenue' in current or has_bank_observations(current)):
                 currencies=statement_foreign_currencies(content)
                 if currencies:
                     return {'status':'currency_unverified','receipt':receipt,'currencies':currencies,'message':f'{heading} 외화 표시 원문 확보 · 원화 환산 기준 미검증 ({", ".join(currencies)})'}
                 return {'status':'parse_error','receipt':receipt,'message':f'{heading} 원문 확보 · 기간·단위·금액 열 검증 실패'}
-            result=await save_document(BundleIn(document=doc|{'provider':'DART 정기보고서 재무제표','content':content},facts=facts))
+            result=await save_document(BundleIn(document=doc|{'provider':'DART 정기보고서 재무제표','content':content+('\n<!-- Same receipt: summary financial information -->\n'+summary if summary else '')},facts=facts))
             return result|{'status':'collected','receipt':receipt,'basis':'periodic_viewer','message':'정기보고서 재무제표 원문에서 검증된 수치를 수집했습니다.'}
         except (DartError,ValueError,etree.LxmlError) as exc:
             return {'status':'source_error','receipt':receipt,'message':f'{heading} 원문 조회·처리 실패 · {type(exc).__name__}'}
@@ -635,9 +669,13 @@ class DartClient:
             reason='연결·별도 범위 불일치' if valid else '미수집'
         else:
             reason='선택 공시 버전 수치 미확보' if document['provider']=='DART 공시 버전' else '원문 수치 미확인·추출 점검 필요'
+        requirements=dict(REQUIRED_METRICS)
+        if all(fin.value(metric,year,quarter,'ytd') is not None for metric in ('net_interest_income','net_fee_income')):
+            requirements.pop('revenue',None);requirements.pop('capex',None)
+            requirements.update(net_interest_income='순이자이익',net_fee_income='순수수료이익')
         metrics={metric:'확인' if fin.value(metric,year,quarter,'ytd') is not None else reason
-                 for metric in REQUIRED_METRICS}
-        gaps=[REQUIRED_METRICS[key]+' · '+status for key,status in metrics.items() if status!='확인']
+                 for metric in requirements}
+        gaps=[requirements[key]+' · '+status for key,status in metrics.items() if status!='확인']
         if include_notes and not notes:
             gaps.append('재무제표 주석 미확보')
         return {'receipt':receipt,'facts':len(observations),'metrics':metrics,'gaps':gaps+business,

@@ -19,6 +19,20 @@ const V2_GROUPS={
  'v2-valuation':[['시가총액',['market_cap'],'bar'],['종가',['close']],['PER / PBR',['per','pbr']],['PSR / PCR',['psr','pcr']],['EV / EBITDA',['ev_ebitda']],['ROE–PBR',['roe','pbr'],'scatter'],['EPS Growth–PER',['eps_growth','per'],'scatter'],['기업가치와 시가총액',['ev','market_cap'],'bar']],
  'v2-stock':[['종가 추이 (미수정)',['close']],['시가총액',['market_cap'],'bar'],['거래량',['volume'],'bar'],['거래대금',['turnover'],'bar'],['상장주식수',['shares']],['전년동기 종가 변동률',['price_return']]]
 };
+// Select accounting presentation from verified statement shape, never issuer name.
+const FINANCIAL_INSTITUTION_GROUPS={
+ 'v2-summary':[['금융 영업 실적',['net_interest_income','net_fee_income','insurance_service_result','operating_profit','net_income'],'bar'],['자산·부채·자본',['assets','liabilities','equity'],'bar'],['수익성',['roe','roa']],['영업이익 및 충당금',['pre_provision_profit','credit_loss_charge','operating_profit'],'bar']],
+ '손익계산서':[['금융 영업 실적',['net_interest_income','net_fee_income','insurance_service_result'],'bar'],['영업이익·충당금',['pre_provision_profit','credit_loss_charge','operating_profit'],'bar'],['순이익',['net_income','parent_income'],'bar'],['손익 성장률',['operating_profit_growth','net_income_growth']]],
+ '재무상태표':[['자산·부채·자본',['assets','liabilities','equity'],'bar'],['자본 구성',['parent_equity','minority_equity'],'bar']],
+ '현금흐름표':[['공시 현금흐름',['cfo','cfi','cff'],'bar']],
+ '수익성':[['자본 수익성',['roe','parent_roe','roa']],['금융 영업 실적',['net_interest_income','net_fee_income','operating_profit'],'bar']],
+ '성장성':[['손익 성장률',['operating_profit_growth','net_income_growth']],['자산·자본 성장률',['assets_growth','equity_growth']]],
+ '안정성':[['공시 자산·부채·자본',['assets','liabilities','equity'],'bar']],
+ '효율성':[['자산·자본 수익성',['roe','roa']]],
+ 'v2-valuation':[['시가총액',['market_cap'],'bar'],['종가',['close']],['PER / PBR',['per','pbr']],['ROE–PBR',['roe','pbr'],'scatter']]
+};
+function v2FinancialGroups(data,key){return (data.statement_profile==='financial_institution'?FINANCIAL_INSTITUTION_GROUPS[key]:null)||V2_GROUPS[key]||[]}
+function v2ProfileNotice(data){return data.statement_profile==='financial_institution'?'<p class="small muted">금융업 공시 구조 · 순이자·순수수료·보험손익 중심. 제조업 회전율 및 일반기업 위험 산식은 적용하지 않으며 규제 건전성 지표는 별도 검증 대상입니다.</p>':''}
 function v2Amount(v,unit){return v==null?'미확인':unit==='원'?num(v/1e8,2)+' 억원':num(v,2)+(unit?' '+unit:'')}
 function v2Display(v,unit){return v==null?null:unit==='원'?v/1e8:v}
 function v2Units(unit){return unit==='원'?'억원':unit}
@@ -422,11 +436,11 @@ async function v2Page(preparation=""){
   if(fatal)throw fatal.reason;
   if(failed.length===results.length)throw failed[0].reason;
   const part=(index,title,display)=>results[index].status==='fulfilled'?display(results[index].value):panel(title,empty('자료 확인 실패',results[index].reason.message,'<button data-v2="retry">다시 확인</button>'));
-  return html+part(3,'재무위험 현황',summaryRisk)+part(1,'핵심 분석',filingCore)+part(0,'재무정보',d=>v2FinancialCards(d,V2_GROUPS['v2-summary']))+part(2,'사업별 매출 구성',summaryBusiness)+(results[0].status==='fulfilled'?v2Proof(results[0].value):'');
+  return html+part(3,'재무위험 현황',summaryRisk)+part(1,'핵심 분석',filingCore)+part(0,'재무정보',d=>v2ProfileNotice(d)+v2FinancialCards(d,v2FinancialGroups(d,'v2-summary')))+part(2,'사업별 매출 구성',summaryBusiness)+(results[0].status==='fulfilled'?v2Proof(results[0].value):'');
  }
- let d=await uiRead('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+v2Query());let groups=V2_GROUPS[tab||route]||[];
+ let d=await uiRead('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+v2Query());let groups=v2FinancialGroups(d,tab||route);html+=v2ProfileNotice(d);
 
- const metrics=route==='v2-valuation'?['market_cap','close','per','pbr','psr','pcr','ev_ebitda','ev']:[...new Set(groups.flatMap(g=>g[1]))].slice(0,7);
+ const metrics=route==='v2-valuation'&&d.statement_profile!=='financial_institution'?['market_cap','close','per','pbr','psr','pcr','ev_ebitda','ev']:[...new Set(groups.flatMap(g=>g[1]))].slice(0,7);
  if(d.non_calendar_fiscal_year&&d.period!=='annual')html+=empty('비12월 결산 기업','연간 조회에서 실제 결산월 기준 재무제표를 확인할 수 있습니다.');
  html+=panel('주요 지표',v2FinancialTable(d,metrics));
  if(route==='v2-valuation'&&d.rows.some(r=>r.period_status!=='기준일 이후'&&r.market?.market_cap==null)){

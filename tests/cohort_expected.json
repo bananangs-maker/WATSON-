@@ -1,0 +1,43 @@
+{
+  "description": "Fixed issuer cohort. Values are source-derived KRW observations; precision is absolute rounding tolerance. Do not treat provisional references as official passing results. No issuer profile is used by production parsers.",
+  "issuers": [
+    {"name":"엔켐","stock_code":"348370","purpose":"복잡한 채무 및 전환사채","checks":[
+      {"kind":"event","receipt":"20261210901024","published":"2026-12-10","source":"https://kind.krx.co.kr/common/disclsviewer.do?method=search&acptno=20261210001024","metric":"debt_details.unpaid_total","expected":238229291498,"tolerance":0,"source_status":"original_copy"},
+      {"kind":"event","receipt":"20261210901024","published":"2026-12-10","source":"https://kind.krx.co.kr/common/disclsviewer.do?method=search&acptno=20261210001024","metric":"occurred_at","expected":"2026-12-10","source_status":"original_copy"}
+    ]},
+    {"name":"롯데케미칼","stock_code":"011170","purpose":"대규모 제조업","checks":[
+      {"scope":"CFS","year":2025,"published":"2026-03-12","source":"https://kind.krx.co.kr/external/2026/03/12/002183/20260312004962/11011.htm","metric":"revenue","expected":18483005314922,"tolerance":0},
+      {"scope":"CFS","year":2025,"published":"2026-03-12","source":"https://kind.krx.co.kr/external/2026/03/12/002099/20260312004777/91567.htm","metric":"operating_profit","expected":-943115729953,"tolerance":0},
+      {"scope":"CFS","year":2025,"published":"2026-03-12","source":"https://kind.krx.co.kr/external/2026/03/12/002099/20260312004777/91567.htm","metric":"assets","expected":31117333049679,"tolerance":0}
+    ]},
+    {"name":"삼성전자","stock_code":"005930","purpose":"복합 사업구조 및 연결·별도 구분","checks":[
+      {"scope":"CFS","year":2025,"published":"2026-03-18","source":"https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3759/","metric":"revenue","expected":333605938000000,"tolerance":500000},
+      {"scope":"CFS","year":2025,"published":"2026-03-18","source":"https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3759/","metric":"operating_profit","expected":43601051000000,"tolerance":500000},
+      {"scope":"CFS","year":2025,"published":"2026-03-18","source":"https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3759/","metric":"assets","expected":566942110000000,"tolerance":500000},
+      {"scope":"CFS","year":2025,"published":"2026-03-06","source":"https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3755/","metric":"cfo","expected":85315148000000,"tolerance":500000},
+      {"scope":"OFS","year":2025,"published":"2026-03-18","source":"https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3759/","metric":"revenue","expected":238043009000000,"tolerance":500000}
+    ]},
+    {"name":"코오롱티슈진","stock_code":"950160","purpose":"외국 법인·바이오·외화 공시","checks":[
+      {"scope":"OFS","year":2025,"published":"2026-03-18","source":"https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm","metric":"revenue","expected":5158704828,"tolerance":0},
+      {"scope":"OFS","year":2025,"published":"2026-03-18","source":"https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm","metric":"operating_profit","expected":-22323162276,"tolerance":0},
+      {"scope":"OFS","year":2025,"published":"2026-03-18","source":"https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm","metric":"net_income","expected":-192587476504,"tolerance":0},
+      {"scope":"OFS","year":2025,"published":"2026-03-18","source":"https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm","metric":"assets","expected":423990239838,"tolerance":0},
+      {"scope":"CFS","year":2025,"published":"2026-03-18","source":"https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm","metric":"revenue","expected":null,"kind":"absence"}
+    ]},
+    {"name":"KB금융","stock_code":"105560","purpose":"금융업 특수 재무제표","checks":[
+      {"scope":"CFS","year":2025,"published":"2026-03-06","source":"https://kind.krx.co.kr/external/2026/03/06/001403/20260306003145/00591.htm","metric":"net_interest_income","expected":13073093000000,"tolerance":500000},
+      {"scope":"CFS","year":2025,"published":"2026-03-06","source":"https://kind.krx.co.kr/external/2026/03/06/001403/20260306003145/00591.htm","metric":"net_fee_income","expected":4098287000000,"tolerance":500000},
+      {"scope":"CFS","year":2025,"published":"2026-03-06","source":"https://kind.krx.co.kr/external/2026/03/06/001403/20260306003145/00591.htm","metric":"operating_profit","expected":8517711000000,"tolerance":500000},
+      {"scope":"CFS","year":2025,"published":"2026-03-06","source":"https://kind.krx.co.kr/external/2026/03/06/001403/20260306003145/00591.htm","metric":"pre_provision_profit","expected":10880589000000,"tolerance":500000}
+    ]},
+    {"name":"퓨릿","stock_code":"445180","purpose":"별도재무제표","checks":[
+      {"scope":"OFS","year":2025,"published":"2026-03-12","source":"https://kind.krx.co.kr/external/2026/03/12/000930/20260312002544/11011.htm","metric":"revenue","expected":142546874717,"tolerance":0},
+      {"scope":"OFS","year":2025,"published":"2026-03-12","source":"https://kind.krx.co.kr/external/2026/03/12/000930/20260312002544/11011.htm","metric":"operating_profit","expected":17217719000,"tolerance":500},
+      {"scope":"OFS","year":2025,"published":"2026-03-12","source":"https://kind.krx.co.kr/external/2026/03/12/000930/20260312002544/11011.htm","metric":"assets","expected":122751700000,"tolerance":500}
+    ]},
+    {"name":"재원산업","corp_code":"00239842","purpose":"비상장기업·외부감사보고서","checks":[
+      {"scope":"OFS","year":2025,"receipt":"20260414001883","published":"2026-04-14","source":"https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260414001883","metric":"revenue","expected":277976300000,"tolerance":10000,"source_status":"secondary_pending_original"},
+      {"scope":"CFS","year":2025,"receipt":"20260414001886","published":"2026-04-14","source":"https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260414001886","metric":"revenue","expected":404602000000,"tolerance":500000,"source_status":"secondary_pending_original"}
+    ]}
+  ]
+}

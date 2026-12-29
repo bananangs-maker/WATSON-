@@ -191,6 +191,9 @@ def build(cid,as_of,year,quarter,period,scope,demo,start_year):
             if c is not None and p is not None:
                 if p<0<=c:transitions[k]='흑자/양수 전환'
                 elif p>=0>c:transitions[k]='적자/음수 전환'
+        if r.get('statement_profile')=='financial_institution':
+            for k in ('gross_margin','sga_ratio','cost_ratio','dupont_margin','asset_turnover','gp_assets','roic','working_capital','operating_wc','operating_cycle','ar_turnover','inventory_turnover','ap_turnover','ccr','ccr_signed'):
+                v[k]=None
         if end>cutoff or (non_calendar and period!='annual'):v={k:None for k in v};transitions={}
         er={k:sorted({a[1] for (m,yy,qq,b),a in extra.items() if m==k and yy in (y,y-1)}) for k in EXTRA}
         sources=sorted(set(r['source_ids'])|{x for ids in er.values() for x in ids})
@@ -199,9 +202,11 @@ def build(cid,as_of,year,quarter,period,scope,demo,start_year):
         valuation={k:tv.get(k) if end<=cutoff and not(non_calendar and period!='annual') else None for k in ('parent_income','revenue','cfo','ebitda')}
         rows.append({'year':y,'quarter':q,'label':(f'{y}.{end.month:02d}' if end.month!=12 else str(y)) if period=='annual' else f'{y}.{q*3:02d}','valuation_inputs':valuation,
                      'date':end.isoformat(),'values':v,'source_ids':sources,'transitions':transitions,
+                     'statement_profile':r.get('statement_profile','general'),
                      'market':None,'period_status':'비12월 결산 · 연간 조회 필요' if non_calendar and period!='annual' else '기준일 이후' if end>cutoff else '확인' if any(x is not None for x in v.values()) else '미수집'})
     return {'rows':rows,'metrics':METADATA,'period':period,'scope':scope,'as_of':as_of,
-            'year':year,'quarter':quarter,'start_year':start_year,'demo':demo,'non_calendar_fiscal_year':non_calendar}
+            'year':year,'quarter':quarter,'start_year':start_year,'demo':demo,'non_calendar_fiscal_year':non_calendar,
+            'statement_profile':'financial_institution' if any(row['statement_profile']=='financial_institution' for row in rows) else 'general'}
 
 def merge_market(data,quotes):
     old={}

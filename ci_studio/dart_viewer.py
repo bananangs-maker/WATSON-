@@ -8,6 +8,7 @@ from collections import defaultdict
 from lxml import html
 
 from .note_analysis import UNITS
+from .statement_profiles import BANK_LABELS,bank_shape
 from .parsing import CAPEX_COMPONENTS, acquisition_outflow, add_capex_total, capex_row, expand_table, number
 
 
@@ -56,13 +57,14 @@ AUDIT_ACCOUNTS = {
         '자산총계': 'assets', '부채총계': 'liabilities', '자본총계': 'equity',
         '유동자산': 'current_assets', '유동부채': 'current_liabilities',
         '재고자산': 'inventory', '현금및현금성자산': 'cash', '현금및현금성자산(주석)': 'cash',
-        '매출채권': 'receivables', '매입채무': 'payables',
+        '매출채권': 'receivables', '매입채무': 'payables', '유동매출채권':'receivables','유동매입채무':'payables','유동재고자산':'inventory',
+
         '단기차입금': 'short_debt', '장기차입금': 'long_debt', '유동성장기차입금': 'current_long_debt',
     },
     'IS': {
         '매출액': 'revenue', '수익(매출액)': 'revenue', '매출액(수익)': 'revenue', '영업수익': 'revenue', '영업이익': 'operating_profit',
         '영업이익(손실)': 'operating_profit', '영업이익(영업손실)': 'operating_profit', '영업손익': 'operating_profit', '영업손실(이익)': 'operating_profit', '영업손실': 'operating_profit',
-        '당기순이익': 'net_income', '당기순이익(손실)': 'net_income', '당기순손익': 'net_income', '당기순손실(이익)': 'net_income', '당기순손실': 'net_income',
+        '당기순이익': 'net_income', '당기순이익(손실)': 'net_income', '당기순이익(당기순손실)': 'net_income', '당기순손익': 'net_income', '당기순손실(이익)': 'net_income', '당기순손실': 'net_income',
         '매출원가': 'cogs', '판매비와관리비': 'sga', '판매비및관리비': 'sga', '법인세비용': 'tax',
     },
     'CF': {
@@ -157,13 +159,13 @@ def annual_cash_flow(content, year, scope):
     return add_capex_total(facts)
 
 
-def audit_statements(content, year, scope, fiscal_month=12):
+def audit_statements(content, year, scope, fiscal_month=12, fx_rates=None):
     """Extract validated annual values and raw statement rows from an audit attachment.
 
     A merged period header may cover multiple display cells. Each period must
     resolve to at most one nonblank cell. No name-only search across the notes.
     """
-    root = html.fromstring(content, parser=html.HTMLParser(no_network=True))
+    root = html.document_fromstring(content, parser=html.HTMLParser(no_network=True))
     tree = root.getroottree()
     statements = []
     observations = defaultdict(list)
@@ -180,7 +182,7 @@ def audit_statements(content, year, scope, fiscal_month=12):
         label=re.sub(r'^(?:[IVXLCDMⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+[.．]|\(?\d+[.)])+','',label)
         return re.sub(r'\((?:주석?|Note)[^)]*\)$','',label,flags=re.I)
 
-    for element in root.xpath('//body/*[self::table or self::p or self::h1 or self::h2]'):
+    for element in root.xpath('//body//*[self::table or self::p or self::h1 or self::h2 or self::h3 or self::h4][not(ancestor::table)]'):
         text = table_text(element)
         if compact(text) in ('주석','연결재무제표주석','재무제표주석'):
             break
@@ -191,13 +193,15 @@ def audit_statements(content, year, scope, fiscal_month=12):
             metadata = ''.join(context)
             date_values=dates(metadata)
             units = set(AMOUNT_UNIT.findall(metadata))
+            if fx_rates and not units and re.search(r'단위[:：]USD(?:\)|$)',metadata,re.I):
+                units={'USD'}
             if not all(end in date_values for end in ends) or len(units) != 1:
                 # A layout table can contain the period/unit rather than values.
                 context.append(compact(text))
                 continue
             header = None
             amount_unit = units.pop()
-            multiplier = UNITS[amount_unit]
+            multiplier = 1 if amount_unit=='USD' else UNITS[amount_unit]
             grid, paths = expand_table(element)
             if not grid:
                 continue
@@ -212,6 +216,8 @@ def audit_statements(content, year, scope, fiscal_month=12):
             if not curr or not prev or set(curr) & set(prev):
                 continue
             mapping = AUDIT_ACCOUNTS['IS' if kind == 'CIS' else kind]
+            if kind in ('IS','CIS') and bank_shape([account_name(row[0]) for row in grid[1:] if row]):
+                mapping=mapping|BANK_LABELS
             cash_activity = None
             for row_index, row in enumerate(grid[1:], 1):
                 if not row[0]:
@@ -236,7 +242,7 @@ def audit_statements(content, year, scope, fiscal_month=12):
                 if not any(value is not None or (capex_line and acquisition_outflow(raw) is not None) for value, _, raw in values):
                     continue
                 statements.append({'sj_div': kind, 'sj_nm': statement_title, 'account_nm': row[0],
-                    'currency': 'KRW', 'thstrm_nm': str(year), 'frmtrm_nm': str(year - 1),
+                    'currency': 'USD' if amount_unit=='USD' else 'KRW', 'thstrm_nm': str(year), 'frmtrm_nm': str(year - 1),
                     'thstrm_amount': f'{values[0][0]:,.0f}' if values[0][0] is not None else values[0][2],
                     'frmtrm_amount': f'{values[1][0]:,.0f}' if values[1][0] is not None else values[1][2],
                     'locator': values[0][1] or values[1][1],
@@ -253,6 +259,13 @@ def audit_statements(content, year, scope, fiscal_month=12):
                         method = f'DART 감사보고서 현금흐름표 취득 지출. 공시 표시값 {raw} {amount_unit}'
                     if value is None:
                         continue
+                    if amount_unit=='USD':
+                        rate=(fx_rates or {}).get(year-index,{}).get('BS' if kind=='BS' else 'FLOW')
+                        if rate is None:continue
+                        original=value
+                        value=round(value*rate)
+                        method=f'동일 공시 요약재무정보 환율(USD/KRW) 적용 · 원문 {original} USD × {rate} ({year-index}년 '+('기말' if kind=='BS' else '평균')+'환율) · 원화 참고 환산'
+                        locator+=' + 요약재무정보 환율표'
                     if metric in ('cogs','sga') and value<0:
                         value=abs(value);method+=' · 비용 지출액 양수 표시 (원문 부호 보존)'
                     if name in ('영업손실', '당기순손실'):
@@ -281,5 +294,5 @@ def audit_statements(content, year, scope, fiscal_month=12):
         facts.append({'metric': metric, 'fiscal_year': fiscal_year, 'quarter': 4,
                       'basis': 'instant' if metric in AUDIT_ACCOUNTS['BS'].values() else 'ytd',
                       'scope': scope, 'currency': 'KRW', 'value': value, 'unit': 'KRW 원',
-                      'state': '산출' if metric in CAPEX_COMPONENTS else '확인', 'locator': locator, 'method': method})
+                      'state': '산출' if metric in CAPEX_COMPONENTS or 'USD/KRW' in method else '확인', 'locator': locator, 'method': method})
     return statements, add_capex_total(facts)

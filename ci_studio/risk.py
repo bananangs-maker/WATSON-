@@ -5,7 +5,7 @@ from .finance import div, minus, shift
 from . import credit_events
 from .filing_risk import rules as disclosure_rules
 
-VERSION='rules-0.4'
+VERSION='rules-0.5'
 DEFAULT = {'weights':{'liquidity':25,'cashflow':25,'debt':20,'working_capital':10,'investment':10,'accounting':10},
  'thresholds':{'cash_coverage':0.5,'current_ratio':100,'interest_coverage':1,'net_debt_ebitda':5,
                'receivables_gap':20,'inventory_gap':20,'minimum_coverage':0.6,
@@ -59,7 +59,11 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
     t=config['thresholds']
     r=fin.report(year,quarter,'ttm')
     v=r['values']; rules=[]
+    banking=r.get('statement_profile')=='financial_institution'
     def rule(code,group,title,known,trigger,severity,observed,criterion,sources=None):
+        if banking and code not in ('A01','E01','E02'):
+            known=False;trigger=False;observed=None
+            criterion='금융업에 일반기업 위험 산식 적용 유보'
         rules.append({'code':code,'group':group,'title':title,'evaluable':bool(known),
          'triggered':bool(known and trigger),'severity':severity if known and trigger else 0,
          'observed':observed,'criterion':criterion,'source_ids':sources or r['source_ids']})
@@ -114,7 +118,7 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
                 rule(p['code'],p['group'],p['title'],True,True,p['severity'],p['observed'],p['criterion'],[note['document_id']])
                 rules[-1]['origin']='note'
     financial_rules = rules[:]
-    annual_notes = disclosure_rules(analysis,t) if analysis and 'risk_observations' in analysis else []
+    annual_notes = disclosure_rules(analysis,t) if not banking and analysis and 'risk_observations' in analysis else []
     rules.extend(row|{'origin':'note'} for row in annual_notes)
     area={}
     for group in GROUPS:
@@ -125,7 +129,7 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
     weights=config['weights']; total=sum(weights.values())
     coverage=sum(weights[k]*area[k]['coverage'] for k in weights)/total
     score=None; grade='평가 유보'
-    if coverage>=t['minimum_coverage']:
+    if not banking and coverage>=t['minimum_coverage']:
         # Missing areas remain uncertainty; renormalize only observed areas and expose coverage.
         observed=sum(weights[k] for k in weights if area[k]['score'] is not None)
         score=round(sum(weights[k]*(area[k]['score'] or 0) for k in weights)/observed,1)
@@ -168,7 +172,8 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
       'areas':area,'rules':rules,'signals':signals,'urgent_codes':urgent,
       'credit_timeline':timeline,'event_state':event_state,'headline':headline,
       'liquidity':liquidity,'config':config,'note_coverage':{'evaluated':sum(r['evaluable'] for r in annual_notes),'total':len(annual_notes)},'context':{'year':year,'quarter':quarter,'scope':fin.facts[0]['scope'] if fin.facts else None},
-      'limitations':['실증 검증 전 초기 규칙 모델', '위험점수는 부도확률이 아닙니다.',
+      'statement_profile':r.get('statement_profile','general'),
+      'limitations':(['금융업 공시 구조 확인: 일반기업 재무 위험등급 산출 유보. 규제 자본·유동성·건전성 지표 별도 검증 필요.'] if banking else [])+['실증 검증 전 초기 규칙 모델', '위험점수는 부도확률이 아닙니다.',
         '미확인·추정·사용자 입력·뉴스 자료는 확정 재무위험 산식에서 제외됩니다.',
         '표본 기반 오경보율·탐지율·업종 임계값 검증은 아직 수행하지 않았습니다.']}
     result['fingerprint']=hashlib.sha256(json.dumps({'values':v,'evidence':r['source_ids'],'rules':rules,'events':credit,'config':config,'year':year,'quarter':quarter},sort_keys=True,ensure_ascii=False).encode()).hexdigest()

@@ -36,3 +36,22 @@ expected value; classify unavailable data rather than treating it as zero.
 4. Verify both themes, slow jobs and stale responses; use cached sources when
    available. A missed source is a documented blocker, not a pass.
 5. Deploy only after regression checks; record remaining live-source limitations.
+
+
+## Reproducible source-value audit (2026-12-29 extension)
+
+- `cohort_expected.json`: fixed reference metrics from identified official
+  filings (rounded sources have an explicit absolute tolerance). The
+  unlisted issuer's 2025 audit accession numbers are identified; secondary
+  reference figures are explicitly provisional until originals are inspected.
+- `test_cohort_source_validation.py`: source-value fixtures for USD with
+  disclosed KRW equivalents/rates, bank income statement totals, merged
+  amount/total cells, separate statements, credit events and storage/as-of.
+- `scripts/cohort_audit.py --db <snapshot> --as-of 2026-12-29`: read-only
+  comparisons against collected facts and credit records; reports values,
+  receipt and locator without altering data. Missing values do not prove
+  non-disclosure; absence checks are 'no contradiction', not verified data.
+- Fixture verification is distinct from fresh operating server retrieval.
+  Missing, mismatched, later-revised and provisional-source checks remain
+  open, including all-field completeness and financial institution regulatory
+  solvency ratios. No issuer-specific production rules.

@@ -2,6 +2,7 @@
 import math
 import re
 from lxml import etree, html
+from .statement_profiles import BANK_LABELS,bank_shape,clean_label
 
 NOTE_KEYS={
  '매출':['매출','수익인식'], '부문':['영업부문','부문정보'], '원가':['성격별','판매비','관리비'],
@@ -218,10 +219,17 @@ ACCOUNT_MAP={
 def dart_facts(items,year,quarter,scope):
     candidates={}; rejected=[]
     cash_activity=None
+    banking=bank_shape([i.get("account_nm") for i in items if i.get("sj_div") in ("IS","CIS")])
     for i,item in enumerate(items):
         sj=item.get('sj_div')
         account_id=item.get('account_id')
         metric=ACCOUNT_MAP.get(account_id)
+        if banking and sj in ("IS","CIS"):
+            label=clean_label(item.get("account_nm"))
+            metric=BANK_LABELS.get(label,metric)
+            if not metric:
+                metric={'영업이익':'operating_profit','영업이익(손실)':'operating_profit',
+                        '당기순이익':'net_income','당기순이익(손실)':'net_income'}.get(label)
         if sj=='CF' and not metric:
             metric=CAPEX_ACCOUNTS.get(account_id)
             if not metric and cash_activity=='cfi':
@@ -249,7 +257,7 @@ def dart_facts(items,year,quarter,scope):
             val=acquisition_outflow(raw) if capex_line else number(raw)
             if val is None or not math.isfinite(val):
                 continue
-            method='OpenDART 표준계정 정확 일치'
+            method='OpenDART 표준계정 정확 일치' if account_id in ACCOUNT_MAP else 'OpenDART 재무제표 계정명 및 표 구조 검증'
             if capex_line:method=f'OpenDART 현금흐름표 취득 지출. 공시 표시값 {raw}원'
             if fiscal_year<year:method+=' · 연간 공시 비교 열'
             f={'metric':metric,'fiscal_year':fiscal_year,'quarter':quarter,'basis':basis,'scope':scope,
