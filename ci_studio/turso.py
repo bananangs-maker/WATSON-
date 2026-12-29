@@ -116,6 +116,13 @@ class Turso:
         if result['affected_row_count'] != 1:
             raise StorageError('conflict')
 
+    def claim(self, expected):
+        """Fence the previous instance without changing the saved content."""
+        revision = uuid.uuid4().hex
+        result, = self.execute(('UPDATE argos_head_v1 SET revision=? WHERE id=1 AND revision=?',
+                                revision, expected))
+        return revision if result['affected_row_count'] == 1 else None
+
     def prune(self, revision):
         self.execute(("""DELETE FROM argos_blocks_v1
             WHERE EXISTS (SELECT 1 FROM argos_head_v1 WHERE id=1 AND revision=?)
@@ -192,20 +199,7 @@ class Checkpoints:
                         raise
                     time.sleep(0.5)
             if rows:
-                self.revision, encoded = rows[0]
-                self.manifest = json.loads(encoded)
-                self.state['last_saved'] = self.manifest['saved']
-                if self.has_local_data():
-                    if not self.marker.exists() or self.marker.read_text() != self.revision:
-                        raise StorageError('conflict')
-                else:
-                    with TemporaryDirectory(dir=self.path.parent) as tmp:
-                        target = Path(tmp) / 'restored.db'
-                        materialize(self.remote, self.manifest, target)
-                        os.replace(target, self.path)
-                        self.marker.write_text(self.revision)
-                    self.state['restored'] = True
-                    LOG.info('ARGOS Turso restored: checksum and SQLite quick_check passed')
+                self.restore_and_claim(rows)
             elif self.marker.exists():
                 raise StorageError('conflict')
             self.state['mode'] = 'active'
@@ -213,6 +207,53 @@ class Checkpoints:
         except Exception as exc:
             # Never publish a fresh default DB if the existing head is unknown.
             self.failure(exc, pause=True)
+
+    def restore_and_claim(self, rows):
+        # Render may start a replacement while the old instance is still
+        # saving. Verify a snapshot, then claim that exact head atomically.
+        # If the head advanced during download, retry the new snapshot before
+        # opening the service. Never overwrite an unrelated local workspace.
+        has_local = self.has_local_data()
+        for attempt in range(3):
+            if not rows:
+                raise StorageError('conflict')
+            expected, encoded = rows[0]
+            manifest = json.loads(encoded)
+            self.state['last_saved'] = manifest['saved']
+            if has_local:
+                if not self.marker.exists() or self.marker.read_text() != expected:
+                    raise StorageError('conflict')
+                revision = self.remote.claim(expected)
+                if not revision:
+                    raise StorageError('conflict')
+            else:
+                with TemporaryDirectory(dir=self.path.parent) as tmp:
+                    target = Path(tmp) / 'restored.db'
+                    try:
+                        materialize(self.remote, manifest, target)
+                    except StorageError as exc:
+                        # The prior writer may have pruned an old snapshot.
+                        # Retry only if the remote head actually advanced.
+                        if str(exc) != 'integrity':
+                            raise
+                        latest = self.remote.rows(HEAD)
+                        if not latest or latest[0][0] == expected:
+                            raise
+                        rows = latest
+                        continue
+                    revision = self.remote.claim(expected)
+                    if not revision:
+                        rows = self.remote.rows(HEAD)
+                        continue
+                    os.replace(target, self.path)
+            self.marker.write_text(revision)
+            self.revision, self.manifest = revision, manifest
+            if not has_local:
+                self.state['restored'] = True
+                LOG.info('ARGOS Turso restored: checksum and SQLite quick_check passed')
+            LOG.info('ARGOS Turso checkpoint ownership claimed')
+            return
+        raise StorageError('conflict')
 
     def has_local_data(self):
         if any(Path(str(self.path) + suffix).exists() for suffix in ('-wal','-shm','-journal')):

@@ -112,6 +112,53 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.sql.execute(turso.HEAD).fetchone()[0], other.revision)
         self.assertEqual(self.storage().status()['error'],'conflict')
 
+    def test_replacement_retries_a_checkpoint_saved_during_restore(self):
+        old = self.first()
+        old_revision = old.revision
+        original = turso.materialize
+        calls = []
+
+        def during_restore(remote, manifest, target):
+            original(remote, manifest, target)
+            calls.append(manifest['sha256'])
+            if len(calls) == 1:
+                # A real overlapping deployment: the old process commits
+                # after the replacement downloads the first checkpoint.
+                with patch.dict(os.environ, CI_DATA_DIR=str(old.path.parent)):
+                    self.change('이전 서버 최종 저장')
+                    self.assertIsNone(old.sync()['error'])
+
+        with patch.object(turso, 'materialize', side_effect=during_restore):
+            new = self.storage('replacement')
+        self.assertTrue(new.status()['restored'])
+        self.assertEqual(new.status()['mode'],'active')
+        self.assertEqual(len(calls),2)
+        self.assertNotEqual(old.revision,old_revision)
+        self.assertNotEqual(new.revision,old.revision)
+        with db.connection() as conn:
+            self.assertEqual(conn.execute("SELECT name FROM companies WHERE id='a'").fetchone()[0],
+                             '이전 서버 최종 저장')
+        with patch.dict(os.environ, CI_DATA_DIR=str(old.path.parent)):
+            self.change('이전 서버 지연 저장')
+            self.assertEqual(old.sync()['error'],'conflict')
+        self.change('새 서버 정상 저장')
+        self.assertIsNone(new.sync()['error'])
+        self.assertTrue(self.storage('verified').status()['restored'])
+        with db.connection() as conn:
+            self.assertEqual(conn.execute("SELECT name FROM companies WHERE id='a'").fetchone()[0],
+                             '새 서버 정상 저장')
+
+    def test_claim_keeps_saved_manifest_and_previous(self):
+        old = self.first()
+        self.change('최종 저장')
+        old.sync()
+        before = self.sql.execute('SELECT revision,manifest,previous FROM argos_head_v1').fetchone()
+        next_writer = self.storage('replacement')
+        after = self.sql.execute('SELECT revision,manifest,previous FROM argos_head_v1').fetchone()
+        self.assertNotEqual(before[0],after[0])
+        self.assertEqual(before[1:],after[1:])
+        self.assertEqual(next_writer.revision,after[0])
+
     def test_failed_upload_does_not_advance_head(self):
         storage = self.first()
         original = storage.revision
