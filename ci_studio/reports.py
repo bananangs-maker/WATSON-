@@ -314,6 +314,18 @@ def draft_sections(ctx,template_sections=None):
                        [[e['label'],round(e['amount']/scale,2),'미확인' if e['contribution'] is None else round(e['contribution'],2)] for e in b['effects']], 'calculated')
             item['description']=b['method']+' · 실제 변동 '+str(round(b['change']/scale,2))+unit
             linked.append(report_evidence.sourced(analysis,item,b['evidence_ids']))
+        advanced=performance.get('advanced') or {}
+        for row in advanced.get('price_context',[]):
+            points=row['points']
+            if points:
+                linked.append(report_evidence.sourced(analysis,table(['연도 · '+row['branch'],'판매가격 변동률(%)','원재료 가격 변동률(%)','스프레드(%p)'],
+                    [[p['year'],p['sale'],p['input'],p['spread']] for p in points],'calculated'),[eid for p in points for eid in p['evidence_ids']]))
+                linked.append(paragraph(row['limitation'],'interpretation'))
+        costs=advanced.get('operating_costs',[])
+        if costs:
+            linked.append(report_evidence.sourced(analysis,table(['설비 관련 비용','전기(억원)','당기(억원)','변동(억원)','범위'],
+                [[r['label'],round(r['previous']/1e8,2),round(r['current']/1e8,2),round(r['change']/1e8,2),r['classification']] for r in costs],'calculated'),
+                [e for r in costs for e in r['evidence_ids']]))
         hypotheses=performance.get('hypotheses',[])
         if hypotheses:
             linked.append(report_evidence.sourced(analysis,table(['원인 가설','검증 상태','검증·반증 및 후속 확인'],

@@ -106,13 +106,46 @@ def comparable_operations(companies, year):
     return result
 
 
+PERFORMANCE_INDICATORS={
+    'performance_ebitda_margin':('EBITDA Margin','%','손익에 반영된 감가·무형상각 포함 EBITDA / 매출'),
+    'gpa':('GP/A (평균)','%','매출총이익 / 평균총자산'),
+    'roe':('ROE','%','순이익 / 평균자기자본'),
+    'roic_proxy':('ROIC (대용)','%','NOPAT / 평균(자본 + 이자부부채 − 전체 현금성자산)'),
+    'ppe_turnover':('유형자산회전율','배','매출 / 평균유형자산'),
+    'asset_turnover_perf':('총자산회전율','배','매출 / 평균총자산'),
+    'capex_ocf':('CAPEX / OCF','배','현금 CAPEX / 양수 영업현금흐름'),
+    'net_debt_ebitda_verified':('순차입금 / EBITDA','배','검증된 순차입금 / 양수 손익 기준 EBITDA'),
+    'revenue_growth':('매출 성장률','%','동일 연간 공시 전년 대비 매출 성장률'),
+}
+
 def compare(analyses):
     companies=[]
+    # No manufacturer vs bank performance ranking. The additional comparison
+    # requires the selected same-scope calendar fiscal year and source inputs.
+    profiles={a.get('financials',{}).get('statement_profile') for a in analyses}
+    advanced_allowed=profiles=={'general'} or (len(profiles)==1 and None not in profiles and 'financial_institution' not in profiles)
+    indicators=dict(INDICATORS)
+    if advanced_allowed:
+        indicators.update({k:dict(label=v[0],unit=v[1],definition=v[2]+' · 동일 기간, 선택 기업군(산업 평균 아님)') for k,v in PERFORMANCE_INDICATORS.items()})
+
     for a in analyses:
         drivers=driving_changes(a)
         ops=a['operations']
         business=a['business_metrics']
-        series=a['benchmark_series']
+        series=[{**row,'metrics':dict(row['metrics'])} for row in a['benchmark_series']]
+        perf=a.get('performance') or {}
+        if advanced_allowed and perf.get('annual') and not perf.get('bank') and perf.get('scope')==a.get('scope'):
+            indexed={r['year']:r for r in series}
+            for metric in perf.get('series',[]):
+                if metric['key'] not in PERFORMANCE_INDICATORS:continue
+                for point in metric['points']:
+                    year=point['year'];row=indexed.get(year)
+                    if not row or not row.get('calendar_verified') or row.get('revision_pending') or point['value'] is None or not point.get('evidence_ids'):continue
+                    if metric['key']=='revenue_growth':
+                        prior=indexed.get(year-1)
+                        if not prior or not prior.get('calendar_verified') or prior.get('revision_pending') or prior.get('discontinued')!=row.get('discontinued'):continue
+                    if not all(e in a['evidence'] for e in point['evidence_ids']):continue
+                    row['metrics'][metric['key']]={'value':point['value'],'evidence_ids':point['evidence_ids']}
         ids=set()
         for row in series:
             ids.update(ref for point in row['metrics'].values() for ref in point['evidence_ids'])
@@ -129,7 +162,7 @@ def compare(analyses):
                           'business':business,'drivers':drivers,'evidence':{key:a['evidence'][key] for key in sorted(ids)}})
     years=[row['year'] for row in companies[0]['series']]
     coverage={}
-    for key in INDICATORS:
+    for key in indicators:
         checks=[]
         for i,year in enumerate(years):
             values=[company['series'][i]['metrics'][key]['value'] for company in companies
@@ -138,5 +171,5 @@ def compare(analyses):
                            'median':median(values) if len(values)>=2 else None})
         coverage[key]=checks
     return {'companies':companies,'years':years,'scope':analyses[0]['scope'],'as_of':analyses[0]['as_of'],
-            'indicators':INDICATORS,'coverage':coverage,'missing':MISSING,
+            'indicators':indicators,'coverage':coverage,'missing':MISSING,
             'matched_production':{year:comparable_operations(companies,year) for year in years}}

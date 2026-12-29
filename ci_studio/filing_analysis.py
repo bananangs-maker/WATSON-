@@ -19,7 +19,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.17-performance'
+VERSION='filings-2.18-performance-advanced'
 # Bounded striped locks prevent duplicate expensive parsing on simultaneous reads.
 _BUILD_LOCKS=tuple(threading.Lock() for _ in range(64))
 
@@ -247,7 +247,7 @@ def read_receipt(conn, note_docs, receipt, year, scope):
             try:
                 payload=json.loads(content)
                 for i,row in enumerate(payload.get('list',[])):
-                    if row.get('sj_div') not in ('BS','IS','CIS','CF'):continue
+                    if row.get('sj_div') not in ('BS','IS','CIS','CF','SCE'):continue
                     statements.append({k:row.get(k,'') for k in ('sj_div','sj_nm','account_id','account_nm','account_detail','currency','thstrm_nm','frmtrm_nm','bfefrmtrm_nm','thstrm_amount','frmtrm_amount','bfefrmtrm_amount','thstrm_add_amount','frmtrm_add_amount')}|{'document_id':d['id'],'locator':f'list[{i}]','receipt':receipt})
             except (ValueError,AttributeError):pass
             continue
@@ -261,6 +261,10 @@ def read_receipt(conn, note_docs, receipt, year, scope):
             ids={note['locator']:note['id'] for note in saved}
             saved=[note|{'id':ids.get(note['locator'])} for note in parse_notes(content,scope) if note['scope']==scope]
         notes.extend(note|{'document_id':d['id'],'receipt':receipt,'url':d['url']} for note in saved)
+    from .performance_advanced import total_equity_dimension
+    direct={d['id'] for d in note_docs if d['provider']=='OpenDART'}
+    if any(r.get('sj_div')=='SCE' and r['document_id'] in direct and total_equity_dimension(r.get('account_detail','')) for r in statements):
+        statements=[r for r in statements if r.get('sj_div')!='SCE' or r['document_id'] in direct]
     return notes,statements
 
 
@@ -523,6 +527,15 @@ def _build_uncached(cid,as_of,year,quarter,period,scope,demo,start_year,c,docs,v
                         doc['provider'] in ('OpenDART','DART 감사보고서','DART 정기보고서 재무제표','DART 공시 버전')]
             filing=max(candidates,key=lambda doc:(doc['published_at'],doc['external_id'],
                                                   doc['provider']!='DART 공시 버전'),default=None)
+            # Annual comparative columns may come from a subsequent year's
+            # eligible filing. Its validated December fiscal year-end and the
+            # fact's own year/annual quarter establish calendar comparability.
+            row['calendar_verified']=bool(not (filing and filing['provider']=='DART 공시 버전') and
+                row['metrics'].get('revenue') and all(
+                    evidence[eid]['year']==row['year'] and evidence[eid]['quarter']==4 and
+                    any(d['id']==evidence[eid]['document_id'] and d['reference_date'][5:]=='12-31' and
+                        d['provider'] in ('OpenDART','DART 감사보고서','DART 정기보고서 재무제표') for d in docs)
+                    for eid in row['metrics']['revenue']['evidence_ids']))
             if filing and filing['provider']=='DART 공시 버전':
                 row.update(metrics={},revision_pending={'receipt':filing['external_id'],'url':filing['url']})
         detail['revision_checks']=revision_checks(facts,docs,start_year,year)

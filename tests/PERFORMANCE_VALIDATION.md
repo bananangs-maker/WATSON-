@@ -23,3 +23,14 @@
 - 시계열 시차와 내수/수출, 원재료 투입량의 검증을 통과할 때 가격 전가율 분석.
 - 자본변동표 상세, 설비별 투자재원·회수 타임라인, 고정/변동비 및 공헌이익, 산업·비교기업 교차 검증 및 계약 의무를 모두 반영한 정량 시나리오.
 - NOPAT·ROIC 정규화와 공개 시장자료 기반 WACC, EVA 연도별 변동 및 입력 가정 저장. 현재 기본 조건부 WACC/EVA 및 판가·물량·비용·OCF·CAPEX 민감도 기능만 추가한다.
+
+## Advanced extension (2026-12-30)
+
+- Separate evidence-gated extensions: SCE total-equity bridge, signed and reconciled opening/closing; HTML row-block SCE plus structured DART members; comprehensive-income parent/child deduplication. Solbrain's 2025 original SCE row pattern is a validation fixture, not an issuer parsing rule.
+- Price spread and exact branch price-change ratio are descriptive only; Pearson lag correlation requires eight consecutive non-approximate observations per lag. No causal product-input attribution without matched quantity/cost evidence.
+- Investment timeline covers cash capital expenditure, assets under construction, asset transfers, tangible assets, P&L depreciation, turnover, cash flow, and specifically declared investment rows. Company-level association does not establish project-level payback. Explicit fixed overhead is distinguished from operating-cost nature.
+- Related industry KOSIS annual comparisons require 12 distinct valid months and calendar-aligned annual figures; revised data are not historical-vintage evidence. Exact verified product/segment shares can be attached without combining overlapping classifications.
+- Selected-peer advanced ratios exclude banks from manufacturing comparisons and require calendar alignment and source evidence. Peer medians are not industry averages.
+- WACC components: verified book debt, effective tax proxy, historical interest/average debt, cached market cap; optional explicit market job collects prior-month ECOS bond yield and 37 aligned monthly KRX/FSC observations for a price-only beta. Changing shares or missing observations prevents beta. Forward equity risk premium must be entered; no fabricated expected return. Provider authorization and revised-data access require live verification.
+- Cohort read-only endpoint and startup aggregate diagnostics (no external fetch or writes), 13 fixed public issuers, 88 expected observations. Period coverage includes annual 2021–25 and 2026 interim Q1–Q3, separate CFS/OFS. Coverage is not extraction accuracy; official comparison statuses are distinct from missing and revision review.
+- Additional Solbrain references: 2025 original annual report https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm (2023–25 comparative statements); 2022 https://kind.krx.co.kr/external/2023/03/21/001860/20230321008255/00591.htm (2021 comparative); 2023 https://kind.krx.co.kr/external/2024/03/11/001094/20240311002766/00591.htm (2022 comparative). Different published figures must not be silently merged; comparison as-of is gated by release date.

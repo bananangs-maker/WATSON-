@@ -1,0 +1,893 @@
+{
+  "description": "Fixed issuer cohort. Values are source-derived KRW observations; precision is absolute rounding tolerance. Do not treat provisional references as official passing results. No issuer profile is used by production parsers.",
+  "issuers": [
+    {
+      "name": "엔켐",
+      "stock_code": "348370",
+      "purpose": "복잡한 채무 및 전환사채",
+      "checks": [
+        {
+          "kind": "event",
+          "receipt": "20261210901024",
+          "published": "2026-12-10",
+          "source": "https://kind.krx.co.kr/common/disclsviewer.do?method=search&acptno=20261210001024",
+          "metric": "debt_details.unpaid_total",
+          "expected": 238229291498,
+          "tolerance": 0,
+          "source_status": "original_copy"
+        },
+        {
+          "kind": "event",
+          "receipt": "20261210901024",
+          "published": "2026-12-10",
+          "source": "https://kind.krx.co.kr/common/disclsviewer.do?method=search&acptno=20261210001024",
+          "metric": "occurred_at",
+          "expected": "2026-12-10",
+          "source_status": "original_copy"
+        }
+      ]
+    },
+    {
+      "name": "롯데케미칼",
+      "stock_code": "011170",
+      "purpose": "대규모 제조업",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/002183/20260312004962/11011.htm",
+          "metric": "revenue",
+          "expected": 18483005314922,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/002099/20260312004777/91567.htm",
+          "metric": "operating_profit",
+          "expected": -943115729953,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/002099/20260312004777/91567.htm",
+          "metric": "assets",
+          "expected": 31117333049679,
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "name": "삼성전자",
+      "stock_code": "005930",
+      "purpose": "복합 사업구조 및 연결·별도 구분",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3759/",
+          "metric": "revenue",
+          "expected": 333605938000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3759/",
+          "metric": "operating_profit",
+          "expected": 43601051000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3759/",
+          "metric": "assets",
+          "expected": 566942110000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-06",
+          "source": "https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3755/",
+          "metric": "cfo",
+          "expected": 85315148000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "OFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://www.samsung.com/sec/ir/reports-disclosures/public-disclosure/3759/",
+          "metric": "revenue",
+          "expected": 238043009000000,
+          "tolerance": 500000
+        }
+      ]
+    },
+    {
+      "name": "코오롱티슈진",
+      "stock_code": "950160",
+      "purpose": "외국 법인·바이오·외화 공시",
+      "checks": [
+        {
+          "scope": "OFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm",
+          "metric": "revenue",
+          "expected": 5158704828,
+          "tolerance": 0
+        },
+        {
+          "scope": "OFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm",
+          "metric": "operating_profit",
+          "expected": -22323162276,
+          "tolerance": 0
+        },
+        {
+          "scope": "OFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm",
+          "metric": "net_income",
+          "expected": -192587476504,
+          "tolerance": 0
+        },
+        {
+          "scope": "OFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm",
+          "metric": "assets",
+          "expected": 423990239838,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://kind.krx.co.kr/external/2026/03/18/001919/20260318008780/11011.htm",
+          "metric": "revenue",
+          "expected": null,
+          "kind": "absence"
+        }
+      ]
+    },
+    {
+      "name": "KB금융",
+      "stock_code": "105560",
+      "purpose": "금융업 특수 재무제표",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-06",
+          "source": "https://kind.krx.co.kr/external/2026/03/06/001403/20260306003145/00591.htm",
+          "metric": "net_interest_income",
+          "expected": 13073093000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-06",
+          "source": "https://kind.krx.co.kr/external/2026/03/06/001403/20260306003145/00591.htm",
+          "metric": "net_fee_income",
+          "expected": 4098287000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-06",
+          "source": "https://kind.krx.co.kr/external/2026/03/06/001403/20260306003145/00591.htm",
+          "metric": "operating_profit",
+          "expected": 8517711000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-06",
+          "source": "https://kind.krx.co.kr/external/2026/03/06/001403/20260306003145/00591.htm",
+          "metric": "pre_provision_profit",
+          "expected": 10880589000000,
+          "tolerance": 500000
+        }
+      ]
+    },
+    {
+      "name": "퓨릿",
+      "stock_code": "445180",
+      "purpose": "별도재무제표",
+      "checks": [
+        {
+          "scope": "OFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/000930/20260312002544/11011.htm",
+          "metric": "revenue",
+          "expected": 142546874717,
+          "tolerance": 0
+        },
+        {
+          "scope": "OFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/000930/20260312002544/11011.htm",
+          "metric": "operating_profit",
+          "expected": 17217719000,
+          "tolerance": 500
+        },
+        {
+          "scope": "OFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/000930/20260312002544/11011.htm",
+          "metric": "assets",
+          "expected": 122751700000,
+          "tolerance": 500
+        }
+      ]
+    },
+    {
+      "name": "재원산업",
+      "corp_code": "00239842",
+      "purpose": "비상장기업·외부감사보고서",
+      "checks": [
+        {
+          "scope": "OFS",
+          "year": 2025,
+          "receipt": "20260414001883",
+          "published": "2026-04-14",
+          "source": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260414001883",
+          "metric": "revenue",
+          "expected": 277976300000,
+          "tolerance": 10000,
+          "source_status": "secondary_pending_original"
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "receipt": "20260414001886",
+          "published": "2026-04-14",
+          "source": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260414001886",
+          "metric": "revenue",
+          "expected": 404602000000,
+          "tolerance": 500000,
+          "source_status": "secondary_pending_original"
+        }
+      ]
+    },
+    {
+      "name": "솔브레인",
+      "stock_code": "357780",
+      "purpose": "원가·CAPEX·자본생산성",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "revenue",
+          "expected": 923381966875,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "operating_profit",
+          "expected": 133642405522,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cogs",
+          "expected": 690713857013,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "sga",
+          "expected": 99025704340,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "net_income",
+          "expected": 83989215352,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "equity",
+          "expected": 1111575813364,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "assets",
+          "expected": 1446750282671,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cfo",
+          "expected": 146921893948,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cfi",
+          "expected": -250830374925,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cff",
+          "expected": 109331492734,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "capex_ppe",
+          "expected": 119808954457,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "capex_intangible",
+          "expected": 234849055,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "revenue",
+          "expected": 863356156458,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cogs",
+          "expected": 616966940114,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "sga",
+          "expected": 78440459750,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "operating_profit",
+          "expected": 167948756594,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "net_income",
+          "expected": 119611878137,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "equity",
+          "expected": 1037335849194,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "assets",
+          "expected": 1168214133834,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cfo",
+          "expected": 262345359082,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cfi",
+          "expected": -175689919309,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cff",
+          "expected": -17189018701,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "capex_ppe",
+          "expected": 95501812163,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "capex_intangible",
+          "expected": 0,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "revenue",
+          "expected": 844029122465,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cogs",
+          "expected": 650949834888,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "sga",
+          "expected": 59590911321,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "operating_profit",
+          "expected": 133488376256,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "net_income",
+          "expected": 130955384417,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "equity",
+          "expected": 918822162392,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "assets",
+          "expected": 995442871278,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cfo",
+          "expected": 221045860074,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cfi",
+          "expected": -214975750181,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "cff",
+          "expected": -13472094030,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "capex_ppe",
+          "expected": 129366660990,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2023,
+          "published": "2026-03-16",
+          "source": "https://kind.krx.co.kr/external/2026/03/16/002524/20260316007098/11011.htm",
+          "metric": "capex_intangible",
+          "expected": 20272727,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2021,
+          "published": "2023-03-21",
+          "source": "https://kind.krx.co.kr/external/2023/03/21/001860/20230321008255/00591.htm",
+          "metric": "revenue",
+          "expected": 1023913370455,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2021,
+          "published": "2023-03-21",
+          "source": "https://kind.krx.co.kr/external/2023/03/21/001860/20230321008255/00591.htm",
+          "metric": "cogs",
+          "expected": 768538500196,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2021,
+          "published": "2023-03-21",
+          "source": "https://kind.krx.co.kr/external/2023/03/21/001860/20230321008255/00591.htm",
+          "metric": "sga",
+          "expected": 66534252010,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2021,
+          "published": "2023-03-21",
+          "source": "https://kind.krx.co.kr/external/2023/03/21/001860/20230321008255/00591.htm",
+          "metric": "operating_profit",
+          "expected": 188840618249,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2021,
+          "published": "2023-03-21",
+          "source": "https://kind.krx.co.kr/external/2023/03/21/001860/20230321008255/00591.htm",
+          "metric": "net_income",
+          "expected": 152220791940,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2022,
+          "published": "2024-03-11",
+          "source": "https://kind.krx.co.kr/external/2024/03/11/001094/20240311002766/00591.htm",
+          "metric": "revenue",
+          "expected": 1090867446512,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2022,
+          "published": "2024-03-11",
+          "source": "https://kind.krx.co.kr/external/2024/03/11/001094/20240311002766/00591.htm",
+          "metric": "cogs",
+          "expected": 793061158132,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2022,
+          "published": "2024-03-11",
+          "source": "https://kind.krx.co.kr/external/2024/03/11/001094/20240311002766/00591.htm",
+          "metric": "sga",
+          "expected": 90755621143,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2022,
+          "published": "2024-03-11",
+          "source": "https://kind.krx.co.kr/external/2024/03/11/001094/20240311002766/00591.htm",
+          "metric": "operating_profit",
+          "expected": 207050667237,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2022,
+          "published": "2024-03-11",
+          "source": "https://kind.krx.co.kr/external/2024/03/11/001094/20240311002766/00591.htm",
+          "metric": "net_income",
+          "expected": 167672934020,
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "name": "동진쎄미켐",
+      "stock_code": "005290",
+      "purpose": "별도 영업비용 및 반도체 소재",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/001667/20260312003930/00591.htm",
+          "metric": "revenue",
+          "expected": 1194144534567,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/001667/20260312003930/00591.htm",
+          "metric": "operating_profit",
+          "expected": 172448889381,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/001667/20260312003930/00591.htm",
+          "metric": "cogs",
+          "expected": 883948554666,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-12",
+          "source": "https://kind.krx.co.kr/external/2026/03/12/001667/20260312003930/00591.htm",
+          "metric": "sga",
+          "expected": 96352368450,
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "name": "한솔케미칼",
+      "stock_code": "014680",
+      "purpose": "복합 소재 및 투자 효율성",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://kind.krx.co.kr/external/2026/03/18/002036/20260318009446/11011.htm",
+          "metric": "revenue",
+          "expected": 883968714104,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://kind.krx.co.kr/external/2026/03/18/002036/20260318009446/11011.htm",
+          "metric": "operating_profit",
+          "expected": 156233146521,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://kind.krx.co.kr/external/2026/03/18/002036/20260318009446/11011.htm",
+          "metric": "cogs",
+          "expected": 633599177331,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-18",
+          "source": "https://kind.krx.co.kr/external/2026/03/18/002036/20260318009446/11011.htm",
+          "metric": "sga",
+          "expected": 94136390252,
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "name": "이엔에프테크놀로지",
+      "stock_code": "102710",
+      "purpose": "비교기업 및 원가 구조",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-09",
+          "source": "https://kind.krx.co.kr/external/2026/03/09/000783/20260309002194/00591.htm",
+          "metric": "revenue",
+          "expected": 670896289801,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-09",
+          "source": "https://kind.krx.co.kr/external/2026/03/09/000783/20260309002194/00591.htm",
+          "metric": "operating_profit",
+          "expected": 77977053734,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-09",
+          "source": "https://kind.krx.co.kr/external/2026/03/09/000783/20260309002194/00591.htm",
+          "metric": "cogs",
+          "expected": 512815739839,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-09",
+          "source": "https://kind.krx.co.kr/external/2026/03/09/000783/20260309002194/00591.htm",
+          "metric": "sga",
+          "expected": 80103496228,
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "name": "한국알콜",
+      "stock_code": "017890",
+      "purpose": "화학 소재 및 원재료",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-02-24",
+          "source": "https://kind.krx.co.kr/external/2026/02/24/000944/20260224002611/00591.htm",
+          "metric": "revenue",
+          "expected": 423883457380,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-02-24",
+          "source": "https://kind.krx.co.kr/external/2026/02/24/000944/20260224002611/00591.htm",
+          "metric": "operating_profit",
+          "expected": 31816924772,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-02-24",
+          "source": "https://kind.krx.co.kr/external/2026/02/24/000944/20260224002611/00591.htm",
+          "metric": "cogs",
+          "expected": 357686649230,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-02-24",
+          "source": "https://kind.krx.co.kr/external/2026/02/24/000944/20260224002611/00591.htm",
+          "metric": "sga",
+          "expected": 34379883378,
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "name": "NAVER",
+      "stock_code": "035420",
+      "purpose": "추가 검증군: 비제조업·매출원가 미구분",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-02-24",
+          "source": "https://kind.krx.co.kr/external/2026/02/24/000700/20260224002158/00591.htm",
+          "metric": "revenue",
+          "expected": 12035007218975,
+          "tolerance": 0
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-02-24",
+          "source": "https://kind.krx.co.kr/external/2026/02/24/000700/20260224002158/00591.htm",
+          "metric": "operating_profit",
+          "expected": 2208138388720,
+          "tolerance": 0
+        }
+      ]
+    }
+  ]
+}

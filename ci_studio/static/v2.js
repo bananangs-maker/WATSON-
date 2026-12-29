@@ -348,7 +348,8 @@ function v2IndustryResults(){return table(['통계표','기관 코드','표 코�
 function v2Industry(auto){
  const context=v2Context();
  const basis=auto.data.map(d=>'<p class="v2-industry-caption">'+esc(d.match.business.join(', ')+' → '+d.match.sector+' ('+d.match.relation+')')+'</p><div class="v2-grid">'+v2IndustryCharts([d])+'</div>').join('');
- return (basis||empty('사업부문 연계 업황 미확인',''))+(auto.errors?.length?'<p class="v2-industry-caption">'+esc(auto.errors.join(' · '))+'</p>':'')+
+ const cross=auto.cross?.length?panel('산업 지표와 기업 성과 교차 검증','<div class="panel-body">'+table(['연도','관련 산업 지수','산업 증가율','기업 매출 증가율','괴리','영업이익률 변동','공시 연계 부문(비중 · 성장률)'],auto.cross.map(r=>[r.year,esc(r.sector+' · '+r.series)+' <a target="_blank" rel="noopener noreferrer" href="https://kosis.kr/statHtml/statHtml.do?orgId='+encodeURIComponent(r.org)+'&tblId='+encodeURIComponent(r.table)+'">통계표</a>',signedValue(r.industry_growth,'%'),signedValue(r.revenue_growth,'%'),signedValue(r.growth_gap,'%p'),signedValue(r.margin_change,'%p'),r.exposure?.length?r.exposure.map(x=>esc(x.label)+' '+num(x.share,1)+'% · '+signedValue(x.growth,'%')).join(' / '):'동일 분류 미확인']),true)+'<p class="small muted">'+esc(auto.cross[0].limitation)+'</p><details><summary>공시 수치 근거</summary>'+table(['항목','기간','수치','원문 위치','접수번호','출처'],filingEvidenceRows([...new Set(auto.cross.flatMap(r=>r.evidence_ids))],auto.cross_evidence||{}),true)+'</details></div>'):'';
+ return cross+(basis||empty('사업부문 연계 업황 미확인',''))+(auto.errors?.length?'<p class="v2-industry-caption">'+esc(auto.errors.join(' · '))+'</p>':'')+
  '<details class="panel"><summary>산업지표 직접 검색</summary>'+panel('산업지표 검색 · KOSIS', '<div class="panel-body"><div class="toolbar"><input id="v2-industry-search" placeholder="광공업생산지수, 전지 등"><button data-v2="industry-search">통계표 검색</button></div><div id="v2-search-results">'+v2IndustryResults()+'</div><div class="v2-inputs"><label>기관 코드<input id="v2-org"></label><label>표 코드<input id="v2-table"></label><label>항목 코드<input id="v2-item"></label><label>분류 코드 (쉼표)<input id="v2-objects"></label><label>시작월<input id="v2-start" placeholder="YYYYMM" value="'+context.start_year+'01"></label><label>종료월<input id="v2-end" placeholder="YYYYMM" value="'+context.year+String((context.period==='annual'?4:context.quarter)*3).padStart(2,'0')+'"></label><button data-v2="kosis">조회</button></div></div>')+
  panel('경제지표 · ECOS','<div class="panel-body v2-inputs"><label>통계표 코드<input id="v2-ecos-table"></label><label>항목 코드<input id="v2-ecos-item"></label><label>주기<select id="v2-ecos-cycle"><option>M</option><option>D</option><option>Q</option><option>A</option></select></label><label>시작<input id="v2-ecos-start"></label><label>종료<input id="v2-ecos-end"></label><button data-v2="ecos">조회</button></div>')+
  '<div class="v2-grid" id="v2-industry-charts">'+v2IndustryCharts()+'</div></details>';
@@ -463,6 +464,7 @@ async function v2WaitJob(response){
  toast('수집 작업이 계속 진행 중입니다. 작업 내역에서 확인하십시오.');
 }
 async function v2Action(el){const action=el.dataset.v2,key=el.dataset.value;if(action==='liquidity-run'){await liquidityRun();return}
+ if(action==='wacc-market'){await v2WaitJob(await api('/api/v2/market/wacc/collect',v2Context()));return}
  if(action==='deep-refresh'){await v2WaitJob(await api('/api/v2/prepare/deep?refresh=true',v2Context()));return}
  if(action==='public-open'){
   const target={factories:['v2-business','생산시설']}[key];

@@ -438,7 +438,7 @@ function comparisonTrend(all,key) {
 }
 async function researchPage(){const docs=await api(`/api/documents?company_id=${state.company}&${qs()}`);return heading('AI 심층 리서치','질문별 근거와 부족한 자료를 확인하고 보고서 항목을 갱신합니다.')+panel('조사 질문',`<div class="panel-body"><label>질문<textarea id="research-question" style="min-height:110px" placeholder="연구개발 인력, 차입금 만기, 지역별 매출 등 조사할 내용을 입력하십시오."></textarea></label><div class="form-line"><button class="primary" data-action="research">근거 및 조사 필요사항 찾기</button></div><div id="research-results"></div><div class="report-intro" style="margin-top:18px;margin-bottom:0">현재 외부 AI 모델과 자동 웹 조사는 연결되어 있지 않습니다. 저장된 원문을 검색하고 항목별 데이터 공백을 찾아줍니다.</div></div>`)+panel('조사 근거',sourceTable(docs.slice(-10).reverse()))}
 async function settingsPage(){
- const view=uiViews.settings,head=heading('설정','','<button data-action="company-add">기업 검색·등록</button>')+uiTabs('settings',[['collection','자료 수집'],['documents','자료·출처 관리'],['publicSources','공공데이터 출처'],['patents','기술 분류'],['jobs','수집 이력'],['risk','위험 모델'],['display','화면 설정'],['backup','백업·복원']],view);
+ const view=uiViews.settings,head=heading('설정','','<button data-action="company-add">기업 검색·등록</button>')+uiTabs('settings',[['collection','자료 수집'],['documents','자료·출처 관리'],['publicSources','공공데이터 출처'],['patents','기술 분류'],['jobs','수집 이력'],['validation','공시 검증'],['risk','위험 모델'],['display','화면 설정'],['backup','백업·복원']],view);
  if(view==='documents'){const scope=state.company?uiViews.documentsScope:'all';return head+uiTabs('documentsScope',[['company','현재 기업'],['all','전체 기업']],scope)+uiDocumentLibrary(await api('/api/documents?'+qs(scope==='company'?{company_id:state.company}:{})))}
  if(view==='patents')return head+await patentSettingsPanel();
  if(view==='publicSources'){
@@ -449,6 +449,11 @@ async function settingsPage(){
   return head+panel('공공데이터 연동',table(['기관','키 등록','현재 기업 수집 시각','참조 기준','확인 사항','출처'],sources.map(s=>[
    esc(s.name),esc(s.configured?'등록':'미설정'),esc(s.collected_at||'—'),esc(s.reference||'—'),esc(s.last_error||'—'),'<a target="_blank" rel="noopener noreferrer" href="'+esc(s.source_url)+'">공식 출처</a>'
   ]),true));
+ }
+ if(view==='validation'){
+  const d=await api('/api/validation/cohort?as_of='+encodeURIComponent(ctx().as_of));
+  const names={matched:'일치',uncollected:'미수집',missing:'수치 미확인',source_pending:'원문 검토 필요',incorrect:'불일치',revision_review:'정정 대조 필요',after_cutoff:'기준일 이후',no_contradiction:'모순 없음',incorrect_scope:'범위 불일치',provenance_missing:'근거 미확인',identity_unresolved:'기업 식별 실패'};
+  return head+panel('고정 검증 기업군 · '+esc(d.as_of),'<div class="panel-body"><p class="small muted">'+esc(d.limitation)+'</p><div class="filing-scorecard">'+Object.entries(d.counts).map(([k,v])=>'<div><span class="small muted">'+esc(names[k]||k)+'</span><strong>'+v+'건</strong></div>').join('')+'</div>'+table(['검증 기업',...d.coverage[0].periods.map(p=>p.year+(p.quarter===4?'':' Q'+p.quarter))],d.coverage.map(c=>[esc(c.issuer),...c.periods.map(p=>esc('연 '+p.scopes.CFS+' / 별 '+p.scopes.OFS))]),true)+'<p class="small muted">연결 / 별도 근거 있는 서로 다른 재무항목 수</p>'+table(['기업','연도','검증 항목','기대값','운영값','검증 결과','검증 원문'],d.checks.map(r=>[esc(r.issuer),r.year||'—',esc(r.metric),esc(r.expected??'—'),esc(r.actual??'—'),esc(names[r.status]||r.status),'<a target="_blank" rel="noopener noreferrer" href="'+esc(r.source)+'">원문</a>']),true)+'</div>');
  }
  if(view==='jobs'){const jobs=await api('/api/jobs');return head+panel('수집 이력','<div class="panel-body">'+uiSearchList('jobs','작업명 또는 상태 검색',jobs.map(j=>({...j,search:j.operation+' '+j.status})),j=>'<div class="ui-doc-row"><div><strong>'+esc(j.operation)+'</strong><small>'+esc(j.started_at.slice(0,16))+'</small></div>'+badge(j.status,j.status==='failed'?'red':j.status==='completed'?'green':'amber')+'</div>')+'</div>')}
  if(view==='risk'){const config=await api('/api/risk-config');state.config=config;return head+panel('위험 모델 설정','<div class="panel-body">'+table(['영역','가중치'],Object.entries(config.weights).map(([k,v])=>[k,v+'%']))+'<button class="form-line" data-action="risk-config">가중치·임계값 수정</button></div>')}

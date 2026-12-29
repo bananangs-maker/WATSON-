@@ -48,7 +48,7 @@ STATEMENTS = {
 STATEMENT_HEADINGS = tuple(
     (prefix + title, prefix, kind)
     for prefix in ('연결', '')
-    for title, kind in (STATEMENTS | {'자본변동표': None}).items()
+    for title, kind in (STATEMENTS | {'자본변동표': 'SCE'}).items()
 )
 YEAR_IN_DATE = re.compile(r'(?<!\d)(20\d{2})(?=년|[./-]\d)')
 AMOUNT_UNIT = re.compile(r'단위[:：](백만원|천원|억원|원)(?:\)|$)')
@@ -204,6 +204,32 @@ def audit_statements(content, year, scope, fiscal_month=12, fx_rates=None):
             multiplier = 1 if amount_unit=='USD' else UNITS[amount_unit]
             grid, paths = expand_table(element)
             if not grid:
+                continue
+            if kind=='SCE':
+                # SCE often uses years as row blocks rather than columns.
+                # Require explicit total-equity column and dated boundaries.
+                if amount_unit=='USD':continue
+                totals={(i,j) for i,row in enumerate(grid[:4]) for j,cell in enumerate(row)
+                        if compact(cell) in ('자본합계','자본총계','총자본')}
+                cols={j for _,j in totals}
+                if len(cols)!=1:continue
+                col=next(iter(cols));active=False;closed=False;selected=[]
+                for i,row in enumerate(grid):
+                    if not row or col>=len(row):continue
+                    name=compact(row[0]);ds=dates(name)
+                    if '기초자본' in name and ds:
+                        active=(ds[0]==ends[1]+timedelta(days=1) or ds[0]==ends[1]);selected=[] if active else selected
+                    if not active:continue
+                    raw=row[col];value=number(raw)
+                    if value is not None and math.isfinite(value):
+                        selected.append({'sj_div':'SCE','sj_nm':statement_title,'account_nm':row[0],
+                            'account_detail':'자본 [member]','currency':'KRW','thstrm_nm':str(year),
+                            'thstrm_amount':str(value*multiplier),'locator':paths[i][col],
+                            'amount_cells':[{'locator':paths[i][col],'value':value*multiplier,'raw':raw,'original_unit':amount_unit}]})
+                    if '기말자본' in name and ds:
+                        if ds[0]==ends[0]:closed=True;break
+                        active=False;selected=[]
+                if closed:statements.extend(selected)
                 continue
             curr = [i for i, cell in enumerate(grid[0]) if re.search(r'당\)?기', compact(cell))]
             prev = [i for i, cell in enumerate(grid[0]) if re.search(r'전\)?기', compact(cell))]

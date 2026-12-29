@@ -11,6 +11,8 @@ logging.getLogger('httpcore').setLevel(logging.WARNING)
 
 KEYS={'FSC':'FSC_API_KEY','KRX':'KRX_API_KEY','KOSIS':'KOSIS_API_KEY','ECOS':'ECOS_API_KEY'}
 KRX_URL='https://data-dbg.krx.co.kr/svc/apis/sto/'
+KRX_INDEX_URL='https://data-dbg.krx.co.kr/svc/apis/idx/'
+INDEX_MARKETS={'KOSPI':'kospi_dd_trd','KOSDAQ':'kosdaq_dd_trd'}
 FSC_URL='https://apis.data.go.kr/1160100/'
 # The portal's current V3 service and prior documented V2 operation.
 # Only these fixed official endpoints can receive the service key.
@@ -66,8 +68,10 @@ async def _get_locked(provider,path,params,ttl,client,key,ck,gate):
     if saved is not None:return saved
     headers={}
     if provider=='KRX':
-        if path not in MARKETS.values():raise SourceError('허용되지 않은 KRX 서비스')
-        url=KRX_URL+path;headers={'AUTH_KEY':key}
+        if path in MARKETS.values():url=KRX_URL+path
+        elif path in INDEX_MARKETS.values():url=KRX_INDEX_URL+path
+        else:raise SourceError('허용되지 않은 KRX 서비스')
+        headers={'AUTH_KEY':key}
     elif provider=='FSC':
         if path not in FSC_PATHS:raise SourceError('허용되지 않은 FSC 서비스')
         url=FSC_URL+path

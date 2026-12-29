@@ -40,7 +40,7 @@ async def lifespan(app):
     await asyncio.to_thread(storage.start)
     db.init();db.recover_interrupted_jobs();seed()
     checkpoints = asyncio.create_task(storage.run()) if storage.state['mode'] == 'active' else None
-    task=None;market_probe=None;detail_probe=None;production_probe=None;ownership_probe=None;debt_probe=None;collection_probe=None
+    task=None;market_probe=None;detail_probe=None;production_probe=None;ownership_probe=None;debt_probe=None;collection_probe=None;cohort_probe=None
     if os.getenv('RENDER')=='true' and os.getenv('CI_ENABLE_STARTUP_PROBES','false').lower()=='true':
         from .external_data import probe_market_services
         from .v2_routes import probe_detail_services, probe_production_services, probe_ownership_services, probe_debt_services, probe_collection_regression
@@ -49,12 +49,21 @@ async def lifespan(app):
                 try:await probe()
                 except Exception as exc:logging.getLogger(__name__).warning('Diagnostic probe failed: %s',type(exc).__name__)
         market_probe=asyncio.create_task(sequential_probes())
+    if os.getenv('RENDER')=='true':
+        async def diagnostic_cohort():
+            from .cohort_audit import startup_summary
+            try:
+                await asyncio.sleep(2)
+                await asyncio.to_thread(startup_summary)
+            except Exception as exc:
+                logging.getLogger('uvicorn.error').warning('ARGOS cohort diagnostic unavailable: %s',type(exc).__name__)
+        cohort_probe=asyncio.create_task(diagnostic_cohort())
     if os.getenv('CI_POLL_ENABLED','false').lower()=='true':
         from .scheduler import polling_loop
         task=asyncio.create_task(polling_loop())
     try:yield
     finally:
-        for background in (checkpoints,task,market_probe,detail_probe,production_probe,ownership_probe,debt_probe,collection_probe):
+        for background in (checkpoints,task,market_probe,detail_probe,production_probe,ownership_probe,debt_probe,collection_probe,cohort_probe):
             if background:
                 background.cancel()
                 try:await background
@@ -301,7 +310,40 @@ def filing_summary(cid:str,as_of:str='2026-12-15',year:int=Query(default=2025,ge
         quarter:int=Query(default=4,ge=1,le=4),period:Literal['annual','quarter','ttm','ytd']='annual',
         scope:Literal['CFS','OFS']='CFS',demo:bool=False,start_year:int|None=None):
     context_company(cid,demo)
-    return filing_analysis.build(cid,as_of,year,quarter,period,scope,demo,start_year)
+    data=filing_analysis.build(cid,as_of,year,quarter,period,scope,demo,start_year)
+    perf=data.get('performance') or {}
+    if not demo and period=='annual' and quarter==4 and not perf.get('bank') and any(r['year']==year and r.get('calendar_verified') for r in data.get('benchmark_series',[])):
+        # Market data changes independently of the filing cache. Overlay read-only
+        # at response time, without mutating the cached financial result.
+        end=f'{year}-12-31'
+        if end<=as_of[:10]:
+            from .performance import valid
+            from datetime import date
+            w=db.setting(f'v2-wacc-market:{cid}:{end}',{})
+            q=db.setting('v2_quotes:'+cid,{}).get(end,{})
+            if w.get('points'):
+                q=next((r for r in w['points'] if r['month']==f'{year}12'),q)
+            inputs=dict((perf.get('advanced') or {}).get('wacc_inputs',{}))
+            try:
+                if valid(q.get('market_cap')) and q['market_cap']>0 and 0<=(date.fromisoformat(end)-date.fromisoformat(q['date'])).days<=7:
+                    inputs['equity']={'value':q['market_cap']/1e8,'date':q['date'],'provider':q.get('provider')}
+            except (ValueError,KeyError,TypeError):pass
+            for k in ('rf','beta'):
+                if valid(w.get(k)):
+                    inputs[k]={'value':w[k],'source':w.get('rf_source') if k=='rf' else {'months':len(w.get('points',[]))-1,'end':end}}
+            data={**data,'performance':{**perf,'advanced':{**(perf.get('advanced') or {}),'wacc_inputs':inputs,
+                 'market_status':{k:w.get(k) for k in ('errors','limitation','market_price_cagr','collected_at','end','rf_source')}}}}
+    return data
+
+
+@app.get('/api/validation/cohort')
+def cohort_validation(as_of:str):
+    from datetime import date
+    from . import cohort_audit
+    cutoff=date.fromisoformat(as_of).isoformat()
+    with db.connection() as conn:
+        conn.execute('PRAGMA query_only=ON')
+        return cohort_audit.run(conn,cutoff)
 
 
 @app.get('/api/operating-analysis/{cid}')

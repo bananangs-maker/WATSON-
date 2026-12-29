@@ -1,0 +1,104 @@
+"""Read-only regression-cohort audit, independent of production parsers."""
+import json
+from collections import Counter
+import sqlite3
+from pathlib import Path
+from .finance import Financials, METRICS
+
+def compare(actual,expected,tolerance):
+    if actual is None:return 'missing'
+    if isinstance(expected,(float,int)):
+        return 'matched' if isinstance(actual,(float,int)) and abs(actual-expected)<=tolerance else 'incorrect'
+    return 'matched' if actual==expected else 'incorrect'
+
+def audit(conn,manifest,as_of):
+    conn.row_factory=sqlite3.Row
+    out=[]
+    for issuer in manifest['issuers']:
+        key='corp_code' if 'corp_code' in issuer else 'stock_code'
+        companies=conn.execute(f'SELECT id FROM companies WHERE {key}=? AND demo=0',(issuer[key],)).fetchall()
+        company_id=companies[0]['id'] if len(companies)==1 else None
+        for check in issuer['checks']:
+            item={'issuer':issuer['name'],**check,'actual':None,'status':'uncollected'}
+            out.append(item)
+            if check['published']>as_of:
+                item['status']='after_cutoff';continue
+            if not company_id:
+                item['status']='identity_unresolved' if len(companies)>1 else 'uncollected'
+                continue
+            if check.get('kind')=='event':
+                # Exchange and DART accession numbers may differ; use the known
+                # DART accession, not text matching across unrelated events.
+                rows=conn.execute("""SELECT r.payload,d.external_id,d.url,d.published_at FROM records r JOIN documents d ON r.document_id=d.id
+                    WHERE r.company_id=? AND r.category='event' AND d.source_type='기업 공시' AND d.demo=0
+                    AND substr(d.published_at,1,10)<=? AND d.external_id=? ORDER BY d.id DESC""",(company_id,as_of,check['receipt'])).fetchall()
+                if rows:
+                    source=rows[0];value=json.loads(source['payload'])
+                    for component in check['metric'].split('.'):
+                        value=value.get(component) if isinstance(value,dict) else None
+                    item.update(actual=value,observed_receipt=source['external_id'],observed_url=source['url'],
+                                status=compare(value,check['expected'],check.get('tolerance',0)))
+            else:
+                sql="""SELECT f.*,d.published_at,d.external_id,d.url,d.provider FROM facts f JOIN documents d ON f.document_id=d.id
+                    WHERE f.company_id=? AND f.fiscal_year=? AND f.quarter=4 AND f.scope=? AND d.scope=f.scope
+                    AND d.source_type='기업 공시' AND d.demo=0 AND f.currency='KRW' AND f.state IN ('확인','산출')
+                    AND substr(d.published_at,1,10)<=?"""
+                rows=[dict(r) for r in conn.execute(sql,(company_id,check['year'],check['scope'],as_of))]
+                fin=Financials(rows)
+                metric=check['metric'];basis='ytd' if METRICS[metric][1]=='flow' else 'instant'
+                obs=fin.index.get((metric,check['year'],4,basis))
+                if obs:
+                    item.update(actual=obs['value'],observed_receipt=obs['external_id'],observed_url=obs['url'],locator=obs['locator'])
+                if check.get('kind')=='absence':
+                    # Missing data alone is not evidence of confirmed absence.
+                    item['status']='no_contradiction' if not obs else 'incorrect_scope'
+                elif obs:
+                    item['status']=compare(obs['value'],check['expected'],check.get('tolerance',0))
+                    if item['status']=='incorrect' and obs['published_at'][:10]>check['published']:
+                        item['status']='revision_review'
+                    if not obs['locator'] or not obs['url']:item['status']='provenance_missing'
+                    if check.get('receipt') and obs['external_id'].split(':')[0]!=check['receipt']:
+                        item['status']='revision_review'
+                elif rows:item['status']='missing'
+            if check.get('source_status')=='secondary_pending_original':
+                item['comparison_status']=item['status'];item['status']='source_pending'
+    counts=Counter(r['status'] for r in out)
+    return {'as_of':as_of,'counts':dict(counts),'checks':out}
+
+def run(conn,as_of):
+    manifest=json.loads(Path(__file__).with_name('cohort_expected.json').read_text())
+    result=audit(conn,manifest,as_of)
+    coverage=[]
+    for issuer in manifest['issuers']:
+        key='corp_code' if 'corp_code' in issuer else 'stock_code'
+        companies=conn.execute(f'SELECT id FROM companies WHERE {key}=? AND demo=0',(issuer[key],)).fetchall()
+        cid=companies[0]['id'] if len(companies)==1 else None
+        observations=conn.execute("""SELECT f.fiscal_year,f.quarter,f.scope,COUNT(DISTINCT f.metric) AS n
+            FROM facts f JOIN documents d ON d.id=f.document_id
+            WHERE f.company_id=? AND f.fiscal_year BETWEEN 2021 AND 2026 AND d.scope=f.scope
+            AND d.demo=0 AND d.source_type='기업 공시' AND f.state IN ('확인','산출') AND f.value IS NOT NULL
+            AND substr(d.published_at,1,10)<=? AND COALESCE(d.url,'')!='' AND COALESCE(f.locator,'')!=''
+            GROUP BY f.fiscal_year,f.quarter,f.scope""",(cid,as_of)).fetchall() if cid else []
+        indexed={(r['fiscal_year'],r['quarter'],r['scope']):r['n'] for r in observations}
+        periods=[{'year':y,'quarter':q,'scopes':{s:indexed.get((y,q,s),0) for s in ('CFS','OFS')}}
+                 for y in range(2021,2027) for q in (range(1,4) if y==2026 else (4,))]
+        coverage.append({'issuer':issuer['name'],'registered':bool(cid),'periods':periods})
+    result['coverage']=coverage
+    result['limitation']='저장된 공시 수치의 독립 기대값 표본 검증 및 기간별 확보 현황. 확보 건수는 원문 전체의 정확도나 공시 부재를 증명하지 않습니다.'
+    return result
+
+
+def startup_summary():
+    # Read-only, bounded diagnostic. Log aggregated public-issuer checks,
+    # never stored passwords, keys, raw financials or company-private data.
+    import logging
+    from datetime import date
+    from . import db
+    with db.connection(timeout=2) as conn:
+        conn.execute('PRAGMA query_only=ON')
+        r=run(conn,date.today().isoformat())
+    log=logging.getLogger('uvicorn.error')
+    log.info('ARGOS cohort audit checks=%s registered=%s/%s period_cells_with_facts=%s/%s status=%s',
+             len(r['checks']),sum(x['registered'] for x in r['coverage']),len(r['coverage']),
+             sum(any(p['scopes'].values()) for c in r['coverage'] for p in c['periods']),
+             sum(len(c['periods']) for c in r['coverage']),json.dumps(r['counts'],sort_keys=True))

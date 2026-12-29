@@ -43,7 +43,7 @@ class AnalysisAPI(unittest.TestCase):
  def test_source_excerpt_is_not_full_statement_or_notes(self):
   r=self.client.get('/api/filing-analysis/dongjin?year=2025').json()
   self.assertTrue(r['findings']);self.assertEqual(r['coverage']['notes'],0)
-  self.assertEqual(r['performance']['version'],1)
+  self.assertEqual(r['performance']['version'],2)
   for b in r['performance']['bridges']:
    self.assertTrue(b['reconciles'])
    self.assertTrue(all(e in r['evidence'] for e in b['evidence_ids']))

@@ -233,6 +233,17 @@ async def market_collect(ctx:Context,tasks:BackgroundTasks):
     c=actual(ctx)
     return await asyncio.to_thread(job_start,tasks,'V2 시세 '+ctx.company_id,collect_market,ctx,c)
 
+@router.post('/market/wacc/collect')
+async def wacc_market_collect(ctx:Context,tasks:BackgroundTasks):
+    from . import market_cost
+    c=actual(ctx)
+    if ctx.period!='annual' or ctx.quarter!=4:raise ValueError('완료된 연간 보고기간을 선택하십시오.')
+    data=await asyncio.to_thread(filing_analysis.build,ctx.company_id,str(ctx.as_of),ctx.year,4,'annual',ctx.scope,False,ctx.start_year)
+    if data.get('financials',{}).get('statement_profile')=='financial_institution' or not any(r['year']==ctx.year and r.get('calendar_verified') for r in data.get('benchmark_series',[])):
+        raise ValueError('금융업 또는 결산 기간 미확인 기업에는 자동 시장 입력을 적용하지 않습니다.')
+    return await asyncio.to_thread(job_start,tasks,'V2 WACC '+ctx.company_id+':'+str(ctx.year),market_cost.collect,ctx,c)
+
+
 @router.get('/business/{cid}')
 def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Query(ge=1,le=4),
              period:Period='annual',scope:Scope='CFS',start_year:int=Query(ge=2015,le=2100),demo:bool=False,view:Literal['all','overview','production']='all'):
@@ -268,7 +279,7 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
         result={k:result[k] for k in ('business','operations','rd_labels','evidence','note','year','scope','deep_analysis','performance')}
         if result.get('performance'):
             p=result['performance']
-            result['performance']={k:p.get(k) for k in ('version','status','bank','scope','as_of','prices','price_levels','gaps')}|{'hypotheses':[h for h in p.get('hypotheses',[]) if any(word in h['title'] for word in ('산업','원가','전가'))]}
+            result['performance']={k:p.get(k) for k in ('version','status','bank','scope','as_of','prices','price_levels','gaps')}|{'advanced':{'price_context':p.get('advanced',{}).get('price_context',[])},'hypotheses':[h for h in p.get('hypotheses',[]) if any(word in h['title'] for word in ('산업','원가','전가'))]}
         def evidence_ids(value):
             if isinstance(value,dict):
                 for k,v in value.items():
@@ -512,7 +523,17 @@ def industry_key(ctx):
 def industry_result(cid:str,as_of:date,year:int,quarter:int,period:Period='annual',scope:Scope='CFS',start_year:int=Query(ge=2015,le=2100),demo:bool=False):
     ctx=Context(company_id=cid,as_of=as_of,year=year,quarter=quarter,period=period,scope=scope,start_year=start_year,demo=demo)
     company(cid,demo)
-    return db.setting(industry_key(ctx),{'data':[],'matches':[],'errors':[]})
+    result=db.setting(industry_key(ctx),{'data':[],'matches':[],'errors':[]})
+    if result.get('data') and not demo and period=='annual' and quarter==4:
+        from .performance_advanced import industry_cross
+        try:
+            analysis=filing_analysis.build(cid,str(as_of),year,quarter,period,scope,demo,start_year)
+            cross=industry_cross(result,analysis)
+            result={**result,'cross':cross,
+                    'cross_evidence':{e:analysis['evidence'][e] for e in {eid for r in cross for eid in r['evidence_ids']} if e in analysis['evidence']}}
+        except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+            result={**result,'cross':[],'cross_error':'동일 기준 연간 공시 비교 미확인'}
+    return result
 
 async def collect_industry(ctx):
     c=store.company(ctx.company_id)

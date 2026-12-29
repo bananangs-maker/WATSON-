@@ -11,7 +11,7 @@ from . import disclosure_detail as dd
 from .parsing import number
 from .finance import METRICS
 
-VERSION = 1
+VERSION = 2
 
 
 def valid(*xs):
@@ -677,13 +677,28 @@ def build(result,fin,notes_by_year,statements_by_year,business_by_year,docs,evid
         points=[dict(year=z,value=get(z,k),evidence_ids=proof(z,k) if get(z,k) is not None else []) for z in years]
         if not any(p['value'] is not None for p in points):continue
         series.append(dict(key=k,label=label,unit='%' if k in percent else '배' if k in times else '원',points=points))
+    advanced={}
+    if annual:
+        # Optional extensions cannot invalidate the established accounting bridges.
+        from . import performance_advanced as advanced_engine
+        try:
+            eq=advanced_engine.equity_bridge(statements_by_year.get(y,[]),y,prev('equity'),val('equity'),docs_map,evidence,both('equity'))
+            if eq:bridges.append(eq)
+            advanced['equity_status']='공시 총자본 열 대조' if eq else '총자본 열·기초/기말 일치 확인 필요'
+            if not bank:
+                advanced['price_context']=advanced_engine.price_context(price_series)
+                advanced['investment_timeline']=advanced_engine.investment_timeline(years,get,proof,result.get('operations',[]),result.get('business_metrics',[]),result['scope'])
+                advanced['wacc_inputs']=advanced_engine.wacc_inputs(get,proof,y)
+                advanced['operating_costs']=advanced_engine.operating_cost_context(nature_by_year.get(y))
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError):
+            advanced['status']='부분 검증 실패 · 기존 분석 유지'
     for entry in evidence.values():
         doc=docs_map.get(entry.get('document_id'))
         if doc:
             entry.setdefault('published_at',doc.get('published_at'))
             entry.setdefault('scope',doc.get('scope',result['scope']))
     return dict(version=VERSION,status='available' if bridges else 'unverified',bank=bank,annual=annual,bridges=bridges,series=series,prices=prices,hypotheses=hypotheses,gaps=gaps,
-                cost_nature=nature_by_year.get(y),price_series=price_series,price_levels=levels,production_changes=production_changes,classification='회계적 산출 · 가설과 구분',as_of=result['as_of'],scope=result['scope'])
+                advanced=advanced,cost_nature=nature_by_year.get(y),price_series=price_series,price_levels=levels,production_changes=production_changes,classification='회계적 산출 · 가설과 구분',as_of=result['as_of'],scope=result['scope'])
 
 
 def wacc_eva(nopat,capital,risk_free,beta,market_premium,cost_debt,tax,equity_market,debt_value):
