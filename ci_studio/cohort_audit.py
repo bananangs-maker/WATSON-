@@ -102,3 +102,53 @@ def startup_summary():
              len(r['checks']),sum(x['registered'] for x in r['coverage']),len(r['coverage']),
              sum(any(p['scopes'].values()) for c in r['coverage'] for p in c['periods']),
              sum(len(c['periods']) for c in r['coverage']),json.dumps(r['counts'],sort_keys=True))
+
+
+async def verify_basic_regression():
+    """Deployment smoke test for two reported failures. No values inserted
+    from the validation manifest: all observations use the normal collector."""
+    import asyncio, logging, os
+    from datetime import date
+    from . import db, store, v2_analysis
+    from .dart import DartClient, DartError, daily_limits, remember
+    log=logging.getLogger('uvicorn.error')
+    if db.setting('basic_regression_probe_v1') or not (os.getenv('DART_API_KEY') or os.getenv('OPENDART_API_KEY')):return
+    remember('basic_regression_probe_v1',True)
+    cutoff=date.today().isoformat()
+    with db.connection() as conn:
+        usage=conn.execute('SELECT calls FROM usage WHERE day=?',(cutoff,)).fetchone()
+    log.info('ARGOS financial budget calls=%s total=%s optional=%s',usage[0] if usage else 0,*daily_limits())
+    targets=('015760','950160')
+    manifest=json.loads(Path(__file__).with_name('cohort_expected.json').read_text())
+    try:
+        async with DartClient() as client:
+            for stock in targets:
+                issuer=next(i for i in manifest['issuers'] if i.get('stock_code')==stock)
+                with db.connection() as conn:
+                    found=conn.execute('SELECT id FROM companies WHERE stock_code=? AND demo=0',(stock,)).fetchall()
+                if len(found)!=1:
+                    log.warning('ARGOS basic probe stock=%s identity_matches=%s',stock,len(found));continue
+                cid=found[0][0]
+                # Start with the actual summary default selected by the user.
+                scope='CFS'
+                focal=max(c['year'] for c in issuer['checks'] if c.get('scope'))
+                try:
+                    result=await asyncio.wait_for(client.sync(cid,focal,4,scope,cutoff),timeout=100)
+                    log.info('ARGOS basic probe stock=%s year=%s scope=%s status=%s reason=%s',stock,focal,scope,result.get('status'),result.get('message',''))
+                    if result.get('status')=='scope_mismatch' and result.get('available_scope')=='OFS':
+                        scope='OFS'
+                        result=await asyncio.wait_for(client.sync(cid,focal,4,scope,cutoff),timeout=100)
+                        log.info('ARGOS basic probe stock=%s year=%s scope=%s status=%s reason=%s',stock,focal,scope,result.get('status'),result.get('message',''))
+                    response=await asyncio.to_thread(v2_analysis.build,cid,cutoff,focal,4,'annual',scope,False,focal-1)
+                    values=response['rows'][-1]['values']
+                    log.info('ARGOS basic endpoint probe stock=%s selected_scope=%s core=%s',
+                             stock,scope,','.join(k+'='+('present' if values.get(k) is not None else 'missing') for k in ('revenue','operating_profit','net_income','assets','liabilities','equity')))
+                except (DartError,ValueError,asyncio.TimeoutError) as exc:
+                    log.warning('ARGOS basic probe stock=%s result=%s',stock,str(exc) if isinstance(exc,DartError) else type(exc).__name__)
+        with db.connection() as conn:
+            result=audit(conn,manifest,cutoff)
+        for stock in targets:
+            name=next(i['name'] for i in manifest['issuers'] if i.get('stock_code')==stock)
+            log.info('ARGOS basic reference audit stock=%s status=%s',stock,json.dumps({r['metric']+':'+str(r.get('year'))+':'+r.get('scope',''):r['status'] for r in result['checks'] if r['issuer']==name},sort_keys=True))
+    except Exception as exc:
+        log.warning('ARGOS basic regression probe interrupted: %s',type(exc).__name__)

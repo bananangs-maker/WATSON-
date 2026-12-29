@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 from . import db,store,reports,note_analysis,filing_analysis,report_evidence,workspace_backup,benchmark,turso,job_progress
 from .models import StrictModel,CompanyIn,BundleIn,SyncIn,StressIn,timestamp
-from .dart import DartClient,DartError,DartUnavailable
+from .dart import DartClient,DartError,DartUnavailable,daily_limits
 from .risk import evaluate,DEFAULT,VERSION as RISK_VERSION,backtest,GRADE_ORDER,config_with_defaults,validate_config
 from .exports import export_report,MIMES,safe_cell
 from .seed import seed
@@ -51,10 +51,11 @@ async def lifespan(app):
         market_probe=asyncio.create_task(sequential_probes())
     if os.getenv('RENDER')=='true':
         async def diagnostic_cohort():
-            from .cohort_audit import startup_summary
+            from .cohort_audit import startup_summary,verify_basic_regression
             try:
                 await asyncio.sleep(2)
                 await asyncio.to_thread(startup_summary)
+                await verify_basic_regression()
             except Exception as exc:
                 logging.getLogger('uvicorn.error').warning('ARGOS cohort diagnostic unavailable: %s',type(exc).__name__)
         cohort_probe=asyncio.create_task(diagnostic_cohort())
@@ -732,7 +733,7 @@ def integrations():
       *[{'name':n,'status':'전용 API 미연동','implemented':False,'needs':'접근조건 검토 및 설정','url':url,'scope':scope} for n,url,scope in [('KIND','https://kind.krx.co.kr/','거래소 공시'),('KOSIS','https://kosis.kr/','산업통계'),('ECOS','https://ecos.bok.or.kr/','거시통계'),('NTIS','https://www.ntis.go.kr/','국가 연구과제')]],
       {'name':'AI 리서치','status':'미연동 / 규칙 기반 초안 사용','implemented':False,'needs':'모델 및 비용 정책 설정','url':'','scope':'근거 수집 결과의 해석'}],
       'storage':{'data_dir_configured':bool(os.getenv('CI_DATA_DIR')),'persistent_disk_required':not active,'note':'Turso 자동 저장 상태는 설정의 백업·복원에서 확인하세요.' if active else 'Render 무료 웹서비스 로컬 파일은 영구 저장되지 않습니다.'},
-      'cost_control':{'dart_daily_limit':int(os.getenv('DART_DAILY_LIMIT','500')),'automatic_paid_upgrade':False}}
+      'cost_control':{'dart_daily_limit':daily_limits()[0],'dart_optional_daily_limit':daily_limits()[1],'automatic_paid_upgrade':False}}
 
 
 @app.post('/api/dart/companies')

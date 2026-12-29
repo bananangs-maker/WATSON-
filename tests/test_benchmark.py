@@ -171,7 +171,8 @@ class BenchmarkAPI(unittest.TestCase):
             response=self.client.post('/api/dart/collect',json={'company_id':'dongjin','start_year':2025,
                 'end_year':2025,'as_of':'2026-12-18','include_notes':False})
         response.raise_for_status()
-        capture.assert_awaited_once_with(RECEIPT,'연결현금흐름표')
+        self.assertEqual(sum(call.args==(RECEIPT,'연결현금흐름표') for call in capture.await_args_list),1)
+        capture.assert_any_await(RECEIPT,'연결재무제표')
         coverage=response.json()['results'][0]['coverage']['metrics']
         self.assertEqual(coverage['capex'],'확인')
         self.assertEqual(coverage['cfo'],'확인')

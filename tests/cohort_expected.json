@@ -888,6 +888,85 @@
           "tolerance": 0
         }
       ]
+    },
+    {
+      "name": "한국전력공사",
+      "stock_code": "015760",
+      "purpose": "공공 전력기업·대규모 연결재무제표 및 병합 금액 열",
+      "checks": [
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-10",
+          "source": "https://kind.krx.co.kr/external/2026/03/10/001290/20260310002896/00591.htm",
+          "metric": "revenue",
+          "expected": 97429346000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-10",
+          "source": "https://kind.krx.co.kr/external/2026/03/10/001290/20260310002896/00591.htm",
+          "metric": "operating_profit",
+          "expected": 13490557000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-10",
+          "source": "https://kind.krx.co.kr/external/2026/03/10/001290/20260310002896/00591.htm",
+          "metric": "cogs",
+          "expected": 80704812000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2025,
+          "published": "2026-03-10",
+          "source": "https://kind.krx.co.kr/external/2026/03/10/001290/20260310002896/00591.htm",
+          "metric": "sga",
+          "expected": 3233977000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-10",
+          "source": "https://kind.krx.co.kr/external/2026/03/10/001290/20260310002896/00591.htm",
+          "metric": "revenue",
+          "expected": 93398896000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-10",
+          "source": "https://kind.krx.co.kr/external/2026/03/10/001290/20260310002896/00591.htm",
+          "metric": "operating_profit",
+          "expected": 8364710000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-10",
+          "source": "https://kind.krx.co.kr/external/2026/03/10/001290/20260310002896/00591.htm",
+          "metric": "cogs",
+          "expected": 81964160000000,
+          "tolerance": 500000
+        },
+        {
+          "scope": "CFS",
+          "year": 2024,
+          "published": "2026-03-10",
+          "source": "https://kind.krx.co.kr/external/2026/03/10/001290/20260310002896/00591.htm",
+          "metric": "sga",
+          "expected": 3070026000000,
+          "tolerance": 500000
+        }
+      ]
     }
   ]
 }

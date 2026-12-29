@@ -55,3 +55,20 @@
 }
 @keyframes argos-divider-sweep{0%,63.333333%{background-position:-30% 0;opacity:0}65%{opacity:1}90%{background-position:130% 0;opacity:1}91.666667%,100%{background-position:130% 0;opacity:0}}
 @media(prefers-reduced-motion:reduce){.deep-sweep > .panel-header::after,.deep-optional > .panel-header::after{animation:none;display:none}}
+
+/* Diagnosis first, supporting analysis stays discoverable on demand. */
+.deep-focus{padding:12px 0;border-top:1px solid var(--border);min-width:0}
+.deep-focus h4{font-size:12px;color:var(--muted);font-weight:650;margin:0 0 8px}
+.deep-focus p{margin:5px 0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.deep-headline{border-top:0;padding-top:2px}
+.deep-kpi{display:grid;gap:3px}.deep-kpi span{font-size:13px;font-weight:600}
+.deep-kpi strong{font-size:24px;font-variant-numeric:tabular-nums;letter-spacing:-.045em}
+.deep-kpi small{color:var(--muted);font-variant-numeric:tabular-nums}
+.deep-driver{display:grid;grid-template-columns:minmax(100px,1fr) minmax(45px,.75fr) minmax(88px,auto);gap:10px;align-items:center;font-size:12px;margin:8px 0}
+.deep-driver strong{text-align:right;font-variant-numeric:tabular-nums;font-size:13px;white-space:nowrap}
+.deep-driver-track{height:7px;border-radius:3px;background:var(--border);overflow:hidden}
+.deep-driver-track i{height:100%;display:block;border-radius:3px}.deep-driver-track .favorable{background:#3979de}.deep-driver-track .adverse{background:#bc676b}
+.deep-hypothesis{padding:7px 0;border-bottom:1px solid var(--border)}.deep-hypothesis:last-child{border-bottom:0}
+.deep-hypothesis strong{font-size:13px;margin-right:8px}.deep-hypothesis p{margin:4px 0}
+.deep-details .deep-stages{margin-top:12px}
+@media(max-width:520px){.deep-driver{grid-template-columns:1fr auto;gap:5px}.deep-driver-track{grid-row:2;grid-column:1/-1}.deep-driver strong{grid-row:1;grid-column:2}.deep-kpi strong{font-size:21px}}

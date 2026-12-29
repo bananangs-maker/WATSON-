@@ -1,5 +1,6 @@
 """Fixed-host OpenDART adapter. Credentials never enter URLs stored in DB/logs."""
 import asyncio,io,hashlib,json,os,time,logging,re,calendar,copy
+from contextvars import ContextVar
 from datetime import date,timedelta,datetime,timezone
 import httpx
 from lxml import etree
@@ -25,6 +26,14 @@ CATALOG_GATE=asyncio.Lock()
 DOCUMENT_GATE=asyncio.Lock()
 # Public HTML only; authenticated OpenDART requests remain serial.
 VIEWER_GATE=asyncio.Semaphore(2)
+# Protect the basic statement route from optional document/industry jobs.
+# The total ceiling still applies to every authenticated request.
+FINANCIAL_PRIORITY=ContextVar('dart_financial_priority',default=False)
+def daily_limits():
+    total=max(1,int(os.getenv('DART_DAILY_LIMIT','1500')))
+    optional=max(0,min(total-1,int(os.getenv('DART_OPTIONAL_DAILY_LIMIT',str(min(500,total*3//4))))))
+    return total,optional
+
 
 async def save_document(bundle):
     async with DOCUMENT_GATE:
@@ -145,7 +154,11 @@ class DartClient:
                     db.execute('BEGIN IMMEDIATE')
                     db.execute('INSERT OR IGNORE INTO usage(day,calls) VALUES(?,0)',(today,))
                     count=db.execute('SELECT calls FROM usage WHERE day=?',(today,)).fetchone()[0]
-                    if count>=int(os.getenv('DART_DAILY_LIMIT','500')):raise DartUnavailable('앱 일일 호출 상한 도달')
+                    total,optional=daily_limits()
+                    if count>=total:
+                        raise DartUnavailable('ARGOS 전체 일일 조회 상한 도달 · 보관 자료는 유지됩니다.')
+                    if not (FINANCIAL_PRIORITY.get() or endpoint in ('fnlttSinglAcntAll.json','corpCode.xml')) and count>=optional:
+                        raise DartUnavailable('추가 자료 일일 조회 상한 도달 · 기본 재무 조회 우선 보호 중')
                     db.execute('UPDATE usage SET calls=calls+1 WHERE day=?',(today,))
             def cache_result(data):
                 with connection() as db:
@@ -309,6 +322,13 @@ class DartClient:
         return latest_filing(filings,f'{name}({year}.{month:02})',end)
 
     async def sync(self,company_id,year,quarter,scope,as_of=None):
+        token=FINANCIAL_PRIORITY.set(True)
+        try:
+            return await self._sync_financial(company_id,year,quarter,scope,as_of)
+        finally:
+            FINANCIAL_PRIORITY.reset(token)
+
+    async def _sync_financial(self,company_id,year,quarter,scope,as_of=None):
         c=company(company_id)
         if c['demo']: raise DartError('가상 기업은 공식 API 수집 대상이 아닙니다.')
         if not c['corp_code']: raise DartError('공식 고유번호 목록을 먼저 동기화하십시오.')
@@ -317,7 +337,16 @@ class DartClient:
         api_error=None
         try:
             data=await self.request('fnlttSinglAcntAll.json',{'corp_code':c['corp_code'],'bsns_year':str(year),'reprt_code':REPORT_CODES[quarter],'fs_div':scope})
-        except DartUnavailable:
+        except DartUnavailable as exc:
+            # Known receipt recovery uses the ordinary publicly accessible
+            # document viewer, not another authenticated API request.
+            coverage=await asyncio.to_thread(self.period_coverage,company_id,year,quarter,scope,False,False,as_of)
+            receipt=coverage.get('receipt')
+            if quarter==4 and receipt:
+                alternative=await self.sync_periodic_viewer(c,year,quarter,scope,
+                    {'rcept_no':receipt,'report_nm':f'{year}년 정기보고서 (보관 접수번호)'},str(exc))
+                if alternative['status'] in ('collected','scope_mismatch','not_applicable'):
+                    return alternative
             raise
         except DartError as exc:
             api_error=str(exc);data={}
@@ -381,10 +410,12 @@ class DartClient:
         # before requesting a supplemental view of the same filing. Otherwise
         # returning from the viewer path discards valid API-only accounts.
         if quarter==4 and not ({'operating_profit'}|({'net_interest_income','net_fee_income'} if is_bank else {'revenue'}))<=core:
-            filing=selected or await self.periodic_filing(c['corp_code'],year,quarter,end)
-            if filing and filing['rcept_no']==receipt:
+            # API receipt already identifies this report. Do not consume another
+            # list request or lose foreign-currency recovery to a list failure.
+            filing=selected or {'rcept_no':receipt,'report_nm':f'{year}년 정기보고서 (재무 API 접수번호)'}
+            if filing['rcept_no']==receipt:
                 alternative=await self.sync_periodic_viewer(c,year,quarter,scope,filing)
-                if alternative['status']=='collected':return alternative
+                if alternative['status'] in ('collected','scope_mismatch','not_applicable'):return alternative
         if not facts:
             currencies=sorted({str(i.get('currency')) for i in items if i.get('currency') and i.get('currency')!='KRW'})
             return {**result,'status':'currency_unverified' if currencies else 'parse_error','receipt':receipt,'currencies':currencies,'mapping_review':rejected,
@@ -406,7 +437,10 @@ class DartClient:
                     supplemental=await save_document(BundleIn(document=source,facts=from_viewer))
             except (DartError,ValueError,etree.LxmlError):
                 pass
-        return {**result,'status':'collected','mapping_review':rejected,'receipt':receipt,'supplemental_facts':supplemental.get('facts',0),
+        basic={'operating_profit'}|({'net_interest_income','net_fee_income'} if is_bank else {'revenue'})
+        return {**result,'status':'collected' if basic<=core else 'partial','mapping_review':rejected,'receipt':receipt,
+            'message':'기본 손익 수치 확인' if basic<=core else '일부 계정만 확인 · 기본 손익 수치 미확보',
+            'supplemental_facts':supplemental.get('facts',0),
             'note':'API 현재 응답만으로 과거 정정 전 재무값이 복원되지는 않습니다. 최초 수집 이후의 응답 버전을 보존합니다.'}
 
     async def sync_periodic_viewer(self,c,year,quarter,scope,filing,api_error=None):
@@ -652,8 +686,8 @@ class DartClient:
                 observations=rows(conn,"""SELECT f.*,d.published_at FROM facts f JOIN documents d ON d.id=f.document_id
                     WHERE f.company_id=? AND f.fiscal_year=? AND f.quarter=? AND f.scope=? AND f.currency='KRW'
                     AND f.state IN ('확인','산출') AND d.published_at<=? AND d.source_type='기업 공시'
-                    AND (d.id=? OR (d.provider='DART 현금흐름표 원문' AND d.external_id=?))""",
-                    (company_id,year,quarter,scope,cutoff,document['id'],receipt+':cash-flow'))
+                    AND ((d.external_id=? AND d.scope=? AND d.provider IN ('DART 감사보고서','DART 정기보고서 재무제표','OpenDART')) OR (d.provider='DART 현금흐름표 원문' AND d.external_id=?))""",
+                    (company_id,year,quarter,scope,cutoff,receipt,scope,receipt+':cash-flow'))
                 notes=conn.execute("""SELECT COUNT(*) FROM notes n JOIN documents d ON n.document_id=d.id
                     WHERE n.scope=? AND d.company_id=? AND d.scope=? AND d.source_type='기업 공시'
                     AND d.published_at<=? AND (d.id=? OR (d.external_id LIKE ? AND d.provider='OpenDART 원문'))""",

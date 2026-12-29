@@ -22,6 +22,8 @@ services:
       - key: CI_APP_SECRET
         generateValue: true
       - key: DART_DAILY_LIMIT
+        value: "1500"
+      - key: DART_OPTIONAL_DAILY_LIMIT
         value: "500"
 # Add DART_API_KEY in Render Environment after issuing a key.
 # KIPRIS/AI integrations are pending; setting an unused key does not enable them.

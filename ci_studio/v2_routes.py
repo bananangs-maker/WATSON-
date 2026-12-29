@@ -657,6 +657,8 @@ async def _prepare_filing_data(ctx,kind,client):
                     results.append({'year':y,'quarter':q,'status':status,'message':result.get('message',''),
                                     'available_scope':result.get('available_scope'),'receipt':receipt})
                     if status=='collected':count+=1
+                    elif status=='partial':
+                        count+=int(bool(result.get('facts')));errors.append(f'{y}.{q*3:02d} {result.get("message",status)}')
                     else:errors.append(f'{y}.{q*3:02d} {result.get("message",status)}')
                     if result.get('basis')=='audit' or status=='scope_mismatch':continue
                 else:
@@ -692,7 +694,10 @@ async def _prepare_filing_data(ctx,kind,client):
                                 count+=len(extra['document_ids'])
                                 errors.extend(f'{y}.{q*3:02d} 심층 문맥 {x}' for x in extra['gaps'])
             except DartUnavailable as e:
-                errors.append(str(e));break
+                errors.append(str(e))
+                results.append({'year':y,'quarter':q,'status':'source_unavailable','message':str(e)})
+                logging.getLogger('uvicorn.error').warning('ARGOS financial collection unavailable: %s',str(e))
+                break
             except (DartError,ValueError) as e:
                 errors.append(f'{y}.{q*3:02d} {e}')
                 results.append({'year':y,'quarter':q,'status':'source_error','message':str(e)})
@@ -911,7 +916,7 @@ async def prepare(kind:Literal['deep','deep-sources','financial','market','busin
         if not due:return {'status':'failed' if errors else 'completed','detail':{'collected':0,'errors':errors}}
         return await asyncio.to_thread(job_start,tasks,operation,public_data.collect_auto,ctx,c,group)
     fingerprint=hashlib.sha256(json.dumps(ctx.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()[:20]
-    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v4' if kind=='debt' else '')+(' collection-v7' if kind in ('business','market','financial') else '')
+    operation=f'V2 자동 수집 {ctx.company_id} {kind} {fingerprint}'+(' market-v5' if kind=='market' else ' detail-v6' if kind in ('staff','investments','narrative','industry','production',*STAFF_KINDS) else ' ownership-v2' if kind=='ownership' else ' debt-v4' if kind=='debt' else '')+(' collection-v8' if kind in ('business','market','financial') else '')
     if kind=='deep-sources':operation=f'V2 심층 추가 탐색 {ctx.company_id} {ctx.scope} {ctx.year} {ctx.as_of} v1'
     with db.connection() as conn:
         existing=conn.execute("SELECT id,status,started_at,finished_at,detail FROM jobs WHERE operation=? ORDER BY id DESC LIMIT 1",(operation,)).fetchone()

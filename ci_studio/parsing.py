@@ -215,15 +215,42 @@ ACCOUNT_MAP={
  'ifrs-full_InterestExpense':'interest', 'ifrs-full_IncomeTaxExpenseContinuingOperations':'tax',
 }
 
+# Strict statement-level total aliases, used only where the standard XBRL
+# concept is missing. No fuzzy matches, component or segment aggregation.
+STATEMENT_TOTALS={
+ 'BS':{'자산총계':'assets','부채총계':'liabilities','자본총계':'equity','유동자산':'current_assets',
+       '유동부채':'current_liabilities','현금및현금성자산':'cash','재고자산':'inventory'},
+ 'IS':{'매출액':'revenue','수익(매출액)':'revenue','매출액(수익)':'revenue','영업수익':'revenue',
+       '영업이익':'operating_profit','영업이익(손실)':'operating_profit','영업손익':'operating_profit',
+       '영업손실':'operating_profit','당기순이익':'net_income','당기순이익(손실)':'net_income',
+       '당기순손익':'net_income','당기순손실':'net_income','매출원가':'cogs','판매비와관리비':'sga','판매비및관리비':'sga'},
+ 'CF':{'영업활동현금흐름':'cfo','영업활동으로인한현금흐름':'cfo','투자활동현금흐름':'cfi',
+       '투자활동으로인한현금흐름':'cfi','재무활동현금흐름':'cff','재무활동으로인한현금흐름':'cff'},
+}
+
 
 def dart_facts(items,year,quarter,scope):
     candidates={}; rejected=[]
     cash_activity=None
     banking=bank_shape([i.get("account_nm") for i in items if i.get("sj_div") in ("IS","CIS")])
+    # Custom labels are eligible only when the statement contains at least
+    # two distinct recognizable standard/total lines in the same scope.
+    shape={}
+    for item in items:
+        if item.get('fs_div') and item['fs_div']!=scope:continue
+        if item.get('currency')!='KRW':continue
+        sj=item.get('sj_div');section='IS' if sj=='CIS' else sj
+        metric=ACCOUNT_MAP.get(item.get('account_id')) or STATEMENT_TOTALS.get(section,{}).get(clean_label(item.get('account_nm')))
+        if metric:shape.setdefault(section,set()).add(metric)
     for i,item in enumerate(items):
         sj=item.get('sj_div')
         account_id=item.get('account_id')
         metric=ACCOUNT_MAP.get(account_id)
+        label=clean_label(item.get('account_nm') or '')
+        if item.get('fs_div') and item['fs_div']!=scope:continue
+        section='IS' if sj=='CIS' else sj
+        if not metric and item.get('currency')=='KRW' and len(shape.get(section,()))>=2 and not (banking and sj in ('IS','CIS')):
+            metric=STATEMENT_TOTALS.get(section,{}).get(label)
         if banking and sj in ("IS","CIS"):
             label=clean_label(item.get("account_nm"))
             metric=BANK_LABELS.get(label,metric)
@@ -257,23 +284,32 @@ def dart_facts(items,year,quarter,scope):
             val=acquisition_outflow(raw) if capex_line else number(raw)
             if val is None or not math.isfinite(val):
                 continue
+            if label in ('영업손실','당기순손실'):val=-abs(val)
+            if metric in ('cogs','sga'):val=abs(val)
             method='OpenDART 표준계정 정확 일치' if account_id in ACCOUNT_MAP else 'OpenDART 재무제표 계정명 및 표 구조 검증'
             if capex_line:method=f'OpenDART 현금흐름표 취득 지출. 공시 표시값 {raw}원'
             if fiscal_year<year:method+=' · 연간 공시 비교 열'
             f={'metric':metric,'fiscal_year':fiscal_year,'quarter':quarter,'basis':basis,'scope':scope,
                'currency':'KRW','value':val,'state':'산출' if capex_line else '확인','unit':'KRW 원',
-               'locator':f'list[{i}] {account_id} {amount_field}', 'method':method}
+               'locator':f'list[{i}] {account_id} {amount_field}', 'method':method, '_standard':account_id in ACCOUNT_MAP}
             candidates.setdefault((metric,fiscal_year,basis),[]).append(f)
         if sj in ('IS','CIS') and quarter<4 and basis=='ytd':
             q=number(item.get('thstrm_amount'))
             if q is not None and math.isfinite(q):
+                if label in ('영업손실','당기순손실'):q=-abs(q)
+                if metric in ('cogs','sga'):q=abs(q)
                 candidates.setdefault((metric,year,'quarter'),[]).append(
                     {'metric':metric,'fiscal_year':year,'quarter':quarter,'basis':'quarter','scope':scope,
                      'currency':'KRW','value':q,'state':'확인','unit':'KRW 원','method':'OpenDART 표준계정 정확 일치',
-                     'locator':f'list[{i}] {account_id} thstrm_amount'})
+                     'locator':f'list[{i}] {account_id} thstrm_amount','_standard':account_id in ACCOUNT_MAP})
     out=[]
     for key,fs in candidates.items():
-        if len(set(f['value'] for f in fs))==1: out.append(fs[0])
+        # Standard concepts take precedence over exact-label fallback. Ambiguous
+        # values within the same priority are still rejected.
+        standard=[v for v in fs if v.get('_standard')]
+        fs=standard or fs
+        if len(set(f['value'] for f in fs))==1:
+            out.append({k:v for k,v in fs[0].items() if k!='_standard'})
         else: rejected.append({'metric':key[0],'reason':'동일 표준계정 복수 값: 범위 확인 필요'})
     return add_capex_total(out),rejected
 

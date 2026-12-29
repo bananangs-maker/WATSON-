@@ -423,7 +423,7 @@ async function v2Page(preparation=""){
   if(tab==='지분구조'){const key=JSON.stringify(v2Context());let d=await uiRead('/api/v2/ownership/'+encodeURIComponent(state.company)+'?'+v2Query());if(key!==JSON.stringify(v2Context())||state.route!=='v2-business'||v2State.tabs[route]!==tab)return html;return html+ownershipPanel(d,key)}
   if(tab==='자회사·출자'){const d=await uiRead('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query()+'&view=investments');return html+investmentDashboard(d);}
   let d=await uiRead('/api/v2/business/'+encodeURIComponent(state.company)+'?'+v2Query()+'&view='+(tab==='가동률'?'production':'overview'));
-  return html+(typeof deepPanel==='function'?deepPanel(d.deep_analysis,[tab==='연구개발비'?'research':'business'],true):'')+(typeof performancePanel==='function'&&tab==='사업부문'?performancePanel(d,['business']):'')+ (tab==='사업부문'||tab==='사업지역'?v2BusinessGroup(d,tab==='사업부문'?'segment':'geography'):v2Operations(d,tab))+(tab==='가동률'&&typeof publicSupplement==='function'?await publicSupplement('factories',v2Context()):'')+(tab==='가동률'&&typeof deepOptional==='function'?await deepOptional(['production']):'');
+  return html+(typeof deepPanel==='function'?deepPanel(d.deep_analysis,[tab==='연구개발비'?'research':'business'],true,d):'')+(typeof performancePanel==='function'&&tab==='사업부문'?performancePanel(d,['business']):'')+ (tab==='사업부문'||tab==='사업지역'?v2BusinessGroup(d,tab==='사업부문'?'segment':'geography'):v2Operations(d,tab))+(tab==='가동률'&&typeof publicSupplement==='function'?await publicSupplement('factories',v2Context()):'')+(tab==='가동률'&&typeof deepOptional==='function'?await deepOptional(['production']):'');
  }
  if(route==='v2-shareholder'){let d=await api('/api/v2/disclosures/'+encodeURIComponent(state.company)+'?'+v2Query());return html+v2Shareholder(d.data)+v2DisclosureCards(d.data,['dividends','shares','major_holders'])}
  if(route==='v2-finance'&&tab==='공시 원문')return html+filingStatements(await loadFilingAnalysis());
@@ -437,7 +437,7 @@ async function v2Page(preparation=""){
   if(fatal)throw fatal.reason;
   if(failed.length===results.length)throw failed[0].reason;
   const part=(index,title,display)=>results[index].status==='fulfilled'?display(results[index].value):panel(title,empty('자료 확인 실패',results[index].reason.message,'<button data-v2="retry">다시 확인</button>'));
-  return html+part(3,'재무위험 현황',summaryRisk)+part(1,'핵심 분석',filingCore)+part(0,'재무정보',d=>v2ProfileNotice(d)+v2FinancialCards(d,v2FinancialGroups(d,'v2-summary')))+part(2,'사업별 매출 구성',summaryBusiness)+(results[0].status==='fulfilled'?v2Proof(results[0].value):'');
+  return html+part(0,'재무정보',d=>v2ProfileNotice(d)+v2FinancialCards(d,v2FinancialGroups(d,'v2-summary')))+part(1,'핵심 분석',filingCore)+part(3,'재무위험 현황',summaryRisk)+part(2,'사업별 매출 구성',summaryBusiness)+(results[0].status==='fulfilled'?v2Proof(results[0].value):'');
  }
  let d=await uiRead('/api/v2/financial/'+encodeURIComponent(state.company)+'?'+v2Query());let groups=v2FinancialGroups(d,tab||route);html+=v2ProfileNotice(d);
 
@@ -527,9 +527,12 @@ const V2_PREPARE_LABELS={deep:'심층 원인 근거','public-profile':'기업개
 function v2PreparationStatus(jobs){
  const failed=jobs.some(j=>['failed','partial','partial_or_pending','unverified'].includes(j.status));
  if(!failed)return '';
- const details=jobs.flatMap(j=>j.detail?.errors||[]),results=jobs.flatMap(j=>j.detail?.results||[]);
+ const details=[...new Set(jobs.flatMap(j=>j.detail?.errors||[]))],results=jobs.flatMap(j=>j.detail?.results||[]);
+ const unavailable=results.find(r=>r.status==='source_unavailable')?.message||details.find(e=>/일일 조회 상한|OpenDART 오류|OpenDART 연동 대기/.test(e));
+ const focal=results.filter(r=>r.year===v2Context().year&&r.quarter===(v2Context().period==='annual'?4:v2Context().quarter));
+ const incomplete=focal.some(r=>['source_unavailable','source_error','parse_error','currency_unverified','partial','system_error'].includes(r.status))&&!focal.some(r=>['collected','reused'].includes(r.status));
  const scope=results.find(r=>r.status==='scope_mismatch'&&['OFS','CFS'].includes(r.available_scope))?.available_scope;
- return '<div class="v2-preparation" role="status"><details><summary>일부 자료 미확인</summary>'+details.map(e=>'<p>'+esc(e)+'</p>').join('')+'</details>'+
+ return '<div class="v2-preparation" role="status">'+(incomplete||unavailable?'<p><strong>'+esc(incomplete?'기본 재무정보 수집 미완료':'일부 자료 수집 제한')+'</strong> · '+esc(unavailable||'원문 공시 수집 또는 검증이 완료되지 않았습니다.')+' · 미공시로 확정된 것이 아닙니다.</p>':'')+'<details><summary>일부 자료 미확인</summary>'+details.map(e=>'<p>'+esc(e)+'</p>').join('')+'</details>'+
  (scope?'<button data-v2="scope" data-value="'+scope+'">'+(scope==='OFS'?'별도':'연결')+' 재무제표 보기</button>':'')+'<button data-v2="retry">다시 확인</button></div>';
 
 }

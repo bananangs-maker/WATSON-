@@ -341,7 +341,7 @@ function filingCore(data) {
  </details>`;
  const narrative = data.narratives.length ? panel('함께 확인할 공시 문장', data.narratives.slice(0, 5).map(note =>
   `<details class="filing-finding"><summary><span class="finding-title">${esc(note.title)}</span></summary><div class="finding-detail"><p>${esc(note.excerpt)}</p><p class="small muted">${esc(note.status)}</p>${sourceBtn(note.document_id)}</div></details>`).join('')) : '';
- return deepPanel(data.deep_analysis,['financial','risk'],true) + filingScorecard(data) + performancePanel(data,['financial','risk','business','production']) + checks + filingBridge(data) + trend + narrative + coverage;
+ return deepPanel(data.deep_analysis,['financial','risk'],true,data) + filingScorecard(data) + performancePanel(data,['financial','risk','business','production']) + checks + filingBridge(data) + trend + narrative + coverage;
 }
 
 function filingEvidencePeriod(cell) {
@@ -625,7 +625,7 @@ function filingCommercial(data){
 
 // Evidence is grouped once per analysis case; each assertion references the
 // numbered sources below instead of repeating source buttons on every line.
-function deepPanel(data,domains=['financial'],refresh=false){
+function deepPanel(data,domains=['financial'],refresh=false,analysis=null){
  if(data?.status==='unverified')return panel('심층 원인 분석',empty(esc(data.message||'심층 근거 미확인'),'','<button data-v2="retry">다시 확인</button>'));
  if(!data?.cases)return '';
  const stages=[['phenomenon','핵심 현상'],['direct_causes','직접 원인·설명'],['root_causes','근본 원인'],['relationships','인과관계'],['structural','구조적 판단'],['impacts','파급효과'],['prospects','향후 변수'],['gaps','추가 탐색']];
@@ -639,7 +639,31 @@ function deepPanel(data,domains=['financial'],refresh=false){
    return '<div class="deep-claim">'+badge(item.classification,tone)+'<p>'+esc(item.text)+(ids.length?' <small class="muted">['+ids.join(', ')+']</small>':'')+'</p></div>';
   }).join('')+'</section>').join('');
   const proof=sources.size?'<details class="deep-proof"><summary>근거 자료 · '+sources.size+'개 항목</summary>'+[...sources.values()].map(s=>'<article><strong>['+s.index+'] '+esc(s.title)+'</strong><small>공개 '+esc(s.published_on)+' · '+esc(s.locator)+'</small>'+sourceBtn(s.document_id)+'</article>').join('')+'</details>':'';
-  return '<article class="deep-case"><h3>'+esc(c.title)+'</h3><div class="deep-stages">'+blocks+'</div>'+proof+'</article>';
+  const confirmed=items=>(items||[]).filter(i=>i.classification!=='미확인 사항'&&(i.sources||[]).length);
+  const line=i=>{const ids=(i.sources||[]).map(s=>sources.get(sourceKey(s))?.index).filter(Boolean);return '<p>'+(i.classification==='합리적 추론'?'<span class="small muted">추론 · </span>':'')+esc(i.text)+(ids.length?' <small class="muted">['+ids.join(', ')+']</small>':'')+'</p>'};
+  const isFinancial=c.domain==='financial';
+  const raw=analysis?.profit_bridge;
+  const b=isFinancial&&raw?.effects?.length&&Number.isFinite(raw.change)&&Number.isFinite(raw.previous)&&Number.isFinite(raw.current)&&Math.abs(raw.effects.reduce((a,e)=>a+e.amount,0)-raw.change)<=1?raw:null;
+  const format=v=>num(v/1e8,2)+'억원';
+  const signed=v=>(v>0?'+':'')+format(v);
+  const lead=b?'<div class="deep-kpi"><span>영업이익 '+(b.change<0?'감소':b.change>0?'증가':'유지')+'</span><strong>'+esc(signed(b.change))+'</strong><small>'+esc(format(b.previous))+' → '+esc(format(b.current))+'</small></div>':
+   (confirmed(c.phenomenon).length?line(confirmed(c.phenomenon)[0]):'<p class="muted">선택 기간의 검증된 비교 수치가 부족합니다.</p>');
+  const effects=b?[...b.effects].sort((a,z)=>Math.abs(z.amount)-Math.abs(a.amount)):[];
+  const scale=Math.max(1,...effects.map(e=>Math.abs(e.amount)));
+  const rows=effects.map(e=>'<div class="deep-driver"><span>'+esc(e.label)+'</span><span class="deep-driver-track" aria-hidden="true"><i class="'+(e.amount<0?'adverse':'favorable')+'" style="width:'+Math.min(100,Math.abs(e.amount)/scale*100)+'%"></i></span><strong>'+esc(signed(e.amount))+'</strong></div>').join('');
+  const quantified=b?'<section class="deep-focus"><h4>얼마나 영향을 주었는가</h4>'+rows+'<small class="muted">'+esc(b.method)+' · 증감 합계 일치. 회계적 기여분이며 사업적 원인과는 구분합니다.</small></section>':'';
+  const opLines=confirmed(c.direct_causes).filter(i=>!i.text.includes('회계적 기여분'));
+  const causes=[...opLines,...confirmed(c.root_causes)].slice(0,3);
+  const root=causes.length?causes.map(line).join(''):'<p class="muted">공시로 입증된 사업적 원인은 아직 확인하지 못했습니다.</p>';
+  const hypotheses=isFinancial?(analysis?.performance?.hypotheses||[]).filter(h=>['확인','부분 확인','반증'].includes(h.status)&&h.evidence_ids?.length).slice(0,3):[];
+  const validation=hypotheses.length?'<section class="deep-focus"><h4>검증된 가설과 반증</h4>'+hypotheses.map(h=>'<div class="deep-hypothesis"><strong>'+esc(h.title)+'</strong>'+badge(h.status,h.status==='반증'?'':'amber')+'<p>'+esc(h.reason)+'</p></div>').join('')+'</section>':'';
+  const next=[...confirmed(c.prospects),...confirmed(c.impacts)].slice(0,2);
+  const missing=(c.gaps||[]).slice(0,2);
+  const action=hypotheses.filter(h=>h.status!=='반증'&&h.next_step).map(h=>h.next_step).slice(0,2);
+  const watch=next.length||action.length||missing.length?next.map(line).join('')+action.map(t=>'<p>'+esc(t)+'</p>').join('')+missing.map(line).join(''):'<p class="muted">추가 공시 확인 전 구조적 원인과 회복 조건을 확정하지 않습니다.</p>';
+  const refs=b?[...new Set([...(b.total_evidence_ids||[]),...effects.flatMap(e=>e.evidence_ids||[])])].filter(id=>analysis?.evidence?.[id]):[];
+  const numericProof=refs.length?'<details class="deep-proof"><summary>정량 근거 및 산식 · '+refs.length+'개</summary>'+table(['항목','기간','원문 수치','원문 위치','접수번호','출처'],filingEvidenceRows(refs,analysis.evidence),true)+'</details>':'';
+  return '<article class="deep-case"><h3>'+esc(c.title)+'</h3><section class="deep-focus deep-headline"><h4>무엇이 변화했는가</h4>'+lead+'</section>'+quantified+'<section class="deep-focus"><h4>왜 변화했는가</h4>'+root+'</section>'+validation+'<section class="deep-focus"><h4>다음 확인 사항</h4>'+watch+'</section>'+numericProof+'<details class="deep-proof deep-details"><summary>전체 분석 과정 및 근거</summary><div class="deep-stages">'+blocks+'</div>'+proof+'</details></article>';
  }).join('');
  const timeline=(data.timeline||[]).length?'<details class="deep-proof"><summary>공시 사건·계약 변경 타임라인</summary><div class="ui-timeline">'+data.timeline.slice(-60).map(t=>'<article><time>'+esc(t.occurred_at||t.published_on)+'</time><div><small>공개 '+esc(t.published_on)+(t.occurred_at?' · 사건일 확인':' · 사건일 별도 미확인')+'</small><p>'+esc(t.text)+'</p>'+[...new Set((t.sources||[]).map(s=>s.document_id))].map(sourceBtn).join(' ')+'</div></article>').join('')+'</div></details>':'';
  const relevantPaths=(data.causal_paths||[]).filter(path=>cases.some(c=>(c.relationships||[]).some(r=>r.text.includes(path.nodes.join(' → ')))));
@@ -662,7 +686,7 @@ function deepHydrate(main,token){
   if(!current())return;
   for(const slot of slots)if(main.contains(slot)){
    const domains=slot.dataset.deepDomains.split(',');
-   const html=deepPanel(data.deep_analysis,domains,true)+performancePanel(data,domains);
+   const html=deepPanel(data.deep_analysis,domains,true,data)+performancePanel(data,domains);
    if(html){slot.outerHTML=html}else slot.innerHTML='<div class="panel-header"><h2>심층 원인 분석</h2></div>'+empty('심층 근거 미확인','','<button data-v2="deep-refresh">관련 공시 추가 확인</button>');
   }
   if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
@@ -696,7 +720,7 @@ function deepAutoSources(main,token){
   try{
    if(typeof uiInvalidate==='function')uiInvalidate();
    const data=await loadFilingAnalysis();if(!current())return;
-   for(const slot of slots)if(main.contains(slot)){const body=deepPanel(data.deep_analysis,slot.dataset.deepAuto.split(','),true);if(body)slot.outerHTML=body}
+   for(const slot of slots)if(main.contains(slot)){const body=deepPanel(data.deep_analysis,slot.dataset.deepAuto.split(','),true,data);if(body)slot.outerHTML=body}
    if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
   }catch(e){if(current())msg('추가 자료 갱신 미확인 · 기존 자료 유지')}
  }).catch(()=>{if(current())msg('추가 탐색 미완료 · 기존 자료 유지')});
