@@ -20,7 +20,8 @@ FSC_PATHS=('GetStockSecuritiesInfoService_V3/getStockPriceInfo_V3',
 KOSIS_URL='https://kosis.kr/openapi/'
 ECOS_URL='https://ecos.bok.or.kr/api/'
 MARKETS={'KOSPI':'stk_bydd_trd','KOSDAQ':'ksq_bydd_trd','KONEX':'knx_bydd_trd'}
-GATE=asyncio.Semaphore(3)
+_GATES={}
+_REQUESTS={}
 class SourceError(Exception):
     def __init__(self,message,code=None):
         super().__init__(message)
@@ -40,9 +41,29 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
     params=dict(params or {})
     fingerprints=hashlib.sha256(json.dumps([provider,path,params],sort_keys=True).encode()).hexdigest()
     ck='v2-external:'+fingerprints
-    with db.connection() as conn:
-        row=conn.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(ck,time.time())).fetchone()
-    if row:return json.loads(row[0])
+    # Only one request for identical parameters at a time. Other keys keep
+    # using the existing provider concurrency bound. Failures are not cached.
+    loop=asyncio.get_running_loop()
+    token=(loop,str(db.db_path().resolve()),ck)
+    gate=_GATES.setdefault(loop,[asyncio.Semaphore(3),0]);gate[1]+=1
+    entry=_REQUESTS.setdefault(token,[asyncio.Lock(),0]);entry[1]+=1
+    try:
+        async with entry[0]:
+            return await _get_locked(provider,path,params,ttl,client,key,ck,gate[0])
+    finally:
+        entry[1]-=1
+        if not entry[1]:_REQUESTS.pop(token,None)
+        gate[1]-=1
+        if not gate[1]:_GATES.pop(loop,None)
+
+
+async def _get_locked(provider,path,params,ttl,client,key,ck,gate):
+    def cached():
+        with db.connection() as conn:
+            row=conn.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(ck,time.time())).fetchone()
+            return json.loads(row[0]) if row else None
+    saved=await asyncio.to_thread(cached)
+    if saved is not None:return saved
     headers={}
     if provider=='KRX':
         if path not in MARKETS.values():raise SourceError('허용되지 않은 KRX 서비스')
@@ -62,15 +83,18 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
     own=client is None
     client=client or httpx.AsyncClient(timeout=25,follow_redirects=False)
     try:
-        async with GATE:
+        async with gate:
             # Bound external requests separately from DART.
-            day=date.today().isoformat()
-            with db.connection() as conn:
-                usage='v2_usage_'+provider+'_'+day
-                count=conn.execute('SELECT value FROM settings WHERE key=?',(usage,)).fetchone()
-                count=int(json.loads(count[0])) if count else 0
-                if count>=int(os.getenv('CI_EXTERNAL_DAILY_LIMIT','350')):raise SourceError(provider+' 일일 호출 상한','limit')
-                conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(usage,json.dumps(count+1)))
+            def reserve():
+                day=date.today().isoformat()
+                with db.connection() as conn:
+                    conn.execute('BEGIN IMMEDIATE')
+                    usage='v2_usage_'+provider+'_'+day
+                    count=conn.execute('SELECT value FROM settings WHERE key=?',(usage,)).fetchone()
+                    count=int(json.loads(count[0])) if count else 0
+                    if count>=int(os.getenv('CI_EXTERNAL_DAILY_LIMIT','350')):raise SourceError(provider+' 일일 호출 상한','limit')
+                    conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(usage,json.dumps(count+1)))
+            await asyncio.to_thread(reserve)
             try:
                 response=await client.get(url,params=params,headers=headers)
             except httpx.HTTPError:raise SourceError(provider+' 네트워크 오류','network') from None
@@ -80,7 +104,7 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
             reason='인증·서비스 이용승인 확인' if code=='permission' else '호출 한도' if code=='limit' else '일시적 응답 오류' if code=='network' else 'API 주소·서비스 상태 확인' if code=='endpoint' else '요청 응답 오류'
             raise SourceError(f'{provider} HTTP {status} ({reason})',code)
         if len(response.content)>15_000_000:raise SourceError(provider+' 응답 크기 한도')
-        try: data=response.json()
+        try: data=await asyncio.to_thread(response.json)
         except ValueError:
             if provider=='FSC':
                 # Gateway errors can be XML even when JSON was requested.
@@ -111,10 +135,13 @@ async def get(provider, path, params=None, *, ttl=3600, client=None):
             section=path.split('/')[0]
             if not isinstance(data.get(section,{}).get('row') if isinstance(data,dict) else None,list):
                 raise SourceError('ECOS 인증 또는 통계 항목/기간 확인 필요')
-        with db.connection() as conn:
-            conn.execute('DELETE FROM cache WHERE key LIKE ? AND expires_at<?',('v2-external:%',time.time()))
-            conn.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',(ck,time.time()+ttl,json.dumps(data,ensure_ascii=False)))
-            conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('v2_verified_'+provider,json.dumps(db.now())))
+        def save():
+            serialized=json.dumps(data,ensure_ascii=False)
+            with db.connection() as conn:
+                conn.execute('DELETE FROM cache WHERE key LIKE ? AND expires_at<?',('v2-external:%',time.time()))
+                conn.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',(ck,time.time()+ttl,serialized))
+                conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('v2_verified_'+provider,json.dumps(db.now())))
+        await asyncio.to_thread(save)
         return data
     finally:
         if own:await client.aclose()
@@ -138,7 +165,7 @@ async def fsc_quote_at(code,day,market=None,client=None):
     if not stock_code(code):return None
     code=stock_code(code)
     earliest=day-timedelta(days=7)
-    saved=db.setting('v2_fsc_path')
+    saved=await asyncio.to_thread(db.setting,'v2_fsc_path')
     paths=([saved]+[p for p in FSC_PATHS if p!=saved]) if saved in FSC_PATHS else list(FSC_PATHS)
     errors=[]
     for path in paths:
@@ -181,8 +208,11 @@ async def fsc_quote_at(code,day,market=None,client=None):
         total=numeric(body.get('totalCount'))
         if total is not None and total>len(items):
             raise SourceError('FSC 종목·기간 요청 결과 초과 · 필터 확인 필요','format')
-        with db.connection() as conn:
-            conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('v2_fsc_path',json.dumps(path)))
+        if path!=saved:
+            def remember_path():
+                with db.connection() as conn:
+                    conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('v2_fsc_path',json.dumps(path)))
+            await asyncio.to_thread(remember_path)
         return max(rows,key=lambda r:r['date']) if rows else None
     if errors:raise errors[-1]
     return None
@@ -262,6 +292,24 @@ def remember_market_quote(cid,day,q):
         if not current.get('date') or q['date']>=current['date']:
             stored[str(day)]=q
             conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(key,json.dumps(stored,ensure_ascii=False)))
+
+def remember_market_error(cid,day,error):
+    key='v2_market_errors:'+cid
+    with db.connection() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row=conn.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
+        stored=json.loads(row[0]) if row else {}
+        quotes=conn.execute('SELECT value FROM settings WHERE key=?',('v2_quotes:'+cid,)).fetchone()
+        quote=(json.loads(quotes[0]) if quotes else {}).get(str(day),{})
+        if (quote.get('market_cap') or 0)>0 and quote.get('date','9999-12-31')<=str(day):error=None
+        if error is None:
+            if str(day) not in stored:return
+            stored.pop(str(day))
+        else:
+            if stored.get(str(day))==error:return
+            stored[str(day)]=error
+        conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(key,json.dumps(stored,ensure_ascii=False)))
+
 
 async def probe_market_services():
     """Check the registered source; validate Enchem annual and interim real quotations."""

@@ -254,7 +254,7 @@ def read_receipt(conn, note_docs, receipt, year, scope):
         if d['provider'] in ('DART 감사보고서','DART 정기보고서 재무제표'):
             audit_rows,_=audit_statements(content,year,scope,int(d['reference_date'][5:7]))
             statements.extend(row|{'document_id':d['id'],'receipt':receipt} for row in audit_rows)
-        saved=db.rows(conn,'SELECT * FROM notes WHERE document_id=? AND scope=?',(d['id'],scope))
+        saved=db.rows(conn,'SELECT * FROM notes WHERE document_id=? AND scope=? ORDER BY id',(d['id'],scope))
         for note in saved:note['tables']=json.loads(note.pop('tables_json'))
         if any('expanded_rows' not in table for note in saved for table in note['tables']):
             content=conn.execute('SELECT content FROM documents WHERE id=?',(d['id'],)).fetchone()[0]

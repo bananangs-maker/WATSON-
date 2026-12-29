@@ -615,8 +615,8 @@ def notes(cid:str,as_of:str='2026-12-14',scope:Literal['CFS','OFS']='CFS',q:str=
     context_company(cid,demo);docs=store.documents(cid,as_of,True,demo);ids=[d['id'] for d in docs if d['scope']==scope]
     if not ids:return {'notes':[],'screening':[],'datasets':[],'auto_candidates':[],'cross_analysis':[]}
     with db.connection() as conn:
-        data=db.rows(conn,f"SELECT n.*,d.title document_title,d.url,d.external_id,d.reference_date,d.published_at FROM notes n JOIN documents d ON d.id=n.document_id WHERE n.document_id IN ({','.join('?' for _ in ids)}) AND n.scope=? AND (n.title LIKE ? OR n.body LIKE ? OR n.tables_json LIKE ?)",ids+[scope]+['%'+q+'%']*3)
-        ds=db.rows(conn,f"SELECT * FROM note_datasets WHERE document_id IN ({','.join('?' for _ in ids)})",ids)
+        data=db.rows(conn,f"SELECT n.*,d.title document_title,d.url,d.external_id,d.reference_date,d.published_at FROM notes n JOIN documents d ON d.id=n.document_id WHERE n.document_id IN ({','.join('?' for _ in ids)}) AND n.scope=? AND (n.title LIKE ? OR n.body LIKE ? OR n.tables_json LIKE ?) ORDER BY n.id",ids+[scope]+['%'+q+'%']*3)
+        ds=db.rows(conn,f"SELECT * FROM note_datasets WHERE document_id IN ({','.join('?' for _ in ids)}) ORDER BY id",ids)
     for d in ds:d['data']=json.loads(d['data']);d['analysis']=note_analysis.analyse(d['data'])
     latest=max(((f['fiscal_year'],f['quarter']) for f in store.facts(cid,as_of,scope,True,demo)),default=(2025,4))
     return {'notes':data,'screening':note_analysis.scan(data),'datasets':ds,

@@ -138,3 +138,33 @@ test('concurrent manual polling does not branch into duplicate status requests',
  assert.equal(calls,1);resolve({status:'completed',detail:{results:[]}});await a;
  assert.equal(current.status,'completed');assert.equal(current.polling,false);
 });
+
+test('company catalog indexing is inline only and terminal search results are selectable',async()=>{
+ const input={value:'삼성'},box={innerHTML:''},calls=[];
+ let beginCount=0;
+ const c=vm.createContext({state:{route:'v2-summary'},window:{CIProgress:{begin(){beginCount++;return 'unexpected'},end(){}}},
+   $:s=>s==='#company-search'?input:box,api:async path=>{
+    calls.push(path);
+    if(calls.length===1)return {status:'indexing',job_id:1};
+    if(path.startsWith('/api/jobs/'))return {status:'completed'};
+    return {source:'DART',results:[{id:'samsung',name:'삼성전자',stock_code:'005930',corp_code:'00126380'}]};
+   },esc:String,table:(_h,r)=>JSON.stringify(r),empty:(a,b)=>a+' '+b,setTimeout,clearTimeout});
+ vm.runInContext(searchCode,c);
+ await vm.runInContext('searchCompany()',c);await new Promise(r=>setImmediate(r));
+ assert.equal(calls.length,3);
+ assert.equal(beginCount,0);
+ assert.match(box.innerHTML,/삼성전자/);
+ assert.match(box.innerHTML,/data-watch/);
+ assert.doesNotMatch(box.innerHTML,/class="loading"/);
+});
+
+test('a late company watch reply cannot replace a newer search selection',async()=>{
+ const input={value:'A'},box={innerHTML:''};let resolve;
+ const c=vm.createContext({state:{companySearchOpen:true,company:'original'},window:{CIProgress:{end(){}}},
+  $:s=>s==='#company-search'?input:box,api:()=>new Promise(r=>resolve=r),clearTimeout,setTimeout});
+ vm.runInContext(searchCode,c);
+ const selecting=vm.runInContext("selectSearchCompany('A')",c);
+ // The user changed the query before the watch request returned.
+ vm.runInContext('cancelCatalogSearch()',c);input.value='B';resolve({status:'updated'});await selecting;
+ assert.equal(c.state.company,'original');
+});

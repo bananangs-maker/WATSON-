@@ -104,15 +104,15 @@ function chart(categories,series,title='추이',unit='억원',kind='line',option
  }else series.forEach((s,j)=>{let d='',open=false;const dots=[];s.values.forEach((v,i)=>{if(v===null||v===undefined){open=false;return}d+=(open&&!s.breaks?.[i]?'L':'M')+x(i)+','+y(v)+' ';open=true;dots.push(`<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="${lineColor(j)}"><title>${esc(s.name)} ${esc(categories[i])}: ${num(v)} ${esc(unit)}</title></circle>`)});parts.push(`<g class="series"><path d="${d}" fill="none" stroke="${lineColor(j)}" stroke-width="2.4"/>${dots.join('')}</g>`)});
  return `<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(title)}">${parts.join('')}</svg><div class="legend">${series.map((s,i)=>`<span><i class="legend-dot" style="background:${lineColor(i)}"></i>${esc(s.name)}</span>`).join('')}<span class="muted">단위 ${esc(unit)}</span></div>`;
 }
-function showModal(title,body,submitText,fn){state.pending=fn;$('#modal').innerHTML=`<h2>${esc(title)}</h2>${body}<div class="modal-actions"><button data-action="close-modal">닫기</button>${submitText?`<button class="primary" data-action="modal-submit">${esc(submitText)}</button>`:''}</div>`;$('#overlay').classList.remove('hidden')}
-function closeModal(){cancelCatalogSearch();$('#overlay').classList.add('hidden');state.pending=null}
+function showModal(title,body,submitText,fn){if(state.companySearchOpen){cancelCatalogSearch();state.companySearchOpen=false;window.CIProgress.setForegroundBlocked?.(false)}state.pending=fn;$('#modal').innerHTML=`<h2>${esc(title)}</h2>${body}<div class="modal-actions"><button data-action="close-modal">닫기</button>${submitText?`<button class="primary" data-action="modal-submit">${esc(submitText)}</button>`:''}</div>`;$('#overlay').classList.remove('hidden')}
+function closeModal(){cancelCatalogSearch();$('#overlay').classList.add('hidden');state.companySearchOpen=false;window.CIProgress.setForegroundBlocked?.(false);state.pending=null}
 function rememberCompanyScope(company=state.company){const scope=$('#scope')?.value;if(company&&['CFS','OFS'].includes(scope))sessionStorage.setItem('ci-scope:'+company,scope)}
 function applyCompanyScope(company=state.company){const scope=company&&sessionStorage.getItem('ci-scope:'+company);if($('#scope'))$('#scope').value=['CFS','OFS'].includes(scope)?scope:'CFS'}
 function updateCompanySelect(){const selection=$('#company');if(!selection)return;selection.innerHTML='<option value="">기업을 검색해 지정하십시오</option>'+state.companies.map(c=>`<option value="${esc(c.id)}" ${c.id===state.company?'selected':''}>${esc(c.name)}${c.stock_code?' ('+esc(c.stock_code)+')':''}</option>`).join('');selection.value=state.company||'';$('#notice').className=state.demo?'notice demo':'notice hidden';$('#notice').textContent=state.demo?'가상 자료 · 실제 공시 아님':''}
 // Restore the selected company rather than silently removing it when a free
 // instance is replaced. Only official identity metadata comes from DART.
 const restoringCompanies=new Map();
-async function ensureCompanyReady(cid){
+async function ensureCompanyReady(cid,isCurrent=()=>true){
  if(!cid||state.demo)return null;
  let pending=restoringCompanies.get(cid);
  if(!pending){
@@ -120,12 +120,13 @@ async function ensureCompanyReady(cid){
  }
  let result;
  try{result=await pending}finally{if(restoringCompanies.get(cid)===pending)restoringCompanies.delete(cid)}
+ const c=result.company;
+ if(!c||!c.id)throw Error('기업 식별정보를 확인하지 못했습니다.');
+ if(!isCurrent())return c;
  if(result.generation&&result.generation!==state.serverGeneration){
   if(typeof v2State!=='undefined')v2State.prepared.clear();if(typeof uiInvalidate==='function')uiInvalidate();
   state.serverGeneration=result.generation;
  }
- const c=result.company;
- if(!c||!c.id)throw Error('기업 식별정보를 확인하지 못했습니다.');
  state.companies=[...(state.companies||[]).filter(x=>x.id!==cid&&x.id!==c.id),c].sort((a,b)=>a.name.localeCompare(b.name,'ko'));
  if(state.company===cid){
   if(c.id!==cid){const prev=sessionStorage.getItem('ci-scope:'+cid);if(prev)sessionStorage.setItem('ci-scope:'+c.id,prev);state.company=c.id}
@@ -134,16 +135,20 @@ async function ensureCompanyReady(cid){
  }
  return c;
 }
-async function loadCompanies(){
+async function loadCompanies(isCurrent=()=>true){
  // The first request after a restart can itself see a new generation. A selected
  // company is recovered first; without one, clear the outdated generation.
  if(state.company&&!state.demo){
-  try{await ensureCompanyReady(state.company)}catch(e){
+  try{await ensureCompanyReady(state.company,isCurrent)}catch(e){
+   if(!isCurrent())return;
    if(e.status===401)throw e;
    state.companyRecoveryError=e.message;applyCompanyScope();updateCompanySelect();return;
   }
  }else state.serverGeneration=null;
- state.companies=await api('/api/companies?demo='+state.demo);
+ if(!isCurrent())return;
+ const companies=await api('/api/companies?demo='+state.demo);
+ if(!isCurrent())return;
+ state.companies=companies;
  if(!state.companies.some(c=>c.id===state.company))state.company=state.demo?state.companies[0]?.id:'';
  applyCompanyScope();updateCompanySelect();
 }
@@ -177,12 +182,14 @@ async function render({refresh=false,recovery=0}={}){
   const context=auto?v2Context():null,kinds=auto?(route==='notes'?['business']:v2PrepareKind()):[];
   const title=auto?((V2_NAMES[route]||'주석 탐색')+' 자료 확인 중'):{notes:'공시 분석 중',compare:'기업 비교 중',risk:'재무위험 분석 중'}[route]||'자료 확인 중';
   const detail=auto?[companyName(),...kinds.map(k=>V2_PREPARE_LABELS[k])].filter(Boolean).join(' · '):companyName();
-  progressId=(company||route==='compare')&&(auto||!window.CIProgress.hasJob())?window.CIProgress.begin(title,{detail,delay:250}):null;
+  // Automatic page loads already have an inline loader. Never obscure a
+  // usable company search or a completed view with a competing modal.
+  progressId=(company||route==='compare')&&(auto||!window.CIProgress.hasJob())?window.CIProgress.begin(title,{detail,delay:250,minimized:true}):null;
   renderProgressId=progressId;
   const work=(async()=>{
   let jobs=[];
   if(company&&!state.demo&&(auto||route==='risk')){
-   const restored=await ensureCompanyReady(company);
+   const restored=await ensureCompanyReady(company,isCurrent);
    if(!isCurrent())return;
    if(restored?.id!==company)return await render({refresh,recovery});
    if(auto&&JSON.stringify(context)!==JSON.stringify(v2Context()))return await render({refresh,recovery});
@@ -222,7 +229,7 @@ async function render({refresh=false,recovery=0}={}){
    if(!state.demo&&['starting','running'].includes(state.collection?.status)&&state.collection.company_id===company&&route!=='settings'){
     setPageLoading(shell+loadingView('공시 수집 중'));return;
    }
-   main.innerHTML=html;if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
+   main.innerHTML=html;if(progressId){window.CIProgress.end(progressId);if(renderProgressId===progressId)renderProgressId=null;progressId=null}main.setAttribute('aria-busy','false');if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
    if(typeof deepHydrate==='function')deepHydrate(main,token);
    if(typeof deepAutoSources==='function')deepAutoSources(main,token);
   }
@@ -529,7 +536,7 @@ async function collectRange(reportRequest=null,reportRefresh=null){
 }
 
 async function companyLanding(){const list=await api('/api/reports?demo='+state.demo);return heading('기업 검색','','<button class="primary" data-action="company-add">기업 검색</button>')+panel('저장된 보고서',list.length?table(['기업조사 보고서','버전','작업'],list.map(r=>[esc(r.title),'v'+r.version,`<button class="textlink" data-open-report="${r.id}">보고서 열기</button>`]),true):empty('저장된 보고서 없음',''))}
-function openCompanySearch(query=''){cancelCatalogSearch();showModal(state.route==='compare'?'비교 기업 검색·추가':'공식 기업 검색·조사 대상 지정',`<p class="small muted">OpenDART 공식 기업 목록에서 조회합니다. 최초 검색은 목록 다운로드로 시간이 걸릴 수 있습니다.</p><div class="toolbar"><input class="search-field" id="company-search" placeholder="기업명 또는 6자리 종목코드" value="${esc(query)}"><button class="primary" data-action="company-search">검색</button></div><div id="company-search-results" aria-live="polite"></div>`,null);$('#company-search').focus()}
+function openCompanySearch(query=''){cancelCatalogSearch();showModal(state.route==='compare'?'비교 기업 검색·추가':'공식 기업 검색·조사 대상 지정',`<p class="small muted">OpenDART 공식 기업 목록에서 조회합니다. 최초 검색은 목록 다운로드로 시간이 걸릴 수 있습니다.</p><div class="toolbar"><input class="search-field" id="company-search" placeholder="기업명 또는 6자리 종목코드" value="${esc(query)}"><button class="primary" data-action="company-search">검색</button></div><div id="company-search-results" aria-live="polite"></div>`,null);state.companySearchOpen=true;window.CIProgress.setForegroundBlocked?.(true);$('#company-search').focus()}
 let catalogSearchSequence=0;
 function cancelCatalogSearch(){
  catalogSearchSequence++;
@@ -551,27 +558,26 @@ async function searchCompany({recovery=0,deadline=Date.now()+180000,completedSca
   if(data.status==='indexing'){
    if(completedScans>=1||Date.now()>deadline)throw Error('기업 목록 갱신 후에도 조회 결과를 확인하지 못했습니다. 다시 검색해 주세요.');
    box.innerHTML='<div class="loading">공식 기업 목록을 준비하고 있습니다. 창을 닫거나 다른 검색을 시작할 수 있습니다.</div>';
-   state.catalogProgressId=window.CIProgress.begin('공식 기업 목록을 준비합니다.',{kind:'job',detail:'OpenDART 공시대상 법인 목록 확인 중'});
-   void pollCatalog(data.job_id,q,state.catalogProgressId,token,deadline,recovery,box,data.operation,completedScans,data.started_at);return;
+   void pollCatalog(data.job_id,q,null,token,deadline,recovery,box,data.operation,completedScans,data.started_at);return;
   }
   box.innerHTML=`<p class="small">${esc(data.source)} · 결과 ${data.results.length}개${data.results.length===50?' (상위 50개, 검색어를 구체화하십시오.)':''}</p>`+(data.results.length?table(['법인명','종목코드','DART 고유번호','선택'],data.results.map(c=>[esc(c.name),esc(c.stock_code||'비상장'),esc(c.corp_code),`<button class="textlink" data-watch="${esc(c.id)}">${state.route==='compare'?'비교에 추가':'조사 대상 지정'}</button>`]),true):empty('공식 목록에 검색 결과가 없습니다.','정식 법인명 또는 종목코드로 다시 검색하십시오.'))+(data.catalog_complete===false?'<p class="small muted">현재까지 확인된 공식 기업입니다. 전체 목록은 준비 중입니다.</p>':'');
  }catch(e){if(current())box.innerHTML=empty('공식 기업 검색 실패',e.message,'<button data-action="company-search">다시 검색</button>');else return;throw e}
 }
 async function pollCatalog(jobId,query,progressId,token,deadline,recovery,box,operation,completedScans=0,startedAt=null){
  const current=()=>catalogSearchCurrent(token,query,box);
- if(!current()){window.CIProgress.end(progressId);return}
+ if(!current()){if(progressId)window.CIProgress.end(progressId);return}
  try{
   if(Date.now()>deadline)throw Error('기업 목록 확인 시간이 초과되었습니다. 다시 검색하면 진행 상태에 연결합니다.');
   const job=await api('/api/jobs/'+jobId);
-  if(!current()){window.CIProgress.end(progressId);return}
+  if(!current()){if(progressId)window.CIProgress.end(progressId);return}
   if(Date.now()>=deadline&&job.status==='running')throw Error('기업 목록 확인 시간이 초과되었습니다. 다시 검색하면 진행 상태에 연결합니다.');
   if((operation&&job.operation!==operation)||(startedAt&&job.started_at!==startedAt)){const e=Error('수집 작업이 교체되었습니다.');e.status=404;throw e}
   if(job.status==='running'){state.catalogTimer=setTimeout(()=>pollCatalog(jobId,query,progressId,token,deadline,recovery,box,operation,completedScans,startedAt),2500);return}
-  if(job.status==='completed'){window.CIProgress.end(progressId);state.catalogProgressId=null;await searchCompany({recovery,deadline,completedScans:completedScans+1}).catch(()=>{});return}
+  if(job.status==='completed'){if(progressId)window.CIProgress.end(progressId);state.catalogProgressId=null;await searchCompany({recovery,deadline,completedScans:completedScans+1}).catch(()=>{});return}
   if(job.status==='interrupted'){const e=Error('서버가 재시작되었습니다.');e.status=404;throw e}
   throw Error(job.detail?.reason||'공식 기업 목록을 확인하지 못했습니다.');
  }catch(e){
-  window.CIProgress.end(progressId);
+  if(progressId)window.CIProgress.end(progressId);
   if(!current())return;
   state.catalogProgressId=null;
   if(recovery<1&&(e.status===404||e.code==='server_changed')){
@@ -580,6 +586,35 @@ async function pollCatalog(jobId,query,progressId,token,deadline,recovery,box,op
    await searchCompany({recovery:recovery+1,deadline,completedScans}).catch(()=>{});return;
   }
   box.innerHTML=empty('공식 기업 목록 조회 실패',e.message,'<button data-action="company-search">다시 검색</button>');
+ }
+}
+
+async function selectSearchCompany(cid){
+ const sequence=catalogSearchSequence,searchBox=$('#company-search-results');
+ const current=()=>sequence===catalogSearchSequence&&state.companySearchOpen&&$('#company-search-results')===searchBox;
+ if(state.dirty)await saveReport();
+ if(!current())return;
+ await api('/api/companies/'+encodeURIComponent(cid)+'/watch',{watched:true});
+ if(!current())return;
+ const comparing=state.route==='compare';
+ // Invalidate the prior view before changing the company. It may still be
+ // downloading and must not overwrite or restore the old loading dialog.
+ ++renderId;
+ if(renderProgressId){window.CIProgress.end(renderProgressId);renderProgressId=null}
+ if(!comparing){rememberCompanyScope();state.company=cid;state.demo=false;state.report=null;state.route='v2-summary';state.filingTab='notes';sessionStorage.setItem('ci-company',cid)}
+ const selectedToken=renderId;
+ closeModal();
+ // The result is selected: only the new view's inline status may remain.
+ setPageLoading(loadingView('기업 자료 확인 중'));
+ try{
+  await loadCompanies(()=>selectedToken===renderId);
+  if(selectedToken!==renderId)return;
+  if(comparing)addCompareCompany(cid);
+  await render();
+  if(!comparing&&state.company===cid)toast('조사 기업을 지정했습니다.');
+ }catch(e){
+  if(selectedToken===renderId){$('#main').innerHTML=panel('기업 자료 확인 실패',empty('자료를 다시 확인하십시오.',e.message,'<button data-action="reload">다시 확인</button>'));$('#main').setAttribute('aria-busy','false')}
+  throw e;
  }
 }
 
@@ -810,7 +845,7 @@ document.addEventListener('click',async e=>{const el=e.target.closest('button,[d
   showModal('재분석 비교 · '+section.title,`<p class="small">현재 ${esc(section.generated_as_of||'기존 기준일')} · 재분석 ${esc(proposal.generated_as_of||r.context.as_of)}</p>`+details+truncated,null);return;
  }
  if(el.dataset.stress){const preset={optimistic:[0,0,0,80],base:[10,2,15,50],pessimistic:[25,5,45,10]}[el.dataset.stress];['sales','margin','dso','refinance'].forEach((k,i)=>$('#stress-'+k).value=preset[i]);return}
- if(el.dataset.watch){if(state.dirty)await saveReport();await api('/api/companies/'+el.dataset.watch+'/watch',{watched:true});if(state.route==='compare'){await loadCompanies();addCompareCompany(el.dataset.watch);closeModal();await render();return}rememberCompanyScope();state.company=el.dataset.watch;state.demo=false;state.report=null;state.route='v2-summary';state.filingTab='notes';sessionStorage.setItem('ci-company',state.company);await loadCompanies();closeModal();await render();toast('조사 기업을 지정했습니다.');return}
+ if(el.dataset.watch){await selectSearchCompany(el.dataset.watch);return}
  if(el.dataset.metric){const f=await api(`/api/financials/${state.company}?${qs()}`);const k=el.dataset.metric;showModal(f.labels[k],`<p>${esc(f.formulas[k]||'공시 원문 관측값')}</p><p>현재 값 ${metric(f.values[k],k)}</p>`+table(['기간','범위','값 (원)','기준','원문 위치','출처'],f.facts.filter(x=>x.metric===k).slice(-10).map(x=>[esc(x.fiscal_year+' Q'+x.quarter),esc(x.scope),num(x.value,0),esc(x.basis),esc(x.locator),sourceBtn(x.document_id)]),true)+`<div class="form-line">${f.source_ids.map(sourceBtn).join(' ')}</div>`,null)}
  }catch(err){toast(err.message)}finally{if(el.isConnected)el.disabled=wasDisabled}});
 document.addEventListener('input',e=>{const el=e.target;if(el.dataset.edit&&state.report){const si=+el.dataset.si,bi=+el.dataset.bi,b=state.report.sections[si].blocks[bi];const text=el.textContent;if(el.dataset.edit==='paragraph')b.text=text;else if(el.dataset.edit==='header')b.headers[+el.dataset.ci]=text;else if(el.dataset.edit==='cell')b.rows[+el.dataset.ri][+el.dataset.ci]=text;b.classification='user_edit';state.report.sections[si].edited=true;markDirty()}});

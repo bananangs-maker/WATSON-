@@ -168,3 +168,35 @@ test('an older delayed failure does not reopen the modal after newer results',()
  el('progress-resume').click();
  assert.equal(el('analysis-progress').dataset.status,'error');
 });
+
+test('company search keeps every previous, delayed and newly started request in the background',()=>{
+ const {p,el,flush}=progressHarness();
+ const overdue=p.begin('이전 기업 수집',{kind:'job'});
+ const delayed=p.begin('이전 분석',{delay:250});
+ p.setForegroundBlocked(true);
+ assert.equal(el('analysis-progress').open,false);
+ const next=p.begin('검색 중 후속 분석',{delay:120});
+ flush();assert.equal(el('analysis-progress').open,false);
+ assert.equal(el('progress-resume').hidden,true);
+ // Even a late error or job completion must not reclaim focus.
+ p.complete(overdue,{title:'이전 수집 완료',minimized:false});
+ p.update(next,{minimized:false,detail:'후속 요청'});
+ assert.equal(el('analysis-progress').open,false);
+ p.setForegroundBlocked(false);
+ assert.equal(el('analysis-progress').open,false);
+ assert.equal(el('progress-resume').hidden,false);
+ p.end(delayed);p.end(next);
+ assert.equal(el('analysis-progress').open,false);
+ el('progress-resume').click();
+ assert.equal(el('analysis-progress').dataset.status,'complete');
+ p.end(overdue);
+ assert.equal(el('analysis-progress').open,false);
+});
+test('automatic page progress is non-blocking without losing the resume control',()=>{
+ const {p,el,flush}=progressHarness();
+ const id=p.begin('기업 요약 자료 확인 중',{delay:250,minimized:true});
+ flush();assert.equal(el('analysis-progress').open,false);
+ assert.equal(el('progress-resume').hidden,false);
+ p.end(id);assert.equal(el('analysis-progress').open,false);
+ assert.equal(el('progress-resume').hidden,true);
+});

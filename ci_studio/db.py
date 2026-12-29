@@ -45,10 +45,12 @@ CREATE TABLE IF NOT EXISTS notes(
  id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents(id),
  title TEXT NOT NULL, standard_key TEXT NOT NULL, body TEXT NOT NULL,
  tables_json TEXT NOT NULL, review_status TEXT NOT NULL, locator TEXT NOT NULL, scope TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS note_document_scope ON notes(document_id,scope);
 CREATE TABLE IF NOT EXISTS note_datasets(
  id INTEGER PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
  document_id INTEGER NOT NULL REFERENCES documents(id), note_id INTEGER NOT NULL REFERENCES notes(id),
  data TEXT NOT NULL, created_at TEXT NOT NULL, review_status TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS note_dataset_document ON note_datasets(document_id);
 CREATE TABLE IF NOT EXISTS templates(
  id INTEGER PRIMARY KEY, name TEXT NOT NULL, sections TEXT NOT NULL,
  docx_base64 TEXT, created_at TEXT NOT NULL, review_status TEXT NOT NULL);
@@ -62,9 +64,12 @@ CREATE TABLE IF NOT EXISTS report_versions(
  UNIQUE(report_id,version));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, expires_at REAL NOT NULL, content TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS cache_expiry ON cache(expires_at);
 CREATE TABLE IF NOT EXISTS jobs(
  id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT,
  operation TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS job_operation_latest ON jobs(operation,id DESC);
+CREATE INDEX IF NOT EXISTS job_running_operation ON jobs(operation) WHERE status='running';
 CREATE TABLE IF NOT EXISTS usage(day TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS risk_runs(
  id INTEGER PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),

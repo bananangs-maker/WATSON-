@@ -1,4 +1,5 @@
 import unittest, tempfile, os
+import httpx
 from unittest.mock import patch, AsyncMock
 from datetime import date
 from fastapi.testclient import TestClient
@@ -62,8 +63,12 @@ class MarketCollection(unittest.IsolatedAsyncioTestCase):
             db.init()
             ctx=v2_routes.Context(company_id='enchem',as_of=date(2026,12,23),year=2025,quarter=4,period='annual',start_year=2024)
             quote={'market':'KOSDAQ','date':'2024-12-30','market_cap':100,'close':10}
-            with patch.object(external_data,'quote_at',new_callable=AsyncMock,side_effect=[external_data.SourceError('일시적 요청 오류','request'),quote]):
+            # Real transport is not needed here; avoid local proxy settings.
+            pool=httpx.AsyncClient(transport=httpx.MockTransport(lambda req:httpx.Response(500)))
+            with patch.object(v2_routes.httpx,'AsyncClient',return_value=pool),patch.object(external_data,'quote_at',new_callable=AsyncMock,side_effect=[external_data.SourceError('일시적 요청 오류','request'),quote]) as read:
                 result=await v2_routes.collect_market(ctx,{'stock_code':'348370'})
             self.assertEqual(result['collected'],1)
+            self.assertEqual([x.kwargs['client'] for x in read.await_args_list],[pool,pool])
+            self.assertTrue(pool.is_closed)
             self.assertEqual(db.setting('v2_quotes:enchem')['2024-12-31'],quote)
             self.assertIn('일시적 요청 오류',db.setting('v2_market_errors:enchem')['2025-12-31'])

@@ -1,6 +1,7 @@
 """CI Studio v2 endpoints; explicit external collection and conservative cutoffs."""
 import asyncio, json, re, os, hashlib, logging, time
-from contextlib import asynccontextmanager
+import httpx
+from contextlib import asynccontextmanager, AsyncExitStack
 from datetime import date, timedelta, datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Query, BackgroundTasks
@@ -175,12 +176,18 @@ def patent_collect(ctx:Context,tasks:BackgroundTasks):
     return job_start(tasks,f'patent:{ctx.company_id}:{ctx.start_year}:{ctx.year}',patent_intelligence.collect,ctx,c)
 
 async def collect_market(ctx,c):
+    # One bounded connection pool per collection; each period still runs in
+    # the same order with the same source fallback and date checks.
+    async with AsyncExitStack() as stack:
+        return await _collect_market(ctx,c,stack)
+
+async def _collect_market(ctx,c,stack):
+    client=None
     logger=logging.getLogger(__name__)
     cid=ctx.company_id
     if not c.get('stock_code'):
-        await DartClient().ensure_catalog();c=store.company(cid)
-    quotes=db.setting('v2_quotes:'+cid,{})
-    failures=db.setting('v2_market_errors:'+cid,{})
+        await DartClient().ensure_catalog();c=await asyncio.to_thread(store.company,cid)
+    quotes=await asyncio.to_thread(db.setting,'v2_quotes:'+cid,{})
     dates=[v2_analysis.period_end(y,q) for y in range(ctx.start_year,ctx.year+1) for q in ([4] if ctx.period=='annual' else range(1,5)) if (y,q)<=(ctx.year,4 if ctx.period=='annual' else ctx.quarter)]
     errors=[];count=0;known=next((q.get('market') for q in quotes.values() if q.get('market')),None)
     global_error=None
@@ -188,27 +195,27 @@ async def collect_market(ctx,c):
         if d>ctx.as_of or d>date.today():continue
         day=d.isoformat();cached=quotes.get(day,{})
         if cached.get('date','')<=str(ctx.as_of) and (cached.get('market_cap') or 0)>0:
-            failures.pop(day,None);continue
+            await asyncio.to_thread(external_data.remember_market_error,cid,day,None);continue
         reason=None
         if not c.get('stock_code'):reason='비상장 또는 종목코드 미부여 · 거래시세 해당 없음'
         elif global_error:reason=global_error
         else:
             try:
-                quote=await external_data.quote_at(c['stock_code'],d,preferred=known)
+                if client is None:
+                    client=await stack.enter_async_context(httpx.AsyncClient(timeout=25,follow_redirects=False,limits=httpx.Limits(max_connections=2,max_keepalive_connections=2)))
+                quote=await external_data.quote_at(c['stock_code'],d,preferred=known,client=client)
                 if quote:
                     quotes[day]=quote;count+=1;known=quote['market']
-                    external_data.remember_market_quote(cid,day,quote)
-                    failures.pop(day,None)
+                    await asyncio.to_thread(external_data.remember_market_quote,cid,day,quote)
                     logger.info('ARGUS market %s %s %s %s ok',cid,day,known,quote.get('provider','KRX'))
                 else:reason='해당 종목 거래자료 미확인'
             except external_data.SourceError as e:
                 reason=str(e)
                 if e.code in ('permission','missing_key','limit','network','format','endpoint'):global_error=reason
         if reason:
-            failures[day]=reason
             errors.append(day+' '+reason)
             logger.warning('ARGUS market %s %s %s',cid,day,reason)
-        remember('v2_market_errors:'+cid,failures)
+        await asyncio.to_thread(external_data.remember_market_error,cid,day,reason)
     logger.info('ARGUS market %s collected=%s failures=%s',cid,count,len(errors))
     return {'collected':count,'errors':errors,'provider':'FSC' if external_data.key_config('FSC') else 'KRX'}
 
@@ -629,7 +636,7 @@ async def _prepare_filing_data(ctx,kind,client):
                         with db.connection() as conn:
                             cached=conn.execute("""SELECT n.body,n.locator,n.document_id FROM notes n JOIN documents d ON d.id=n.document_id
                                 WHERE d.company_id=? AND d.scope=? AND d.provider='DART 사업보고서'
-                                AND d.external_id LIKE ? AND d.published_at<=? LIMIT 35""",
+                                AND d.external_id LIKE ? AND d.published_at<=? ORDER BY n.id LIMIT 35""",
                                 (ctx.company_id,ctx.scope,receipt+':business:%',timestamp(str(ctx.as_of)))).fetchall()
                         if not any(deep_analysis.REASON.search(row['body']) and deep_analysis.CHANGE.search(row['body']) for row in cached):
                             additional=tuple(k for k in ('사업의개요','기타참고사항') if k not in headings)
