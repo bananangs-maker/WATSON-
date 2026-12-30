@@ -146,7 +146,17 @@ def compare(analyses):
                         if not prior or not prior.get('calendar_verified') or prior.get('revision_pending') or prior.get('discontinued')!=row.get('discontinued'):continue
                     if not all(e in a['evidence'] for e in point['evidence_ids']):continue
                     row['metrics'][metric['key']]={'value':point['value'],'evidence_ids':point['evidence_ids']}
+        variance=[]
+        if advanced_allowed and perf.get('annual') and perf.get('scope')==a.get('scope'):
+            indexed={r['year']:r for r in series}
+            for b in perf.get('variance_history',[]):
+                if b['label'] not in ('영업이익률','매출원가율','판관비율','매출총이익률','EBITDA Margin'):continue
+                y=b['year'];prev=indexed.get(y-1);cur=indexed.get(y)
+                if not prev or not cur or not all(r.get('calendar_verified') and not r.get('revision_pending') for r in (prev,cur)) or prev.get('discontinued')!=cur.get('discontinued'):continue
+                if not b.get('reconciles') or not b.get('evidence_ids') or not all(e in a['evidence'] for e in b['evidence_ids']):continue
+                variance.append(b)
         ids=set()
+        for b in variance:ids.update(b['evidence_ids'])
         for row in series:
             ids.update(ref for point in row['metrics'].values() for ref in point['evidence_ids'])
         for row in ops:
@@ -159,7 +169,7 @@ def compare(analyses):
                 if change:
                     ids.update(change['evidence_ids'])
         companies.append({'company_id':a['company_id'],'name':a['company'],'series':series,'operations':ops,
-                          'business':business,'drivers':drivers,'evidence':{key:a['evidence'][key] for key in sorted(ids)}})
+                          'business':business,'drivers':drivers,'variance':variance,'evidence':{key:a['evidence'][key] for key in sorted(ids)}})
     years=[row['year'] for row in companies[0]['series']]
     coverage={}
     for key in indicators:
