@@ -11,7 +11,7 @@ from . import disclosure_detail as dd
 from .parsing import number
 from .finance import METRICS
 
-VERSION = 2
+VERSION = 3
 
 
 def valid(*xs):
@@ -37,19 +37,26 @@ def ids(*sources):
 def bridge(label, before, after, effects, unit='원', method='가감식 항등식', refs=()):
     if not valid(before,after):
         return None
-    effects = [dict(label=name, amount=value, evidence_ids=list(evidence))
-               for name,value,evidence in effects if valid(value)]
+    effects = [dict(label=e[0], amount=e[1], evidence_ids=list(e[2]),
+                    **(e[3] if len(e)>3 else {}))
+               for e in effects if valid(e[1])]
     if not effects:
         return None
     change = after-before
     residual=change-math.fsum(e['amount'] for e in effects)
     tolerance=max(1e-8, abs(change)*1e-12, abs(before)*1e-14,abs(after)*1e-14)
     if abs(residual)>tolerance:
-        effects.append(dict(label='기타 / 미설명 잔차',amount=residual,evidence_ids=list(refs)))
-    for effect in effects:
-        effect['contribution']=effect['amount']/change*100 if abs(change)>tolerance else None
+        effects.append(dict(label='기타 / 미설명 잔차',amount=residual,evidence_ids=list(refs),unexplained=True))
+    # A negligible net movement after large offsetting changes has no useful
+    # percentage attribution; retain exact monetary/percentage-point amounts.
+    share_floor=max(tolerance,1e-8*max(abs(before),abs(after),math.fsum(abs(e['amount']) for e in effects)))
+    for rank,effect in enumerate(sorted(effects,key=lambda e:-abs(e['amount'])),1):
+        effect['rank']=rank
+        effect['direction']='increase' if effect['amount']>0 else 'decrease' if effect['amount']<0 else 'unchanged'
+        effect['contribution']=effect['amount']/change*100 if abs(change)>share_floor else None
+    relative=ratio(change,before,100)
     return dict(label=label,previous=before,current=after,change=change,unit=unit,
-                method=method,effects=effects,residual=residual,
+                method=method,effects=effects,residual=residual,change_rate=relative,
                 reconciles=abs(math.fsum(e['amount'] for e in effects)-change)<=tolerance,
                 evidence_ids=ids(refs,*(e['evidence_ids'] for e in effects)))
 
@@ -72,8 +79,158 @@ def product_bridge(label,names,old,new,refs,unit='%p',scale=100):
     effects=shapley_product(old,new)
     if effects is None:return None
     return bridge(label,math.prod(old)*scale,math.prod(new)*scale,
-                  [(n,v*scale,r) for n,v,r in zip(names,effects,refs)],
+                  [(n,v*scale,r,factor_input(a*100,b*100,'%') if ('률' in n and '회전율' not in n) or 'Margin' in n else factor_input(a,b,'배')) for n,v,r,a,b in zip(names,effects,refs,old,new)],
                   unit,'Shapley 대칭 교차효과 배분',ids(*refs))
+
+
+def factor_input(a,b,unit):
+    """Raw factor inputs, kept separate from their impact on the target."""
+    return {'input':dict(previous=a,current=b,change=b-a,unit=unit,change_rate=ratio(b-a,a,100))} if valid(a,b) else {}
+
+
+def variance_extensions(get,proof,year,nature=None):
+    """Exact decompositions of matched periods, with no inferred missing zeros."""
+    out=[]
+    def pair(k):
+        return get(year-1,k),get(year,k)
+    def sources(*ks):
+        return ids(proof(year-1,*ks),proof(year,*ks))
+    def known(*ks):
+        return all(valid(*pair(k)) and proof(year-1,k) and proof(year,k) for k in ks)
+    def emit(label,a,b,es,unit='원',method='가감식 항등식',domain='financial'):
+        refs=ids(*(e[2] for e in es))
+        entry=bridge(label,a,b,es,unit,method,refs)
+        if entry:
+            entry['domain']=domain
+            out.append(entry)
+        return entry
+    def raw(k,label,sign=1,scale=1,unit='원'):
+        a,b=pair(k)
+        return label,sign*(b-a)*scale,sources(k),factor_input(a,b,unit)
+    def scale_rate(label,a,b,r0,r1,refs,domain='financial'):
+        if not valid(a,b,r0,r1) or min(r0,r1)<=0:return
+        t0,t1=a/r0,b/r1
+        d=shapley_product([r0,t0],[r1,t1])
+        return emit(label,a,b,[('매출 규모 효과',d[0],refs,factor_input(r0,r1,'원')),
+                              ('매출 대비 비용률 효과',d[1],refs,factor_input(t0*100,t1*100,'%'))],
+                    method='매출 × 비용률 · Shapley 대칭 교차효과 배분',domain=domain)
+    r0,r1=pair('revenue')
+    if known('revenue') and min(r0,r1)>0:
+        for k,label,rate_label in [('cogs','매출원가','매출원가율'),('sga','판관비','판관비율'),
+                                   ('rd_expense','연구개발비',None),('pnl_da','손익 반영 상각',None),
+                                   ('financial_cost','금융비용',None),('interest','이자비용',None)]:
+            if not known(k):continue
+            a,b=pair(k); refs=sources(k,'revenue')
+            if min(a,b)<0:continue
+            scale_rate(label,a,b,r0,r1,refs,'risk' if k in ('interest','financial_cost') else 'financial')
+            if rate_label:
+                d=shapley_product([a,1/r0],[b,1/r1])
+                emit(rate_label,a/r0*100,b/r1*100,[(label+' 변동 효과',d[0]*100,refs,factor_input(a,b,'원')),
+                    ('매출 변동 효과',d[1]*100,refs,factor_input(r0,r1,'원'))],'%p','비용 ÷ 매출 · Shapley 대칭 교차효과 배분')
+        if known('gross','cogs'):
+            g0,g1=pair('gross');c0,c1=pair('cogs')
+            # Gross profit must actually follow sales less cost of sales.
+            if all(math.isclose(g,r-c,rel_tol=1e-10,abs_tol=1) for g,r,c in [(g0,r0,c0),(g1,r1,c1)]):
+                emit('매출총이익률',g0/r0*100,g1/r1*100,[('매출원가율',(c0/r0-c1/r1)*100,sources('cogs','revenue'),factor_input(c0/r0*100,c1/r1*100,'%'))],'%p','1 − 매출원가율')
+        if known('performance_ebitda','operating_profit','pnl_da'):
+            e0,e1=pair('performance_ebitda');o0,o1=pair('operating_profit');d0,d1=pair('pnl_da')
+            if all(math.isclose(e,o+d,rel_tol=1e-10,abs_tol=1) for e,o,d in [(e0,o0,d0),(e1,o1,d1)]):
+                emit('EBITDA Margin',e0/r0*100,e1/r1*100,[
+                    ('영업이익률',(o1/r1-o0/r0)*100,sources('operating_profit','revenue'),factor_input(o0/r0*100,o1/r1*100,'%')),
+                    ('상각 부담률',(d1/r1-d0/r0)*100,sources('pnl_da','revenue'),factor_input(d0/r0*100,d1/r1*100,'%'))],
+                    '%p','영업이익률 + 손익 반영 상각률')
+        if nature and nature.get('rows'):
+            rows=nature['rows']
+            n0,n1=nature['previous'],nature['current']
+            emit('영업비용 · 성격별',n0,n1,[(r['label'],r['current']-r['previous'],r['evidence_ids'],
+                  factor_input(r['previous'],r['current'],'원')) for r in rows],method=nature['method'])
+            emit('영업비용률 · 성격별',n0/r0*100,n1/r1*100,[(r['label'],(r['current']/r1-r['previous']/r0)*100,
+                  ids(r['evidence_ids'],sources('revenue')),factor_input(r['previous']/r0*100,r['current']/r1*100,'%')) for r in rows],
+                  '%p','동일 성격별 비용 합계 ÷ 매출')
+            # Only unambiguous categories, not duplicates or a subtotal counted twice.
+            counts={r['label']:sum(x['label']==r['label'] for x in rows) for r in rows}
+            for r in rows:
+                if counts[r['label']]==1 and r['label'] in ('종업원 급여','원재료비','감가상각','무형자산상각','감가·무형상각','연구개발비','경상연구개발비','전력비','수선비','외주가공비'):
+                    if min(r['previous'],r['current'])>=0:
+                        scale_rate(r['label']+' · 성격별',r['previous'],r['current'],r0,r1,ids(r['evidence_ids'],sources('revenue')))
+    for label,ks,names,signs in [
+        ('순운전자본',('current_assets','current_liabilities'),('유동자산','유동부채'),(1,-1)),
+        ('순영업운전자본',('receivables','inventory','payables'),('매출채권','재고자산','매입채무'),(1,1,-1))]:
+        if known(*ks):
+            a=sum(pair(k)[0]*sign for k,sign in zip(ks,signs)); b=sum(pair(k)[1]*sign for k,sign in zip(ks,signs))
+            emit(label,a,b,[raw(k,n,sign) for k,n,sign in zip(ks,names,signs)],method=' − '.join(['유동자산','유동부채']) if len(ks)==2 else '매출채권 + 재고자산 − 매입채무',domain='risk')
+    return out
+
+
+def production_variance(changes,scope):
+    """Output = capacity × actual utilization. No cross-unit/site matching."""
+    groups=defaultdict(dict)
+    for r in changes:
+        if r['scope']!=scope:continue
+        key=(tuple(r.get('identity',[r['label']])),r['unit'])
+        if r['metric'] in ('생산능력','생산실적') and r['unit'] not in ('%','시간'):
+            if r['metric'] in groups[key]:groups[key][r['metric']]=None
+            else:groups[key][r['metric']]=r
+    out=[]
+    for (_,unit),g in groups.items():
+        if set(g)!= {'생산능력','생산실적'}:continue
+        c,o=g['생산능력'],g['생산실적']
+        if not c or not o:continue
+        a,b=c['previous'],c['current'];x,y=o['previous'],o['current']
+        if not valid(a,b,x,y) or min(a,b)<=0 or min(x,y)<0:continue
+        f=shapley_product([a,x/a],[b,y/b]);refs=ids(c['evidence_ids'],o['evidence_ids'])
+        v=bridge(o['label']+' · 생산실적',x,y,[('생산능력 효과',f[0],refs,factor_input(a,b,unit)),
+             ('생산량 기준 가동률 효과',f[1],refs,factor_input(x/a*100,y/b*100,'%'))],unit,'생산능력 × 생산량 기준 가동률(산출) · Shapley',refs)
+        if v:out.append(v|{'domain':'production'})
+        d=shapley_product([x,1/a],[y,1/b])
+        v=bridge(o['label']+' · 생산량 기준 가동률',x/a*100,y/b*100,[
+            ('생산실적 효과',d[0]*100,refs,factor_input(x,y,unit)),
+            ('생산능력 효과',d[1]*100,refs,factor_input(a,b,unit))],'%p',
+            '생산실적 ÷ 생산능력 · Shapley',refs)
+        if v:out.append(v|{'domain':'production'})
+    return out
+
+
+def connect_variance_tree(bridges):
+    """Attach only mathematically reconciling child decompositions. Child
+    amounts are signed impacts on the parent, never counted a second time."""
+    index={b['label']:b for b in bridges}
+    links={
+       '영업이익':{'매출':('매출 PVM',1),'매출액':('매출 PVM',1),'매출 증감':('매출 PVM',1),'매출원가':('매출원가',-1),'매출원가 증감 효과':('매출원가',-1),'판관비':('판관비',-1),'판매관리비 증감 효과':('판관비',-1),'판매비와관리비':('판관비',-1)},
+       '영업이익률':{'매출원가율':('매출원가율',-1),'판관비율':('판관비율',-1)},
+       '매출총이익':{'매출':('매출 PVM',1),'매출원가':('매출원가',-1)},
+       '매출총이익률':{'매출원가율':('매출원가율',-1)},
+       'EBITDA Margin':{'영업이익률':('영업이익률',1)},
+       '당기순이익':{'영업이익':('영업이익',1)},'EBITDA':{'영업이익':('영업이익',1)},
+       'FCF':{'영업현금흐름':('영업현금흐름',1)},
+    }
+    for b in bridges:
+        if b['label'] in ('영업이익 · 성격별 비용','영업비용 · 성격별'):
+            links[b['label']]={e['label']:(e['label']+' · 성격별',-1 if b['label'].startswith('영업이익') else 1) for e in b['effects']}
+    def children(b,depth,seen):
+        if depth<=0:return
+        for e in b['effects']:
+            pair=links.get(b['label'],{}).get(e['label'])
+            if not pair or pair[0] in seen:continue
+            child=index.get(pair[0]);sign=pair[1]
+            if not child and pair[0]=='매출 PVM':child=index.get('매출액 · 부문별') or index.get('매출액 · 제품별')
+            if not child or child['unit']!=b['unit'] or not child['reconciles'] or not math.isclose(child['change']*sign,e['amount'],rel_tol=1e-9,abs_tol=1e-8):continue
+            # Copy before recursion so repeated UI placements cannot mutate the original bridge.
+            cc={**child,'effects':[dict(x) for x in child['effects']]}
+            for x in cc['effects']:x.pop('children',None)
+            children(cc,depth-1,seen|{pair[0]})
+            def signed_tree(x):
+                v={**x,'amount':x['amount']*sign}
+                if x.get('children'):v['children']=[signed_tree(z) for z in x['children']]
+                return v
+            e['children']=[signed_tree(x) for x in cc['effects']]
+            e['child_method']=child['method']
+            e.setdefault('input',factor_input(child['previous'],child['current'],'%' if child['unit']=='%p' else child['unit']).get('input'))
+            e['evidence_ids']=ids(e['evidence_ids'],child['evidence_ids'])
+    for b in bridges:
+        children(b,2,{b['label']})
+        b['evidence_ids']=ids(b['evidence_ids'],*(e['evidence_ids'] for e in b['effects']))
+    return bridges
 
 
 def normalize(name):
@@ -621,7 +778,7 @@ def build(result,fin,notes_by_year,statements_by_year,business_by_year,docs,evid
             return {k:rs[0] for k,rs in groups.items() if len(rs)==1}
         a,b=comparable_production(y-1),comparable_production(y)
         for k in sorted(a.keys()&b.keys()):
-            production_changes.append({'label':' · '.join(dict.fromkeys(x for x in k[:3] if x)),'metric':k[4],'unit':k[5],'basis':k[6],'scope':k[7],
+            production_changes.append({'label':' · '.join(dict.fromkeys(x for x in k[:3] if x)),'metric':k[4],'unit':k[5],'basis':k[6],'scope':k[7],'identity':list(k[:4]),
                                        'previous':a[k]['value'],'current':b[k]['value'],'change':b[k]['value']-a[k]['value'],
                                        'evidence_ids':ids(a[k]['evidence_ids'],b[k]['evidence_ids'])})
 
@@ -692,13 +849,66 @@ def build(result,fin,notes_by_year,statements_by_year,business_by_year,docs,evid
                 advanced['operating_costs']=advanced_engine.operating_cost_context(nature_by_year.get(y))
         except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError):
             advanced['status']='부분 검증 실패 · 기존 분석 유지'
+    variance_history=[]
+    if not bank:
+        for z in years:
+            if z in pending or z-1 in pending:continue
+            # Explicitly withhold when discontinuing operations classification changes.
+            calendar={r['year']:r for r in result.get('benchmark_series',[])}
+            if z in calendar and z-1 in calendar and calendar[z].get('discontinued')!=calendar[z-1].get('discontinued'):continue
+            ext=variance_extensions(get,proof,z,nature_by_year.get(z))
+            if z==y:
+                bridges.extend(ext)
+                bridges.extend(production_variance(production_changes,result['scope']))
+            # Compact, source-linked core margin history (not duplicated trees).
+            if all(valid(get(zz,k)) and proof(zz,k) for zz in (z-1,z) for k in ('operating_profit','revenue','cost_ratio','sga_ratio','operating_margin')):
+                a,b=get(z-1,'operating_margin'),get(z,'operating_margin')
+                refs0=ids(proof(z-1,'revenue','operating_profit','cost_ratio','sga_ratio'),proof(z,'revenue','operating_profit','cost_ratio','sga_ratio'))
+                h=bridge('영업이익률',a,b,[(label,get(z-1,k)-get(z,k),ids(proof(z-1,k),proof(z,k)),factor_input(get(z-1,k),get(z,k),'%')) for k,label in [('cost_ratio','매출원가율'),('sga_ratio','판관비율')]],'%p','1 − 매출원가율 − 판관비율 (기타 잔차)',refs0)
+                if h:ext=[*ext,h]
+            for b in ext:
+                if b['label'] in ('영업이익률','매출원가','매출원가율','판관비','판관비율','매출총이익률','EBITDA Margin','순운전자본','순영업운전자본'):
+                    variance_history.append({**b,'year':z})
+    if annual and not bank:
+        for group in result.get('business',[]):
+            if group.get('key') not in ('segment','product','geography'):continue
+            for entry in group.get('bridges',[]):
+                if entry['year']!=y or not valid(prev('revenue'),val('revenue')) or not math.isclose(entry['change'],val('revenue')-prev('revenue'),rel_tol=1e-10,abs_tol=1):continue
+                label={'segment':'부문별','product':'제품별','geography':'지역별'}[group['key']]
+                es=[]
+                for e in entry['effects']:
+                    ev=[evidence.get(i,{}) for i in e['evidence_ids']]
+                    # Effect was calculated from same-filing comparative columns.
+                    meta={}
+                    if len(ev)==2 and valid(ev[0].get('value'),ev[1].get('value')) and math.isclose(ev[1]['value']-ev[0]['value'],e['value'],rel_tol=1e-10,abs_tol=1):
+                        meta=factor_input(ev[0]['value'],ev[1]['value'],'원')
+                    es.append((e['name'],e['value'],e['evidence_ids'],meta))
+                b=bridge('매출액 · '+label,prev('revenue'),val('revenue'),es,method='동일 공시 비교 열 · 전체 매출 변동 대조',refs=entry['evidence_ids'])
+                if b:bridges.append(b|{'domain':'business'})
+    for b in bridges:
+        if b['label']=='매출 PVM':b['domain']='business'
+        if b['label']=='영업이익 · 성격별 비용':
+            rows=(nature_by_year.get(y) or {}).get('rows',[])
+            for e in b['effects']:
+                match=[r for r in rows if r['label']==e['label']]
+                if len(match)==1:e.update(factor_input(match[0]['previous'],match[0]['current'],'원'))
+        field_map={'매출 증감':'revenue','매출':'revenue','매출원가 증감 효과':'cogs','매출원가':'cogs','판매관리비 증감 효과':'sga','판관비':'sga','당기순이익':'net_income','영업이익':'operating_profit','EBITDA':'performance_ebitda','손익 반영 상각':'pnl_da','영업현금흐름':'cfo','현금 CAPEX':'capex'}
+        if b['unit']=='원':
+            for e in b['effects']:
+                k=field_map.get(e['label'])
+                if k and not e.get('input'):e.update(factor_input(prev(k),val(k),'원'))
+        if b['label']=='영업이익률':
+            for e in b['effects']:
+                k={'매출원가율':'cost_ratio','판관비율':'sga_ratio'}.get(e['label'])
+                if k:e.update(factor_input(prev(k),val(k),'%'))
+    connect_variance_tree(bridges)
     for entry in evidence.values():
         doc=docs_map.get(entry.get('document_id'))
         if doc:
             entry.setdefault('published_at',doc.get('published_at'))
             entry.setdefault('scope',doc.get('scope',result['scope']))
     return dict(version=VERSION,status='available' if bridges else 'unverified',bank=bank,annual=annual,bridges=bridges,series=series,prices=prices,hypotheses=hypotheses,gaps=gaps,
-                advanced=advanced,cost_nature=nature_by_year.get(y),price_series=price_series,price_levels=levels,production_changes=production_changes,classification='회계적 산출 · 가설과 구분',as_of=result['as_of'],scope=result['scope'])
+                variance_history=variance_history,advanced=advanced,cost_nature=nature_by_year.get(y),price_series=price_series,price_levels=levels,production_changes=production_changes,classification='회계적 산출 · 가설과 구분',as_of=result['as_of'],scope=result['scope'])
 
 
 def wacc_eva(nopat,capital,risk_free,beta,market_premium,cost_debt,tax,equity_market,debt_value):
