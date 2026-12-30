@@ -63,9 +63,7 @@
 .engine-activity{width:100%;max-width:475px;text-align:left;box-sizing:border-box;border:1px solid var(--argus-reading-border);border-radius:8px;background:var(--argus-dialog-bg);overflow:hidden;position:relative;color:var(--argus-reading-text)}
 .engine-activity[hidden]{display:none!important}
 .engine-activity-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid var(--argus-reading-border);font-size:11px;font-weight:650;letter-spacing:.015em;color:var(--argus-reading-muted)}
-.engine-signal{position:relative;display:block;width:50px;height:2px;border-radius:3px;background:var(--argus-loader-ring);overflow:hidden;flex:none}
-.engine-signal::before{content:"";position:absolute;inset:0 auto 0 0;width:50%;background:linear-gradient(90deg,transparent,var(--argus-loader-accent));animation:engine-signal 1.65s linear infinite}
-@keyframes engine-signal{from{transform:translateX(-100%)}to{transform:translateX(200%)}}
+.engine-signal{display:none}
 .engine-activity ul{list-style:none;padding:5px 14px;margin:0;max-height:240px;overflow:auto}
 .engine-activity li{display:grid;grid-template-columns:9px minmax(0,1fr);gap:10px;padding:9px 0;align-items:start}
 .engine-activity li+li{border-top:1px solid var(--argus-reading-border)}
@@ -82,7 +80,7 @@
 .argus-inline-loading .engine-activity{margin:0 auto;width:min(100%,450px)}
 .argus-inline-loading{padding:20px 12px;box-sizing:border-box}
 @media(max-width:760px){.engine-activity-heading{padding:9px 11px}.engine-activity ul{padding:3px 11px}}
-@media(prefers-reduced-motion:reduce){.engine-signal::before,.engine-activity li[data-activity-state=running] .activity-dot{animation:none}}
+@media(prefers-reduced-motion:reduce){.engine-activity li[data-activity-state=running] .activity-dot{animation:none}}
 
 /* Show actual previous stages as a bounded trace, never simulated progress. */
 .engine-activity li[data-activity-state=running]>div>span{color:var(--argus-reading-text);font-weight:550;animation:engine-stage-in .24s ease-out}
@@ -101,12 +99,10 @@
 }
 .engine-activity-heading{position:relative;overflow:hidden;padding-block:12px;background:linear-gradient(110deg,var(--engine-glow),transparent 70%)}
 .engine-activity-heading::after{content:"";height:1px;position:absolute;bottom:0;left:0;width:45%;background:linear-gradient(90deg,transparent,var(--argus-loader-accent),transparent);animation:engine-header-trace 1.6s linear infinite}
-.engine-signal{width:86px;height:11px;background:repeating-linear-gradient(90deg,var(--argus-loader-ring) 0 9px,transparent 9px 13px);border-radius:0}
-.engine-signal::before{height:100%;width:65%;background:linear-gradient(90deg,transparent,var(--argus-loader-accent));mask-image:repeating-linear-gradient(90deg,#000 0 9px,transparent 9px 13px);animation-duration:.85s}
 .engine-activity ul{max-height:clamp(128px,35vh,258px);overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--argus-loader-accent) transparent;overflow-anchor:none}
 .engine-activity li{position:relative;margin-inline:-5px;padding:10px 5px;border-radius:5px;isolation:isolate}
-.engine-activity li[data-activity-state=running]{background:linear-gradient(96deg,var(--engine-glow),transparent 75%);box-shadow:inset 2px 0 0 var(--argus-loader-accent)}
-.engine-activity li[data-activity-state=running]::after{content:"";position:absolute;z-index:-1;bottom:1px;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent 2%,var(--argus-loader-accent) 48%,transparent 65%);background-size:230% 100%;opacity:.85;animation:engine-row-trace 1.15s linear infinite;pointer-events:none}
+.engine-activity li[data-activity-state=running]{background:linear-gradient(96deg,var(--engine-glow),transparent 75%);box-shadow:inset 2px 0 0 var(--argus-loader-accent);overflow:hidden}
+.engine-activity li[data-activity-state=running]::after{content:"";position:absolute;z-index:-1;bottom:1px;left:0;width:36%;height:2px;background:linear-gradient(90deg,transparent 0%,var(--argus-loader-accent) 77%,transparent 100%);opacity:0;animation:engine-row-trace 1.15s linear infinite;pointer-events:none}
 .engine-activity li[data-activity-state=running] .activity-dot{animation:engine-pulse .85s ease-in-out infinite}
 .engine-activity li[data-activity-state=running]>div>span{animation:none}
 .engine-activity li[data-activity-changed=true]>div{animation:engine-stage-in .35s cubic-bezier(.17,.9,.3,1)}
@@ -114,9 +110,10 @@
 .engine-history{gap:4px;margin-top:5px;border-left:1px solid color-mix(in srgb,var(--argus-loader-accent) 40%,var(--argus-reading-border))}
 .engine-history small:last-child{color:var(--argus-reading-text);opacity:.75}
 @keyframes engine-header-trace{from{transform:translateX(-100%)}to{transform:translateX(260%)}}
-@keyframes engine-row-trace{from{background-position:150% 0}to{background-position:-80% 0}}
+/* Both loop endpoints are invisible and outside the clipped row, so reset is imperceptible. */
+@keyframes engine-row-trace{0%{transform:translateX(-105%);opacity:0}9%{opacity:.85}91%{opacity:.85}100%{transform:translateX(280%);opacity:0}}
 @keyframes engine-stage-flash{from{opacity:1}to{opacity:0}}
 @media(prefers-reduced-motion:reduce){
  .engine-activity-heading::after,.engine-activity li[data-activity-state=running]::after,.engine-activity li[data-activity-changed=true]>div,.engine-activity li[data-activity-changed=true]::before,.engine-activity li[data-activity-state=running] .activity-dot{animation:none}
- .engine-activity li[data-activity-changed=true]::before{opacity:0}
+ .engine-activity li[data-activity-changed=true]::before,.engine-activity li[data-activity-state=running]::after{opacity:0}
 }
