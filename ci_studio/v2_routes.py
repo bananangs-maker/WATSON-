@@ -279,7 +279,7 @@ def business(cid:str,as_of:date,year:int=Query(ge=2015,le=2100),quarter:int=Quer
         result={k:result[k] for k in ('business','operations','rd_labels','evidence','note','year','scope','deep_analysis','performance')}
         if result.get('performance'):
             p=result['performance']
-            result['performance']={k:p.get(k) for k in ('version','status','bank','scope','as_of','prices','price_levels','gaps')}|{'advanced':{'price_context':p.get('advanced',{}).get('price_context',[])},'hypotheses':[h for h in p.get('hypotheses',[]) if any(word in h['title'] for word in ('산업','원가','전가'))]}
+            result['performance']={k:p.get(k) for k in ('version','status','bank','scope','as_of','prices','price_levels','gaps')}|{'bridges':[b for b in p.get('bridges',[]) if b.get('domain')=='business'],'advanced':{'price_context':p.get('advanced',{}).get('price_context',[])},'hypotheses':[h for h in p.get('hypotheses',[]) if any(word in h['title'] for word in ('산업','원가','전가'))]}
         def evidence_ids(value):
             if isinstance(value,dict):
                 for k,v in value.items():
