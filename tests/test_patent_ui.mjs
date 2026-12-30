@@ -63,3 +63,15 @@ test('partial zero cannot be presented as absence and low-value signal is gone',
  const html=js("patentPanel(data,'기술 개요')");
  assert.match(html,/주요 기술 분야 \(IPC\)/);assert.doesNotMatch(html,/기술 변화 신호/);
 });
+
+test('IPC portfolio comparison, actual trend and joint applicants are shown only with evidence',()=>{
+ ctx.uiDeferred=(t,b)=>t+b;
+ const analytics={covered:20,ipc_counts:{H01L:20},ipc_profiles:[{code:'H01L',section:'전기',count:20,share:100,annual:[20],examples:[{title:'실제 발명',filed:'2025-01-01',application_number:'1020250000001'}]}],ipc_sections:[{code:'H',label:'전기',count:20}],registration_count:12,coapplication_count:2,collaborators:[{name:'공동 연구기관',count:2,latest_filed:'2025-01-01',example_number:'1020250000001'}],events:[{year:2025,published:20,registered:12}],trend:{previous_years:[2021,2022],recent_years:[2023,2024],previous_classified:20,recent_classified:20,changes:[{code:'H01L',section:'전기',previous:5,recent:20,previous_share:25,recent_share:100,share_change:75}]}};
+ ctx.data={company:{...company,complete:true,analytics},peers:[{...company,id:'b',name:'비교기업',analytics:{covered:1,ipc_counts:{H01L:1}}}],rules:[],configured:true,start_year:2025,year:2025,as_of:'2026-12-28'};
+ const overview=js("patentPanel(data,'기술 개요')");
+ assert.match(overview,/등록 이력 확인/);assert.match(overview,/공개·등록 발생연도/);assert.match(overview,/IPC 구성비 변화/);
+ const fields=js("patentPanel(data,'기술 분야·비교')");
+ assert.match(fields,/IPC 기술 포트폴리오 비교/);assert.match(fields,/주요 IPC별 연간 출원 추이/);assert.match(fields,/기술 포트폴리오 변화/);
+ assert.match(fields,/공동 연구기관/);assert.match(fields,/실제 발명/);
+ assert.doesNotMatch(fields,/1건 · 100%/);
+});
