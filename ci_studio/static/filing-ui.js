@@ -494,7 +494,7 @@ function businessTrend(group, key) {
  }));
  if (!lines.length) return '';
  return chart(years.map(item => item.year),lines,group.label + ' 추이',unit) +
-  '<p class="small muted">같은 분류와 비교 금액이 확인된 연도 사이에 선을 그었습니다.' +
+  '<p class="small muted">동일 항목의 확인된 수치를 연결합니다. 옅은 선은 비교 기준 또는 중간 기간이 확인되지 않은 구간입니다.' +
   (available.length > 6 ? ' 그래프에는 최대 6개 분류를 표시합니다. 표에서 전체 항목을 확인할 수 있습니다.' : '') + '</p>';
 }
 

@@ -72,8 +72,30 @@ function chartCategoryLabels(labels,x,width,y){
   return label?'<text class="axis-category" x="'+at+'" y="'+y+'" text-anchor="middle"><title>'+esc(full)+'</title>'+esc(label)+'</text>':'';
  }).join('');
 }
+// Shared by both chart renderers. Connect observed values of each individual
+// series; a missing period or unverified comparison remains a lighter stroke.
+// The connectors never create a data point, change a value or merge series.
+function chartObservationPaths(values,x,y,breaks){
+ let confirmed='',caution='',previous=null;
+ values.forEach((value,i)=>{
+  if(!Number.isFinite(value))return;
+  const position=x(i)+' '+y(value);
+  const separated=previous&&(i!==previous.index+1||breaks?.[i]);
+  confirmed+=(previous&&!separated?'L':'M')+position+' ';
+  if(separated)caution+='M'+previous.position+' L'+position+' ';
+  previous={index:i,position};
+ });
+ return {confirmed,caution};
+}
+function chartObservationStrokes(paths,color,width=2){
+ return (paths.confirmed?'<path class="series-confirmed" d="'+paths.confirmed+'" fill="none" stroke="'+color+'" stroke-width="'+width+'" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>':'')+
+ (paths.caution?'<path class="series-caution" d="'+paths.caution+'" fill="none" stroke="'+color+'" stroke-width="'+width+'" stroke-opacity=".7" stroke-linecap="round" pointer-events="none"/>':'');
+}
+function chartCautionLegend(visible){
+ return visible?'<span class="muted" title="동일 항목의 확인된 관측값을 연결한 선이며, 중간 기간 값 또는 비교 기준은 확인되지 않았습니다.">옅은 실선: 결측·비교 주의</span>':'';
+}
 function v2Chart(labels,series,title,kind='line'){
- // Scale each explicit unit independently; time-series lines do not interpolate missing points.
+ // Scale each explicit unit independently; connect observations without filling missing periods.
  const units=[...new Set(series.map(s=>s.unit))];
  if(!series.some(s=>s.values.some(v=>v!=null&&Number.isFinite(v))))return empty('수치 미확인','');
  if(kind==='scatter'){
@@ -112,15 +134,19 @@ function v2Chart(labels,series,title,kind='line'){
  let p=[];units.forEach((u,j)=>{p.push('<text x="'+(j?w-R:L)+'" y="12" text-anchor="'+(j?'end':'start')+'">'+esc(u)+'</text>');for(const t of ticks[u]){const yy=y(t.value,u);if(!j)p.push('<line class="gridline" x1="'+L+'" x2="'+(w-R)+'" y1="'+yy+'" y2="'+yy+'"/>');p.push('<text class="axis-tick" data-axis="'+(j?'right':'left')+'" x="'+(j?w-R+8:L-8)+'" y="'+(yy+4)+'" text-anchor="'+(j?'start':'end')+'">'+t.label+'</text>')}});
  p.push(chartCategoryLabels(labels,x,w,h-15));
  const barSeries=series.filter((s,i)=>kind==='stack'||kind==='bar'&&s.unit===units[0]);
- const stacks={};
- series.forEach((s,j)=>{const color=s.color||colors[j%colors.length],isBar=barSeries.includes(s);let path='',open=false;
-  s.values.forEach((v,i)=>{if(v==null||!Number.isFinite(v)){open=false;return}const titleText=esc(s.name+' '+(s.pointLabels?.[i]||labels[i])+': '+num(v,2)+' '+s.unit);
+ const stacks={};let hasCaution=false;
+ series.forEach((s,j)=>{const color=s.color||colors[j%colors.length],isBar=barSeries.includes(s);
+  if(!isBar){
+   const paths=chartObservationPaths(s.values,x,v=>y(v,s.unit),s.breaks);
+   hasCaution=hasCaution||Boolean(paths.caution);p.push(chartObservationStrokes(paths,color));
+  }
+  s.values.forEach((v,i)=>{if(!Number.isFinite(v))return;const titleText=esc(s.name+' '+(s.pointLabels?.[i]||labels[i])+': '+num(v,2)+' '+s.unit);
    if(isBar){const k=s.unit+':'+i+':'+(v>=0?'+':'-'),base=kind==='stack'?(stacks[k]||0):0; if(kind==='stack')stacks[k]=base+v;const bw=Math.min(32,step*.76/(kind==='stack'?1:barSeries.length)),offset=kind==='stack'?0:(barSeries.indexOf(s)-(barSeries.length-1)/2)*bw;
     p.push('<rect x="'+(x(i)+offset-bw/2)+'" y="'+Math.min(y(base,s.unit),y(base+v,s.unit))+'" width="'+Math.max(1,bw-1)+'" height="'+Math.max(.5,Math.abs(y(base,s.unit)-y(base+v,s.unit)))+'" fill="'+color+'"><title>'+titleText+'</title></rect>');
-   }else{path+=(open&&!s.breaks?.[i]?'L':'M')+x(i)+' '+y(v,s.unit)+' ';open=true;p.push('<circle cx="'+x(i)+'" cy="'+y(v,s.unit)+'" r="3" fill="'+color+'"><title>'+titleText+'</title></circle>')}
-  });if(path)p.push('<path d="'+path+'" fill="none" stroke="'+color+'" stroke-width="2"/>');
+   }else{p.push('<circle cx="'+x(i)+'" cy="'+y(v,s.unit)+'" r="3" fill="'+color+'"><title>'+titleText+'</title></circle>')}
+  });
  });
- return '<svg class="chart" viewBox="0 0 '+w+' '+h+'" role="img" aria-label="'+esc(title)+'">'+p.join('')+'</svg><div class="legend">'+series.map((s,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(s.name)+' ('+esc(s.unit)+')</span>').join('')+'</div>';
+ return '<svg class="chart" viewBox="0 0 '+w+' '+h+'" role="img" aria-label="'+esc(title)+'">'+p.join('')+'</svg><div class="legend">'+series.map((s,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(s.name)+' ('+esc(s.unit)+')</span>').join('')+chartCautionLegend(hasCaution)+'</div>';
 }
 function v2Card(title,labels,series,kind='line',foot='',key=title){
  const hidden=v2State.hidden.has(key);if(hidden&&!v2State.edit)return '';

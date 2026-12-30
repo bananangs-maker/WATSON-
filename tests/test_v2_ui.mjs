@@ -499,3 +499,45 @@ test('a single scatter observation stays a dot and missing data never creates fa
  assert.match(missing,/수치 미확인/);
  assert.doesNotMatch(missing,/<circle|scatter-trajectory/);
 });
+
+test('all time-series renderers connect observed points even across a gap or unverified comparison',()=>{
+ const run=axisHarness();
+ for(const expression of [
+  "v2Chart(['2021','2022','2023','2024','2025'],[{name:'실적',unit:'억원',values:[3,null,5,0,6],breaks:[false,false,false,true,false]}],'추이','line')",
+  "chart(['2021','2022','2023','2024','2025'],[{name:'실적',values:[3,null,5,0,6],breaks:[false,false,false,true,false]}],'추이','억원','line')"
+ ]){
+  const markup=run(expression);
+  const points=[...markup.matchAll(/<circle cx="([^"]+)" cy="([^"]+)" /g)].map(([,x,y])=>x+' '+y);
+  assert.equal(points.length,4);
+  const normal=markup.match(/class="series-confirmed" d="([^"]+)"/)[1];
+  const caution=markup.match(/class="series-caution" d="([^"]+)"/)[1];
+  assert.equal(normal,'M'+points[0]+' M'+points[1]+' M'+points[2]+' L'+points[3]+' ');
+  assert.equal(caution,'M'+points[0]+' L'+points[1]+' M'+points[1]+' L'+points[2]+' ');
+  assert.match(markup,/옅은 실선: 결측·비교 주의/);
+  assert.doesNotMatch(markup,/실적 2022:|NaN|Infinity|stroke-dasharray/);
+ }
+});
+
+test('business revenue and share trend cards connect the same original classification only',()=>{
+ const makeRow=(name,value,share)=>({name,revenue:{value:value*1e8},share});
+ ctx.businessTrendFixture={business:[{key:'segment',label:'영업부문',years:[
+  {year:2021,rows:[makeRow('반도체소재',630,63),makeRow('디스플레이소재',170,17),makeRow('기타',200,20)],joined:false,total:{value:1000e8}},
+  {year:2022,rows:[makeRow('반도체소재',650,65),makeRow('디스플레이소재',150,15),makeRow('기타',200,20)],joined:false,total:{value:1000e8}},
+  {year:2023,rows:[makeRow('반도체',700,70),makeRow('디스플레이',100,10),makeRow('기타',200,20)],joined:false,total:{value:1000e8}},
+  {year:2024,rows:[makeRow('반도체',750,75),makeRow('디스플레이',120,12),makeRow('기타',130,13)],joined:false,total:{value:1000e8}},
+  {year:2025,rows:[makeRow('반도체',800,80),makeRow('디스플레이',100,10),makeRow('기타',100,10)],joined:true,total:{value:1000e8}}
+ ]}],evidence:{}};
+ js("v2State.category=''");
+ const markup=js("v2BusinessGroup(businessTrendFixture,'segment')");
+ for(const title of ['영업부문 매출액 추이','영업부문 매출액 비중 추이']){
+  const card=markup.split('<h3>'+title+'</h3>')[1].split('</section>')[0];
+  assert.match(card,/class="series-caution"/);
+  assert.match(card,/class="series-confirmed"/);
+  assert.equal((card.match(/<circle /g)||[]).length,15);
+  assert.match(card,/반도체소재 2021:/);
+  assert.match(card,/반도체소재 2022:/);
+  assert.doesNotMatch(card,/반도체소재 2023:|반도체 2022:/);
+ }
+ const bars=markup.split('<h3>영업부문 매출액 합계</h3>')[1].split('</section>')[0];
+ assert.doesNotMatch(bars,/series-caution|series-confirmed/);
+});
