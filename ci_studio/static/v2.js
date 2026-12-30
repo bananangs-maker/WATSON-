@@ -631,9 +631,10 @@ function v2ActivityRows(kind,entry){
  if(['partial','partial_or_pending','failed','unverified','interrupted'].includes(status))return [{label,text:status==='partial'||status==='partial_or_pending'?'처리 종료 · 일부 자료 미확인':'처리 상태 또는 자료 확인 필요',state:'review'}];
  const tracks=Array.isArray(entry?.progress)?entry.progress.filter(r=>r&&typeof r.label==='string').slice(0,5):[];
  if(tracks.length)return tracks.map(r=>({
+   key:kind+':'+(r.track||label),updated:r.updated||0,
    label:tracks.length>1?({financial:'재무제표',market:'거래시세',catalog:'기업 고유번호'}[r.track]||label):label,
    text:[r.period,r.label].filter(Boolean).join(' · '),
-   history:Array.isArray(r.history)?r.history.slice(-3).map(x=>[x.period,x.label].filter(Boolean).join(' · ')):[],
+   history:Array.isArray(r.history)?r.history.slice(-6).map(x=>[x.period,x.label].filter(Boolean).join(' · ')):[],
    state:/대기 중|처리 종료/.test(r.label)?'waiting':'running'
  }));
  return [{label,text:status==='starting'?'수집 요청·저장 자료 확인 중':'서버 작업 상태 확인 중',state:status==='starting'?'waiting':'running'}];

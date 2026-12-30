@@ -136,18 +136,59 @@ function filingInvestment(data) {
  const missing = investment.find(row => row.metric === 'capex')?.points.at(-1)?.value == null;
  return panel('투자와 잉여현금흐름', `<div class="panel-body">${graph}
   <p class="small muted">CAPEX는 현금흐름표에 표시된 유형·무형자산 취득 지출의 합계입니다. 취득대금 선급은 별도 행에 표시합니다. FCF는 영업현금흐름에서 CAPEX를 뺀 값입니다.</p>
-  <p class="small muted">같은 회계연도의 금액이 여러 공시에 있으면 최신 공시를 우선합니다. 표의 숫자를 누르면 사용한 공시를 확인할 수 있습니다.</p>
+  
   ${missing ? '<p class="small muted">당기 유형·무형자산 취득액이 모두 확인될 때 CAPEX와 FCF를 표시합니다.</p>' : ''}
   ${table(['항목 (금액 억원)', ...categories], rows, true)}
  </div>`);
 }
 
+// Suppress repetitive editorial boilerplate, including in cached analysis.
+ // This function is only used on generated analysis prose, never source quotes,
+ // numerical values, evidence, disclosure coverage or contract conditions.
+function compactAnalysisText(value){
+ let text=String(value??'').trim();
+ if(/^(공시 설명:|상위 원인 후보:)/.test(text))return text;
+ if(text.startsWith('추가 확인 대상:'))return '';
+ const redundant=[
+  '판매량·판가·제품 믹스·원재료 사용량·연결범위 중 발생 원인은 별도 검증해야 합니다.',
+  '원가 성장률 둔화만으로 원가 구조 개선을 판단하지 않습니다.',
+  '미가동 설비 및 사업결합이 포함될 수 있으며 투자 실패를 뜻하지 않습니다.',
+  '비율 안정과 절대 채무부담은 구분해야 합니다.',
+  '자기자본 증가를 유상증자로 간주하지 않습니다.',
+  '설비투자와 상각 증가의 인과는 별도 확인이 필요합니다.',
+  '선제 생산·수요 둔화·평가손실 가능성은 주석으로 구분해야 합니다.',
+  '회수 지연·매출 시점 변화·거래조건 변경은 구분해야 합니다.',
+  '비현금 비용과 운전자본 영향을 구분해야 합니다.',
+  '재고·채권의 현금화 가능성과 만기 집중은 별도 확인 대상입니다.',
+  '매출과 영업이익률의 방향을 함께 확인해야 합니다.',
+  '매출 변동 원인은 부문·지역·가격·물량 근거가 필요합니다.',
+  '가격·물량·재고 변동 및 연결범위 변화가 섞일 수 있어 개별 비용을 이익 변동의 단독 원인으로 단정하지 않습니다.',
+  '비용 증가·감소의 규모를 보여줍니다.',
+  '원가·인건비 등 비용 구성의 변화입니다. 매출 증가율과 비교해 수익성에 미친 영향을 검토해야 합니다.',
+  '유형자산 구성의 변화입니다. 취득·대체·처분·감가상각·환산 차이를 구분해야 하며 잔액 증가만으로 생산능력 확대를 확정할 수 없습니다.',
+  '차입·만기 구조와 관련한 변화입니다. 장부금액과 계약상 원리금 현금흐름을 구분해야 합니다.',
+  '지역별 사업 노출의 변화입니다. 고객 소재지·판매법인 소재지 집계 기준이 확인되기 전에는 최종 수요 지역으로 해석할 수 없습니다.',
+  '사업부문 구성의 변화입니다. 내부거래 제거 전후와 중단영업·부문 재분류 여부를 함께 확인해야 합니다.',
+  '채권과 회수위험 관련 변화입니다. 총액·순액·손실충당금 및 상환 여부를 구분해 확인해야 합니다.',
+  '재고 관련 변화입니다. 수량 증가·원가 상승·충당금 변동의 영향은 별도 검증이 필요합니다.',
+  '해당 주석의 금액이 변했습니다. 공시의 집계 기준과 변동 사유를 확인해야 합니다.',
+  '해당 표와 전후 설명에서 발생 원인·일회성 여부를 확인하십시오.',
+  '합계는 확인됐습니다.',
+  '분석 해석은 수치 관계에 대한 조건부 설명입니다. 원인·사업 전망을 확정하지 않습니다.',
+  '확률은 산출하지 않습니다.',
+  '반복된 상태는 확인되나 구조적 원인 여부는 별도 검증이 필요합니다.',
+  '경영 의도 및 역량은 추정하지 않습니다.',
+  '최초 공시와 정정공시를 함께 확인해야 합니다.'
+ ];
+ for(const sentence of redundant)text=text.replaceAll(sentence,'');
+ return text.replace(/\s{2,}/g,' ').trim();
+}
 function filingFindings(data, filter) {
  const matches = data.findings.filter(finding => filter === 'all' || finding.tone === filter);
  if (!matches.length) return '<p class="panel-body muted">이 조건에 해당하는 확인 사항이 없습니다.</p>';
  return matches.map(finding => `<details class="filing-finding ${esc(finding.tone)}">
   <summary><span class="finding-title">${esc(finding.title)}</span><span class="finding-fact">${esc(finding.fact)}</span></summary>
-  <div class="finding-detail"><p><b>해석</b> ${esc(finding.interpretation)}</p><p><b>추가 확인</b> ${esc(finding.follow_up)}</p>${filingProofButton('finding:' + finding.id)}</div>
+  <div class="finding-detail">${compactAnalysisText(finding.interpretation)?`<p><b>해석</b> ${esc(compactAnalysisText(finding.interpretation))}</p>`:''}${compactAnalysisText(finding.follow_up)?`<p><b>추가 확인</b> ${esc(compactAnalysisText(finding.follow_up))}</p>`:''}${filingProofButton('finding:' + finding.id)}</div>
  </details>`).join('');
 }
 
@@ -303,15 +344,15 @@ function performancePanel(data, domains=['financial','risk','business','producti
   }
  }
  const adv=p.advanced||{};
- if(financial&&adv.equity_status&&!selected.some(b=>b.label==='자기자본 변동'))blocks+='<p class="panel-body small muted">자기자본 변동 · '+esc(adv.equity_status)+'</p>';
- if(business&&adv.price_context?.length)blocks+='<details class="filing-finding"><summary>판가·원재료 가격 변화 교차 비교</summary><div class="finding-detail">'+adv.price_context.map(r=>'<h3>'+esc(r.branch)+'</h3>'+table(['연도','판가 전년비','원재료 전년비','스프레드','변동률 비'],r.points.map(x=>[x.year,change(x.sale,'%'),change(x.input,'%'),change(x.spread,'%p'),money(x.relative_ratio,'%')]),true)+'<p class="small muted">'+esc(r.limitation)+'</p>'+(r.lag_association?.length?table(['시차(년)','표본수','Pearson 상관'],r.lag_association.map(l=>[l.lag_years,l.n,num(l.correlation,3)]),true):'<p class="small muted">연속 8개 이상 정확한 관측쌍 미확보 시 시차 상관 미산출</p>')+source(r.points.flatMap(x=>x.evidence_ids))).join('')+'</div></details>';
+ 
+ if(business&&adv.price_context?.length)blocks+='<details class="filing-finding"><summary>판가·원재료 가격 변화 교차 비교</summary><div class="finding-detail">'+adv.price_context.map(r=>'<h3>'+esc(r.branch)+'</h3>'+table(['연도','판가 전년비','원재료 전년비','스프레드','변동률 비'],r.points.map(x=>[x.year,change(x.sale,'%'),change(x.input,'%'),change(x.spread,'%p'),money(x.relative_ratio,'%')]),true)+'<p class="small muted">'+esc(r.limitation)+'</p>'+(r.lag_association?.length?table(['시차(년)','표본수','Pearson 상관'],r.lag_association.map(l=>[l.lag_years,l.n,num(l.correlation,3)]),true):'')+source(r.points.flatMap(x=>x.evidence_ids))).join('')+'</div></details>';
  if(production&&adv.investment_timeline?.length){
   const labels={capex:'현금 CAPEX',cip:'건설중인자산',cip_additions:'건설중인자산 취득',cip_transfers:'건설중인자산 대체',ppe:'유형자산',pnl_da:'손익 반영 상각',ppe_turnover:'유형자산회전율',cfo:'영업활동현금흐름',revenue:'매출',roic_proxy:'ROIC 대용',fcf:'FCF'};
   const units={ppe_turnover:'배',roic_proxy:'%'};
-  blocks+='<details class="filing-finding"><summary>투자 집행 및 회수 관찰 타임라인</summary><div class="finding-detail"><p class="small muted">기업 전체 투자·생산·상각·현금의 연도별 관측. 개별 설비까지 자산 대체·가동·수익을 연결하는 동일 식별자가 없으면 회수 기간이나 프로젝트 수익률을 산출하지 않습니다.</p>'+table(['공시연도','항목','금액 / 수치','전년 증감'],adv.investment_timeline.flatMap(r=>Object.entries(r.metrics).map(([k,v])=>[r.year,esc(labels[k]||k),money(v.value,units[k]||'원'),change(v.change,units[k]==='%'?'%p':units[k]||'원')])),true)+source(adv.investment_timeline.flatMap(r=>Object.values(r.metrics).flatMap(x=>x.evidence_ids)))+
+  blocks+='<details class="filing-finding"><summary>투자 집행 및 회수 관찰 타임라인</summary><div class="finding-detail">'+table(['공시연도','항목','금액 / 수치','전년 증감'],adv.investment_timeline.flatMap(r=>Object.entries(r.metrics).map(([k,v])=>[r.year,esc(labels[k]||k),money(v.value,units[k]||'원'),change(v.change,units[k]==='%'?'%p':units[k]||'원')])),true)+source(adv.investment_timeline.flatMap(r=>Object.values(r.metrics).flatMap(x=>x.evidence_ids)))+
   table(['공시연도','투자 대상','공시 구분','금액','투자 기간'],adv.investment_timeline.flatMap(r=>r.projects.map(x=>[r.year,esc(x.title),esc(x.basis),money(x.value,x.unit),esc(x.dates.map(d=>d.join(' ')).join(' · '))])),true)+source(adv.investment_timeline.flatMap(r=>r.projects.flatMap(x=>x.evidence_ids)))+'</div></details>';
  }
- if(production&&adv.operating_costs?.length)blocks+='<details class="filing-finding"><summary>설비 관련 비용 및 고정비 근거</summary><div class="finding-detail">'+table(['비용 항목','전기','당기','변동','검증 범위'],adv.operating_costs.map(r=>[esc(r.label),money(r.previous,'원'),money(r.current,'원'),change(r.change,'원'),esc(r.classification)]),true)+'<p class="small muted">비용 합계가 손익과 대조된 공시. 회사 전체 지출을 개별 설비의 고정비 또는 원가로 간주하지 않습니다.</p>'+source(adv.operating_costs.flatMap(r=>r.evidence_ids))+'</div></details>';
+ if(production&&adv.operating_costs?.length)blocks+='<details class="filing-finding"><summary>설비 관련 비용 및 고정비 근거</summary><div class="finding-detail">'+table(['비용 항목','전기','당기','변동','검증 범위'],adv.operating_costs.map(r=>[esc(r.label),money(r.previous,'원'),money(r.current,'원'),change(r.change,'원'),esc(r.classification)]),true)+''+source(adv.operating_costs.flatMap(r=>r.evidence_ids))+'</div></details>';
  blocks+=performanceAssumptions(p,financial,risk);
  if(financial&&adv.wacc_inputs&&Object.keys(adv.wacc_inputs).length){
    const names={tax:'유효세율 대용',debt:'부채 장부가치',debtRate:'이자/평균부채 대용',equity:'시가총액',beta:'36개월 가격 베타',rf:'국고채 3년 월평균'};
@@ -319,11 +360,11 @@ function performancePanel(data, domains=['financial','risk','business','producti
  }
 
  if(production&&p.production_changes?.length)blocks+='<details class="filing-finding"><summary>생산·가동률 동기간 변화</summary><div class="finding-detail">'+table(['동일 분류','항목','전기','당기','증감','기준'],p.production_changes.map(r=>[esc(r.label),esc(r.metric),num(r.previous,2)+' '+esc(r.unit),num(r.current,2)+' '+esc(r.unit),change(r.change,r.unit==='%'?'%p':r.unit),esc(r.scope+' · '+r.basis)]),true)+source(p.production_changes.flatMap(r=>r.evidence_ids))+'</div></details>';
- const hs=(p.hypotheses||[]).filter(h=>financial||risk&&/자금조달/.test(h.title)||production&&/상각|설비|회수/.test(h.title)||business&&/전가|산업|원가/.test(h.title));
- if(hs.length)blocks+='<div class="panel-body"><h3>가설 검증 및 반증</h3>'+hs.map(h=>'<details class="filing-finding"><summary><span class="finding-title">'+esc(h.title)+'</span>'+badge(h.status,h.status==='근거 부족'?'amber':'')+'</summary><div class="finding-detail"><p>'+esc(h.reason)+'</p><p class="small muted">다음 검증 · '+esc(h.next_step)+'</p>'+source(h.evidence_ids)+'</div></details>').join('')+'</div>';
+ const hs=(p.hypotheses||[]).filter(h=>['확인','부분 확인','반증'].includes(h.status)&&h.evidence_ids?.some(id=>ev[id])&&compactAnalysisText(h.reason)&&(financial||risk&&/자금조달/.test(h.title)||production&&/상각|설비|회수/.test(h.title)||business&&/전가|산업|원가/.test(h.title)));
+ if(hs.length)blocks+='<div class="panel-body"><h3>가설 검증 및 반증</h3>'+hs.map(h=>'<details class="filing-finding"><summary><span class="finding-title">'+esc(h.title)+'</span>'+badge(h.status,h.status==='근거 부족'?'amber':'')+'</summary><div class="finding-detail"><p>'+esc(compactAnalysisText(h.reason))+'</p>'+source(h.evidence_ids)+'</div></details>').join('')+'</div>';
  if(!blocks&&p.bank&&!financial)return '';
- if(p.gaps?.length)blocks+='<details class="filing-finding"><summary>데이터 확보 한계 및 미확인 사항</summary><div class="finding-detail">'+p.gaps.map(g=>'<p class="small muted">'+esc(g)+'</p>').join('')+'</div></details>';
- return blocks?panel('재무성과 요인분해 · 교차 검증','<p class="panel-body small muted">확인된 수치와 회계적으로 산출한 기여도 · 사업 원인 가설은 별도 표시 · '+esc(p.scope||data.scope||'')+' · 기준일 '+esc(p.as_of||data.as_of||'')+'</p>'+blocks):'';
+ if(blocks&&p.gaps?.length)blocks+='<details class="filing-finding"><summary>근거·기준</summary><div class="finding-detail">'+p.gaps.map(compactAnalysisText).filter(Boolean).map(g=>'<p class="small muted">'+esc(g)+'</p>').join('')+'</div></details>';
+ return blocks?panel('재무성과 요인분해 · 교차 검증','<p class="panel-body small muted">'+esc(p.scope||data.scope||'')+' · 기준일 '+esc(p.as_of||data.as_of||'')+'</p>'+blocks):'';
 }
 
 function filingCore(data) {
@@ -337,7 +378,7 @@ function filingCore(data) {
   <div id="filing-trend-options">${filingTrendOptions(data, 'index')}</div>
  </div>`);
  const coverage = `<details class="panel filing-note"><summary><span class="finding-title">자료 범위와 추가 확인</span><span class="small muted">재무제표 계정 ${data.coverage.statements}개 · 주석 ${data.coverage.notes}개 · 추출 금액 열 ${data.coverage.tables}개</span></summary>
-  <div class="panel-body">${[...data.gaps, ...data.checks, ...data.limits].map(line => `<p class="small">${esc(line)}</p>`).join('')}</div>
+  <div class="panel-body">${[...data.gaps, ...data.checks, ...data.limits].map(compactAnalysisText).filter(Boolean).map(line => `<p class="small">${esc(line)}</p>`).join('')}</div>
  </details>`;
  const narrative = data.narratives.length ? panel('함께 확인할 공시 문장', data.narratives.slice(0, 5).map(note =>
   `<details class="filing-finding"><summary><span class="finding-title">${esc(note.title)}</span></summary><div class="finding-detail"><p>${esc(note.excerpt)}</p><p class="small muted">${esc(note.status)}</p>${sourceBtn(note.document_id)}</div></details>`).join('')) : '';
@@ -629,55 +670,60 @@ function filingCommercial(data){
 function deepPanel(data,domains=['financial'],refresh=false,analysis=null){
  if(data?.status==='unverified')return panel('심층 원인 분석',empty(esc(data.message||'심층 근거 미확인'),'','<button data-v2="retry">다시 확인</button>'));
  if(!data?.cases)return '';
- const stages=[['phenomenon','핵심 현상'],['direct_causes','직접 원인·설명'],['root_causes','근본 원인'],['relationships','인과관계'],['structural','구조적 판단'],['impacts','파급효과'],['prospects','향후 변수'],['gaps','추가 탐색']];
+ const stages=[['phenomenon','핵심 현상'],['direct_causes','직접 원인·설명'],['root_causes','근본 원인'],['relationships','인과관계'],['structural','구조적 판단'],['impacts','파급효과'],['prospects','향후 변수'],['gaps','상충 근거']];
+ const confirmed=items=>(items||[]).filter(i=>['확인된 사실 및 원인','합리적 추론'].includes(i.classification)&&(i.sources||[]).length&&compactAnalysisText(i.text));
  const cases=domains.map(k=>data.cases[k]).filter(Boolean);if(!cases.length)return '';
  const cards=cases.map(c=>{
   const sources=new Map(),sourceKey=s=>s.document_id+'|'+s.locator;
-  for(const [k] of stages)for(const item of c[k]||[])for(const s of item.sources||[])if(!sources.has(sourceKey(s)))sources.set(sourceKey(s),{...s,index:sources.size+1});
-  const blocks=stages.filter(([k])=>c[k]?.length).map(([k,label])=>'<section class="deep-stage"><h4>'+esc(label)+'</h4>'+c[k].map(item=>{
+  for(const [k] of stages)for(const item of confirmed(c[k]))for(const s of item.sources||[])if(!sources.has(sourceKey(s)))sources.set(sourceKey(s),{...s,index:sources.size+1});
+  const blocks=stages.filter(([k])=>confirmed(c[k]).length).map(([k,label])=>'<section class="deep-stage"><h4>'+esc(label)+'</h4>'+confirmed(c[k]).map(item=>{
    const ids=(item.sources||[]).map(s=>sources.get(sourceKey(s))?.index).filter(Boolean);
    const tone=item.classification==='확인된 사실 및 원인'?'green':item.classification==='합리적 추론'?'amber':'';
-   return '<div class="deep-claim">'+badge(item.classification,tone)+'<p>'+esc(item.text)+(ids.length?' <small class="muted">['+ids.join(', ')+']</small>':'')+'</p></div>';
+   return '<div class="deep-claim">'+badge(item.classification,tone)+'<p>'+esc(compactAnalysisText(item.text))+(ids.length?' <small class="muted">['+ids.join(', ')+']</small>':'')+'</p></div>';
   }).join('')+'</section>').join('');
   const proof=sources.size?'<details class="deep-proof"><summary>근거 자료 · '+sources.size+'개 항목</summary>'+[...sources.values()].map(s=>'<article><strong>['+s.index+'] '+esc(s.title)+'</strong><small>공개 '+esc(s.published_on)+' · '+esc(s.locator)+'</small>'+sourceBtn(s.document_id)+'</article>').join('')+'</details>':'';
-  const confirmed=items=>(items||[]).filter(i=>i.classification!=='미확인 사항'&&(i.sources||[]).length);
-  const line=i=>{const ids=(i.sources||[]).map(s=>sources.get(sourceKey(s))?.index).filter(Boolean);return '<p>'+(i.classification==='합리적 추론'?'<span class="small muted">추론 · </span>':'')+esc(i.text)+(ids.length?' <small class="muted">['+ids.join(', ')+']</small>':'')+'</p>'};
+  const line=i=>{if(!compactAnalysisText(i.text))return '';const ids=(i.sources||[]).map(s=>sources.get(sourceKey(s))?.index).filter(Boolean);return '<p>'+(i.classification==='합리적 추론'?'<span class="small muted">추론 · </span>':'')+esc(compactAnalysisText(i.text))+(ids.length?' <small class="muted">['+ids.join(', ')+']</small>':'')+'</p>'};
   const isFinancial=c.domain==='financial';
   const raw=analysis?.profit_bridge;
   const b=isFinancial&&raw?.effects?.length&&Number.isFinite(raw.change)&&Number.isFinite(raw.previous)&&Number.isFinite(raw.current)&&Math.abs(raw.effects.reduce((a,e)=>a+e.amount,0)-raw.change)<=1?raw:null;
   const format=v=>num(v/1e8,2)+'억원';
   const signed=v=>(v>0?'+':'')+format(v);
   const lead=b?'<div class="deep-kpi"><span>영업이익 '+(b.change<0?'감소':b.change>0?'증가':'유지')+'</span><strong>'+esc(signed(b.change))+'</strong><small>'+esc(format(b.previous))+' → '+esc(format(b.current))+'</small></div>':
-   (confirmed(c.phenomenon).length?line(confirmed(c.phenomenon)[0]):'<p class="muted">선택 기간의 검증된 비교 수치가 부족합니다.</p>');
+   (confirmed(c.phenomenon).length?line(confirmed(c.phenomenon)[0]):'');
   const effects=b?[...b.effects].sort((a,z)=>Math.abs(z.amount)-Math.abs(a.amount)):[];
   const scale=Math.max(1,...effects.map(e=>Math.abs(e.amount)));
   const rows=effects.map(e=>'<div class="deep-driver"><span>'+esc(e.label)+'</span><span class="deep-driver-track" aria-hidden="true"><i class="'+(e.amount<0?'adverse':'favorable')+'" style="width:'+Math.min(100,Math.abs(e.amount)/scale*100)+'%"></i></span><strong>'+esc(signed(e.amount))+'</strong></div>').join('');
   const margin=isFinancial?(analysis?.performance?.bridges||[]).find(x=>x.label==='영업이익률'&&x.reconciles&&Number.isFinite(x.change)&&x.effects?.length):null;
   const pp=v=>(v>0?'+':'')+num(v,2)+'%p';
   const marginText=margin?'<div class="deep-margin"><strong>영업이익률 '+esc(pp(margin.change))+'</strong><small>'+margin.effects.map(e=>esc(e.label)+' '+esc(pp(e.amount))).join(' · ')+'</small></div>':'';
-  const quantified=b||margin?'<section class="deep-focus"><h4>얼마나 영향을 주었는가</h4>'+rows+marginText+'<small class="muted">'+esc(b?.method||margin?.method||'')+' · 증감 합계 일치. 회계적 기여분이며 사업적 원인과는 구분합니다.</small></section>':'';
+  const quantified=b||margin?'<section class="deep-focus"><h4>변동 기여도</h4>'+rows+marginText+'<small class="muted">'+esc(b?.method||margin?.method||'')+' · 증감 합계 일치 · 회계적 기여분</small></section>':'';
 
   const priority=i=>(/경영진이 밝힌 원인|매출·손익구조 변동 주요원인/.test(i.text)?4:0)+(isFinancial&&/영업이익|영업손익|손익구조/.test(i.text)?2:0);
   const opLines=confirmed(c.direct_causes).filter(i=>!i.text.includes('회계적 기여분')).sort((a,z)=>priority(z)-priority(a));
-  const causes=[...opLines,...confirmed(c.root_causes)].slice(0,3);
-  const root=causes.length?causes.map(line).join(''):'<p class="muted">공시로 입증된 사업적 원인은 아직 확인하지 못했습니다.</p>';
-  const hypotheses=isFinancial?(analysis?.performance?.hypotheses||[]).filter(h=>['확인','부분 확인','반증'].includes(h.status)&&h.evidence_ids?.length).slice(0,3):[];
-  const validation=hypotheses.length?'<section class="deep-focus"><h4>검증된 가설과 반증</h4>'+hypotheses.map(h=>'<div class="deep-hypothesis"><strong>'+esc(h.title)+'</strong>'+badge(h.status,h.status==='반증'?'':'amber')+'<p>'+esc(h.reason)+'</p></div>').join('')+'</section>':'';
-  const next=[...confirmed(c.prospects),...confirmed(c.impacts)].slice(0,2);
-  const missing=(c.gaps||[]).slice(0,2);
-  const action=hypotheses.filter(h=>h.status!=='반증'&&h.next_step).map(h=>h.next_step).slice(0,2);
-  const watch=next.length||action.length||missing.length?next.map(line).join('')+action.map(t=>'<p>'+esc(t)+'</p>').join('')+missing.map(line).join(''):'<p class="muted">추가 공시 확인 전 구조적 원인과 회복 조건을 확정하지 않습니다.</p>';
-  const refs=(b||margin)?[...new Set([...(b?.total_evidence_ids||[]),...effects.flatMap(e=>e.evidence_ids||[]),...(margin?.evidence_ids||[])])].filter(id=>analysis?.evidence?.[id]):[];
+  const unique=items=>[...new Map(items.map(i=>[compactAnalysisText(i.text),i])).values()];
+  const causes=unique([...opLines,...confirmed(c.root_causes)]).slice(0,3);
+  const root=causes.map(line).join('');
+  const hypotheses=isFinancial?(analysis?.performance?.hypotheses||[]).filter(h=>['확인','부분 확인','반증'].includes(h.status)&&h.evidence_ids?.length&&compactAnalysisText(h.reason)).slice(0,3):[];
+  const validation=hypotheses.length?'<section class="deep-focus deep-validated"><h4>교차 검증 결과</h4><div class="deep-hypothesis-grid">'+hypotheses.map(h=>'<div class="deep-hypothesis"><strong>'+esc(h.title)+'</strong>'+badge(h.status,h.status==='반증'?'':'amber')+'<p>'+esc(compactAnalysisText(h.reason))+'</p></div>').join('')+'</div></section>':'';
+  const next=unique([...confirmed(c.impacts),...confirmed(c.prospects),...confirmed(c.structural)]).slice(0,3);
+  const watch=next.map(line).join('');
+  const refs=[...new Set([...(b?.total_evidence_ids||[]),...effects.flatMap(e=>e.evidence_ids||[]),...(margin?.evidence_ids||[]),...hypotheses.flatMap(h=>h.evidence_ids||[])])].filter(id=>analysis?.evidence?.[id]);
   const numericProof=refs.length?'<details class="deep-proof"><summary>정량 근거 및 산식 · '+refs.length+'개</summary>'+table(['항목','기간','원문 수치','원문 위치','접수번호','출처'],filingEvidenceRows(refs,analysis.evidence),true)+'</details>':'';
-  return '<article class="deep-case"><h3>'+esc(c.title)+'</h3><section class="deep-focus deep-headline"><h4>무엇이 변화했는가</h4>'+lead+'</section>'+quantified+'<section class="deep-focus"><h4>왜 변화했는가</h4>'+root+'</section>'+validation+'<section class="deep-focus"><h4>다음 확인 사항</h4>'+watch+'</section>'+numericProof+'<details class="deep-proof deep-details"><summary>전체 분석 과정 및 근거</summary><div class="deep-stages">'+blocks+'</div>'+proof+'</details></article>';
+  if(!lead&&!quantified&&!root&&!validation&&!watch&&!blocks)return '';
+  const highlights=(lead?'<section class="deep-focus deep-headline"><h4>핵심 변화</h4>'+lead+'</section>':'')+quantified;
+  return '<article class="deep-case"><h3>'+esc(c.title)+'</h3>'+
+    (highlights?'<div class="deep-result-overview '+(lead&&quantified?'deep-has-bridge':'')+'">'+highlights+'</div>':'')+
+    (root?'<section class="deep-focus deep-cause-result"><h4>원인 및 근거</h4>'+root+'</section>':'')+validation+
+    (watch?'<section class="deep-focus"><h4>파급효과·회복 변수</h4>'+watch+'</section>':'')+numericProof+
+    (blocks||proof?'<details class="deep-proof deep-details"><summary>세부 검증 결과 및 근거</summary><div class="deep-stages">'+blocks+'</div>'+proof+'</details>':'')+'</article>';
  }).join('');
  const timeline=(data.timeline||[]).length?'<details class="deep-proof"><summary>공시 사건·계약 변경 타임라인</summary><div class="ui-timeline">'+data.timeline.slice(-60).map(t=>'<article><time>'+esc(t.occurred_at||t.published_on)+'</time><div><small>공개 '+esc(t.published_on)+(t.occurred_at?' · 사건일 확인':' · 사건일 별도 미확인')+'</small><p>'+esc(t.text)+'</p>'+[...new Set((t.sources||[]).map(s=>s.document_id))].map(sourceBtn).join(' ')+'</div></article>').join('')+'</div></details>':'';
  const relevantPaths=(data.causal_paths||[]).filter(path=>cases.some(c=>(c.relationships||[]).some(r=>r.text.includes(path.nodes.join(' → ')))));
  const paths=relevantPaths.length?'<details class="deep-proof"><summary>복수 문서 원인 경로 · '+relevantPaths.length+'개</summary>'+relevantPaths.map(p=>'<article><strong>'+esc(p.nodes.join(' → '))+'</strong>'+p.steps.map((step,i)=>'<p><small>'+esc(i+1)+'. </small>'+esc(step.text)+' '+(step.sources||[]).map(s=>sourceBtn(s.document_id)).join(' ')+'</p>').join('')+'</article>').join('')+'</details>':'';
  const references=(data.supplemental_sources||[]);
  const additional=references.length?'<details class="deep-proof"><summary>추가 탐색 자료 · '+references.length+'건</summary>'+references.map(s=>'<article><strong>'+esc(s.title)+'</strong><small>'+esc(s.published_on)+' · '+esc(s.category)+' · '+esc(s.source_kind)+'</small><p>'+esc(s.summary||'')+'</p>'+sourceBtn(s.document_id)+'</article>').join('')+'</details>':'';
- const content=panel('심층 원인 분석','<div class="panel-body deep-analysis"><small class="muted">공개 기준일 '+esc(data.as_of)+' · '+(data.scope==='OFS'?'별도·공시 법인':'연결')+(data.year?' · '+esc(data.year)+'년':'')+'</small>'+cards+paths+timeline+additional+'<p class="small muted">'+esc(data.method||'')+'</p>'+(refresh&&!state.demo&&data.discovery_needed?'<p data-deep-search-status class="small muted" role="status"></p>':'')+'</div>',refresh&&!state.demo?'<button data-v2="deep-refresh">관련 공시 추가 확인</button>':'');
- return refresh&&!state.demo&&data.version===2&&data.discovery_needed?'<div data-deep-auto="'+esc(domains.join(','))+'" data-deep-year="'+esc(data.year)+'" data-deep-quarter="'+esc(data.quarter)+'" data-deep-scope="'+esc(data.scope)+'">'+content+'</div>':content;
+ const content=cards||paths||timeline?panel('심층 원인 분석','<div class="panel-body deep-analysis"><small class="muted">공개 기준일 '+esc(data.as_of)+' · '+(data.scope==='OFS'?'별도·공시 법인':'연결')+(data.year?' · '+esc(data.year)+'년':'')+'</small>'+cards+paths+timeline+additional+(refresh&&!state.demo&&data.discovery_needed?'<p data-deep-search-status class="small muted" role="status"></p>':'')+'</div>',refresh&&!state.demo?'<button data-v2="deep-refresh">자료 갱신</button>':''):'';
+ return refresh&&!state.demo&&data.version===2&&data.discovery_needed?'<div data-deep-auto="'+esc(domains.join(','))+'" data-deep-year="'+esc(data.year)+'" data-deep-quarter="'+esc(data.quarter)+'" data-deep-scope="'+esc(data.scope)+'"'+(content?'':' hidden')+'>'+content+'</div>':content;
 }
 // The optional layer must not hold the page's loading overlay open. The
 // ordinary financial/technology/production results render first.
@@ -693,7 +739,7 @@ function deepHydrate(main,token){
   for(const slot of slots)if(main.contains(slot)){
    const domains=slot.dataset.deepDomains.split(',');
    const html=deepPanel(data.deep_analysis,domains,true,data)+performancePanel(data,domains);
-   if(html){slot.outerHTML=html}else slot.innerHTML='<div class="panel-header"><h2>심층 원인 분석</h2></div>'+empty('심층 근거 미확인','','<button data-v2="deep-refresh">관련 공시 추가 확인</button>');
+   if(html){slot.outerHTML=html}else slot.remove();
   }
   if(typeof uiEvidenceSetup==='function')uiEvidenceSetup(main);
   deepAutoSources(main,token);

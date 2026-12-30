@@ -50,9 +50,9 @@ class GeneralizedDisclosureTests(unittest.TestCase):
 
     def test_progress_trace_is_bounded_and_not_repeated(self):
         with job_progress.track(293):
-            for i in range(7):job_progress.step('business',f'stage {i}',period='2025')
-            job_progress.step('business','stage 6',period='2025')
+            for i in range(10):job_progress.step('business',f'stage {i}',period='2025')
+            job_progress.step('business','stage 9',period='2025')
             actual=job_progress.snapshot(293)[0]
-            self.assertEqual(actual['label'],'stage 6')
-            self.assertEqual([r['label'] for r in actual['history']],['stage 3','stage 4','stage 5'])
+            self.assertEqual(actual['label'],'stage 9')
+            self.assertEqual([r['label'] for r in actual['history']],['stage 3','stage 4','stage 5','stage 6','stage 7','stage 8'])
         self.assertEqual(job_progress.snapshot(293),[])

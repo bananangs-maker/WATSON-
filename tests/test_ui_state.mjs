@@ -4,12 +4,12 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
 class Element {
-  constructor(){this.hidden=false;this.open=false;this.dataset={};this.attrs={};this.events={};this.children=[];this.textContent='';this.span={textContent:''}}
+  constructor(){this.hidden=false;this.open=false;this.dataset={};this.attrs={};this.events={};this.children=[];this.scrollTop=0;this.textContent='';this.span={textContent:''}}
   setAttribute(k,v){this.attrs[k]=v}
   removeAttribute(k){delete this.attrs[k];if(k==='value')delete this.value}
   addEventListener(k,v){this.events[k]=v}
   querySelector(selector){return selector==='ul'?this.list:this.span}
-  replaceChildren(){this.children=[]}
+  replaceChildren(...nodes){this.children=nodes;for(const n of nodes)n.parent=this}
   append(...nodes){this.children.push(...nodes)}
   showModal(){this.open=true}
   close(){this.open=false}
@@ -217,4 +217,31 @@ test('live activity synchronizes inline and popup, stays minimized, and clears o
  assert.equal(inline.hidden,true);assert.equal(el('analysis-progress').open,false);assert.equal(el('progress-resume').hidden,true);
  p.update(id,{activity:[{label:'old',text:'late'}]});
  assert.equal(el('analysis-progress').open,false);assert.equal(inline.hidden,true);
+});
+
+test('activity follows changed offscreen rows both down and up, never on identical polls',()=>{
+ const {p}=progressHarness(),container=new Element(),list=new Element();container.list=list;
+ const scrolls=[];
+ list.getBoundingClientRect=()=>({top:100,bottom:220,height:120});
+ list.scrollTo=opts=>{scrolls.push(opts);list.scrollTop=opts.top};
+ const replace=list.replaceChildren.bind(list);
+ list.replaceChildren=(...nodes)=>{
+  replace(...nodes);
+  for(const [i,n] of nodes.entries())n.getBoundingClientRect=()=>({top:100+i*64-list.scrollTop,bottom:164+i*64-list.scrollTop,height:64});
+ };
+ const rows=Array.from({length:6},(_,i)=>({key:'task'+i,label:'자료 '+i,text:'저장 확인',state:'waiting'}));
+ p.paintActivity(container,rows);list.scrollTop=0;scrolls.length=0;
+ const first=list.children[0],last=list.children[5];
+ const lower=rows.map((r,i)=>i===5?{...r,text:'원문 파싱',state:'running',updated:5}:r);
+ p.paintActivity(container,lower);
+ assert.equal(scrolls.length,1);assert.ok(scrolls[0].top>200);assert.equal(list.children[0],first);assert.notEqual(list.children[5],last);
+ assert.equal(list.children[5].dataset.activityChanged,'true');
+ p.paintActivity(container,lower);
+ assert.equal(scrolls.length,1);
+ const upper=lower.map((r,i)=>i===0?{...r,text:'공시 검증',state:'running',updated:6}:r);
+ p.paintActivity(container,upper);
+ assert.equal(scrolls.length,2);assert.equal(scrolls[1].top,0);
+ assert.equal(list.children[5].dataset.activityChanged,'false');
+ p.paintActivity(container,[]);assert.equal(container.hidden,true);
+ assert.equal(list.children.length,0);assert.equal(scrolls.length,2);
 });

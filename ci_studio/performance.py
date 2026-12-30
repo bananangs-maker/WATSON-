@@ -636,14 +636,14 @@ def build(result,fin,notes_by_year,statements_by_year,business_by_year,docs,evid
         da=change('pnl_da');eb=change('performance_ebitda');opd=change('operating_profit')
         if valid(da,eb,opd) and opd<0:
             hypothesis('감가·무형상각 부담 증가','부분 확인' if da>0 else '반증',
-                       ('상각 증가분만큼 영업이익에 불리하게 작용했습니다. EBITDA도 감소하여 상각만으로 감소를 설명할 수 없습니다.' if da>0 and eb<0 else '상각비 증감과 EBITDA 증감을 함께 대조했습니다. 설비투자와 상각 증가의 인과는 별도 확인이 필요합니다.'),
+                       ('상각 증가분만큼 영업이익에 불리하게 작용했습니다. EBITDA도 감소하여 상각만으로 감소를 설명할 수 없습니다.' if da>0 and eb<0 else '상각비 증감과 EBITDA 증감을 함께 대조했습니다.'),
                        ('pnl_da','performance_ebitda','operating_profit'),next_step='신규 설비 가동일 및 유형자산 변동표 확인')
         else:hypothesis('감가·무형상각 부담 증가','근거 부족','손익 반영 상각비의 동일 범위 비교 또는 영업이익 하락이 확인되지 않았습니다.',('operating_profit','pnl_da'))
         if valid(change('gross_margin'),change('cost_ratio')) and change('gross_margin')<0:
-            hypothesis('제조·판매 단계 원가 부담','부분 확인','매출원가율이 상승했습니다. 판매량·판가·제품 믹스·원재료 사용량·연결범위 중 발생 원인은 별도 검증해야 합니다.',('revenue','cogs','gross_margin'),next_step='성격별 비용 및 제품별 투입량 대조')
+            hypothesis('제조·판매 단계 원가 부담','부분 확인','매출원가율이 상승했습니다.',('revenue','cogs','gross_margin'),next_step='성격별 비용 및 제품별 투입량 대조')
         cap=change('capex');turn=change('asset_turnover_perf')
         if valid(cap,turn) and cap>0 and turn<0:
-            hypothesis('투자 회수 지연 가능성','부분 확인','CAPEX가 늘고 평균자산회전율이 하락했습니다. 미가동 설비 및 사업결합이 포함될 수 있으며 투자 실패를 뜻하지 않습니다.',('capex','asset_turnover_perf','ppe'),next_step='건설중인자산 → 본계정 대체 → 가동률 → 매출 확인')
+            hypothesis('투자 회수 지연 가능성','부분 확인','CAPEX가 늘고 평균자산회전율이 하락했습니다.',('capex','asset_turnover_perf','ppe'),next_step='건설중인자산 → 본계정 대체 → 가동률 → 매출 확인')
         else:hypothesis('투자 회수 지연 가능성','근거 부족','투자 확대와 자산회전율 하락의 조합이 확인되지 않았습니다.',('capex','asset_turnover_perf'))
         negative=[r for r in prices if r['spread'] is not None and r['spread']<0 and r['input']['value']>0]
         hypothesis('원재료 가격 전가 지연','부분 확인' if negative else '근거 부족',
@@ -655,13 +655,13 @@ def build(result,fin,notes_by_year,statements_by_year,business_by_year,docs,evid
         for title,reason in [('설비 운영비 부담','전력·수선·운영 인건비의 설비별 분리와 수량 비교가 필요합니다.'),('전방산업 침체','동일 기간·제품별 산업 수요와 기업 실적의 대응 관계 필요.'),('산업 호황과 기업 고유 요인','산업 지표 및 비교기업 믹스·회계정책 비교 필요.')]:
             hypothesis(title,'근거 부족',reason,())
     if not bank and valid(prev('leverage'),val('leverage'),change('debt')) and prev('leverage')>0 and abs(val('leverage')/prev('leverage')-1)<=.05 and change('debt')>0:
-        hypothesis('레버리지 유지에도 차입 부담 증가','확인','평균자산/평균자본 비율의 상대 변화가 5% 이내이지만 총이자부부채는 증가했습니다. 비율 안정과 절대 채무부담은 구분해야 합니다.',('leverage','debt','avg_assets','avg_equity'),next_step='이자비용·순차입금·현금흐름 및 만기 구조 확인')
+        hypothesis('레버리지 유지에도 차입 부담 증가','확인','평균자산/평균자본 비율의 상대 변화가 5% 이내이지만 총이자부부채는 증가했습니다.',('leverage','debt','avg_assets','avg_equity'),next_step='이자비용·순차입금·현금흐름 및 만기 구조 확인')
     if not bank and valid(val('cogs_growth'),val('revenue_growth'),change('cost_ratio')) and val('cogs_growth')>val('revenue_growth') and change('cost_ratio')>0:
-        hypothesis('비용 성장률과 비용률 괴리','확인','매출원가 증가율이 매출 증가율을 상회하여 매출원가율이 상승했습니다. 원가 성장률 둔화만으로 원가 구조 개선을 판단하지 않습니다.',('cogs_growth','revenue_growth','cost_ratio'),next_step='제품 믹스·가격·수량·비용 주석 추가 검증')
+        hypothesis('비용 성장률과 비용률 괴리','확인','매출원가 증가율이 매출 증가율을 상회하여 매출원가율이 상승했습니다.',('cogs_growth','revenue_growth','cost_ratio'),next_step='제품 믹스·가격·수량·비용 주석 추가 검증')
     eq=change('equity');roe=change('roe')
     if valid(eq,roe) and eq>0 and roe<0:
         issue=extras[y].get('cff:유상증자')
-        hypothesis('자기자본 확대와 ROE 희석','부분 확인','자기자본 증가와 ROE 하락이 동반됩니다. '+('유상증자 현금 유입은 공시됩니다.' if issue and issue['value']>0 else '자기자본 증가를 유상증자로 간주하지 않습니다.'),('equity','net_income','avg_equity'),issue['evidence_ids'] if issue else [],next_step='자본변동표의 이익잉여금·증자·배당·기타포괄손익 대조')
+        hypothesis('자기자본 확대와 ROE 희석','부분 확인','자기자본 증가와 ROE 하락이 동반됩니다.'+(' 유상증자 현금 유입 확인.' if issue and issue['value']>0 else ''),('equity','net_income','avg_equity'),issue['evidence_ids'] if issue else [],next_step='자본변동표의 이익잉여금·증자·배당·기타포괄손익 대조')
     metrics={'revenue':'매출','cogs':'매출원가','sga':'판관비','gross':'매출총이익','operating_profit':'영업이익','operating_margin':'영업이익률','cost_ratio':'매출원가율','sga_ratio':'판관비율','pnl_da':'손익 반영 상각','performance_ebitda':'EBITDA(손익 기준)','performance_ebitda_margin':'EBITDA Margin','da_ratio':'상각 부담률','capex':'현금 CAPEX','capex_ratio':'CAPEX/매출','capex_ocf':'CAPEX/OCF','capex_ebitda':'CAPEX/EBITDA','capex_da':'CAPEX/상각','ocf_capex_coverage':'OCF/CAPEX','cfo':'OCF','cfi':'투자현금흐름','cff':'재무현금흐름','fcf':'FCF','ppe':'유형자산','asset_turnover_perf':'총자산회전율','ppe_turnover':'유형자산회전율','gpa':'GP/A(평균)','op_assets':'영업이익/평균자산','ebitda_assets':'EBITDA/평균자산','roe':'ROE','roa':'ROA','nopat':'NOPAT(공시 유효세율 대용)','roic_proxy':'ROIC(대용)','invested_capital_proxy':'평균투하자본(대용)','ic_turnover':'투하자본회전율','leverage':'재무레버리지','debt':'총이자부부채','net_debt':'순차입금','net_debt_ebitda_verified':'순차입금/EBITDA','debt_ocf':'총차입금/OCF','interest_coverage':'이자보상배율','financial_cost':'금융비용','interest':'이자비용'}
     percent={'operating_margin','cost_ratio','sga_ratio','performance_ebitda_margin','da_ratio','capex_ratio','gpa','op_assets','ebitda_assets','roe','roa','roic_proxy'}
     times={'capex_ocf','capex_ebitda','capex_da','ocf_capex_coverage','asset_turnover_perf','ppe_turnover','ic_turnover','leverage','net_debt_ebitda_verified','debt_ocf','interest_coverage'}

@@ -6,6 +6,7 @@ tracks are isolated; no API calls, database writes or background timers.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
+from time import monotonic
 
 _lock = Lock()
 _active = {}
@@ -40,12 +41,12 @@ def step(track_name, label, *, period=None, replace=False):
             activity.clear()
         if track_name != 'operation':
             activity.pop('operation', None)
-        row = {'track': track_name, 'label': label,
+        row = {'track': track_name, 'label': label, 'updated': monotonic(),
                **({'period': str(period)} if period is not None else {})}
         old=activity.get(track_name)
         if old and (old['label'],old.get('period'))==(row['label'],row.get('period')):return
         if old:
-            row['history']=[*old.get('history',[]),{key:old[key] for key in ('label','period') if key in old}][-3:]
+            row['history']=[*old.get('history',[]),{key:old[key] for key in ('label','period') if key in old}][-6:]
         activity[track_name]=row
 
 def detail(label, *, period=None, tracks=('financial','business','narrative','deep','market','production','debt')):

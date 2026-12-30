@@ -6,7 +6,29 @@
   const el=id=>document.getElementById(id);
   const newest=list=>list.at(-1);
   function current(){if(foregroundBlocked)return;return newest([...tasks.values()].filter(t=>t.shown&&!t.minimized))}
-  // Keep activity rows observational. No timer advances the stage list.
+  // Scroll only the activity list, not the page or the outer dialog. Follow a
+  // real changed stage in either direction, with no movement on identical polls.
+  function followActivity(list,target,container,signature){
+    if(!target)return;
+    const follow=()=>{
+      if(container.activitySignature!==signature||container.hidden)return;
+      const viewport=list.getBoundingClientRect?.(),row=target.getBoundingClientRect?.();
+      if(!viewport||!row||viewport.height<=0)return;
+      const inset=8,top=viewport.top+inset,bottom=viewport.bottom-inset;
+      let delta=0;
+      if(row.top<top)delta=row.top-top;
+      else if(row.bottom>bottom)delta=row.height>bottom-top?row.top-top:row.bottom-bottom;
+      if(Math.abs(delta)<1)return;
+      const destination=Math.max(0,list.scrollTop+delta);
+      const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      if(list.scrollTo)list.scrollTo({top:destination,behavior:reduced?'auto':'smooth'});
+      else list.scrollTop=destination;
+    };
+    // Layout is measured after the dialog has opened and rows have been painted.
+    if(typeof requestAnimationFrame==='function')requestAnimationFrame(follow);else follow();
+  }
+  // Real server/request events drive the list. Retain unchanged node identity
+  // and scroll position, and trigger new-stage animations only for changed rows.
   function paintActivity(container,rows){
     if(!container)return;
     const visible=Array.isArray(rows)?rows:[];
@@ -16,19 +38,33 @@
     container.activitySignature=signature;
     const list=container.querySelector('ul');
     if(!list)return;
-    list.replaceChildren();
+    const previous=container.activityNodes||new Map(),next=new Map(),occurrences=new Map(),changes=[];
+    const savedTop=list.scrollTop||0;
     for(const row of visible){
-      const li=document.createElement('li');li.dataset.activityState=row.state||'running';
+      const identity=String(row.key||row.label),occurrence=occurrences.get(identity)||0;
+      occurrences.set(identity,occurrence+1);
+      const key=identity+'|'+occurrence,stamp=JSON.stringify(row);
+      const old=previous.get(key);
+      if(old?.stamp===stamp){old.node.dataset.activityChanged='false';next.set(key,old);continue}
+      const li=document.createElement('li');li.dataset.activityState=row.state||'running';li.dataset.activityChanged='true';
       const dot=document.createElement('span');dot.className='activity-dot';dot.setAttribute('aria-hidden','true');
       const body=document.createElement('div'),label=document.createElement('b'),text=document.createElement('span');
       label.textContent=row.label;text.textContent=row.text;body.append(label,text);
       if(Array.isArray(row.history)&&row.history.length){
         const history=document.createElement('div');history.className='engine-history';
-        for(const value of row.history.slice(-3)){const item=document.createElement('small');item.textContent=value;history.append(item)}
+        for(const value of row.history.slice(-6)){const item=document.createElement('small');item.textContent=value;history.append(item)}
         body.append(history)
       }
-      li.append(dot,body);list.append(li);
+      li.append(dot,body);next.set(key,{node:li,stamp});changes.push({node:li,state:row.state,updated:row.updated||0});
     }
+    container.activityNodes=next;
+    list.replaceChildren(...[...next.values()].map(r=>r.node));
+    list.scrollTop=savedTop;
+    // When concurrent tasks update, use the latest real server stage where
+    // available; for request-only rows, favor a changing running operation.
+    const ordered=changes.sort((a,b)=>a.updated-b.updated);
+    const focus=ordered.filter(r=>r.state==='running').at(-1)||ordered.at(-1);
+    followActivity(list,focus?.node,container,signature);
   }
   function activityRows(t){return t.status==='running'?(t.activity||[{label:'요청 처리',text:'확인된 응답을 기다리는 중',state:'running'}]):[]}
   function syncInline(t){if(t?.inline)paintActivity(t.inline,activityRows(t))}

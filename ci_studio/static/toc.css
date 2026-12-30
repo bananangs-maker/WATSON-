@@ -1,0 +1,26 @@
+.analysis-layout{max-width:1900px;margin:0 auto;min-width:0}
+.analysis-layout>main{min-width:0;width:100%}
+.page-toc[hidden]{display:none!important}
+.page-toc{min-width:0;align-self:start;color:var(--argus-reading-text,var(--ink))}
+.page-toc-frame{border:1px solid var(--argus-reading-border,var(--line));border-radius:8px;background:var(--argus-dialog-bg,var(--white));overflow:hidden}
+.page-toc-heading{padding:12px 13px 10px;font-size:13px;font-weight:650;border-bottom:1px solid var(--line)}
+.page-toc-list{display:flex;flex-direction:column;gap:1px;max-height:calc(100vh - 116px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:6px}
+.page-toc-list a{display:block;padding:7px 9px;border-left:2px solid transparent;border-radius:3px;color:var(--muted);text-decoration:none;font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.page-toc-list a[data-toc-level="1"]{font-weight:650;color:var(--argus-reading-text,var(--ink));margin-top:4px}
+.page-toc-list a[data-toc-level="2"]{padding-left:15px}
+.page-toc-list a:hover,.page-toc-list a:focus-visible{background:var(--argus-table-hover,#e7edf8);color:var(--argus-reading-text)}
+.page-toc-list a[aria-current="location"]{border-left-color:var(--blue);background:color-mix(in srgb,var(--blue) 11%,transparent);color:var(--blue);font-weight:650}
+#main :is(h2,h3,summary)[id^="argos-section-"]{scroll-margin-top:20px}
+.page-toc-toggle{display:none}
+@media(min-width:1200px){
+ .analysis-layout[data-toc-active="true"]{display:grid;grid-template-columns:minmax(0,1fr) clamp(176px,14vw,228px);gap:0;padding-right:18px}
+ .analysis-layout[data-toc-active="true"]>main{max-width:none;margin:0;padding-right:18px}
+ .page-toc{position:sticky;top:16px;padding-top:38px}
+}
+@media(max-width:1199px){
+ .page-toc{position:fixed;right:12px;bottom:88px;z-index:60;display:grid;justify-items:end;gap:7px;width:min(280px,calc(100vw - 28px));pointer-events:none}
+ .page-toc-toggle{pointer-events:auto;display:block;min-height:38px;padding:6px 14px;border-radius:7px;background:var(--argus-dialog-bg,var(--white));color:var(--argus-reading-text,var(--ink));border:1px solid var(--line);box-shadow:0 4px 12px #0001}
+ .page-toc-frame{pointer-events:auto;width:100%;box-shadow:0 10px 32px #0003;display:none}
+ .page-toc[data-open="true"] .page-toc-frame{display:block}
+ .page-toc-list{max-height:min(58vh,440px)}
+}

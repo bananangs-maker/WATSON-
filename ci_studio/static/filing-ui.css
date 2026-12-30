@@ -74,3 +74,20 @@
 @media(max-width:520px){.deep-driver{grid-template-columns:1fr auto;gap:5px}.deep-driver-track{grid-row:2;grid-column:1/-1}.deep-driver strong{grid-row:1;grid-column:2}.deep-kpi strong{font-size:21px}}
 
 .deep-margin{display:grid;gap:4px;margin:12px 0;padding:10px;border:1px solid var(--border);border-radius:6px}.deep-margin strong{font-size:13px;font-variant-numeric:tabular-nums}.deep-margin small{font-size:12px;color:var(--muted);line-height:1.5}
+
+
+/* Evidence-led diagnosis: a compact overview and separate, only populated
+   result groups; the long source trail is collapsed. */
+.deep-result-overview{display:grid;gap:14px;padding:4px 0 10px}
+.deep-result-overview.deep-has-bridge{grid-template-columns:minmax(150px,.75fr) minmax(0,1.4fr);align-items:start}
+.deep-result-overview>.deep-focus{padding:10px 12px;border:1px solid var(--border);border-radius:7px;background:var(--argus-dialog-bg)}
+.deep-result-overview .deep-driver{margin-block:8px}
+.deep-result-overview .deep-kpi{gap:7px}
+.deep-result-overview .deep-kpi strong{font-size:clamp(23px,2.7vw,34px);letter-spacing:-.04em;overflow-wrap:anywhere}
+.deep-result-overview .deep-margin{margin-bottom:0}
+.deep-cause-result p{border-left:2px solid var(--argus-loader-accent,#3979de);padding:5px 9px;margin:6px 0}
+.deep-hypothesis-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px}
+.deep-hypothesis-grid .deep-hypothesis{border:1px solid var(--border);border-radius:7px;padding:10px;min-width:0}
+.deep-hypothesis-grid .deep-hypothesis:last-child{border-bottom:1px solid var(--border)}
+.deep-hypothesis-grid .deep-hypothesis p{margin-top:7px}
+@media(max-width:720px){.deep-result-overview.deep-has-bridge{grid-template-columns:1fr}}

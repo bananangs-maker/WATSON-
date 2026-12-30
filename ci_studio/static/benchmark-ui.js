@@ -70,7 +70,7 @@ function benchmarkView(data,key,commonOnly,year){
 function benchmarkAdvancedMatrix(data,year){
  const keys=['revenue_growth','performance_ebitda_margin','gpa','roe','roic_proxy','ppe_turnover','asset_turnover_perf','capex_ocf','net_debt_ebitda_verified'].filter(k=>data.indicators[k]);
  if(!keys.length)return '';
- return '<details class="filing-finding"><summary>선택 기업 정밀 지표 비교</summary><div class="finding-detail">'+table(['기업',...keys.map(k=>esc(data.indicators[k].label))],data.companies.map(c=>[esc(c.name),...keys.map(k=>benchmarkPoint(c.company_id,c.series.find(r=>r.year===year)?.metrics[k],data.indicators[k].unit,c.name+' '+data.indicators[k].label))]),true)+'<p class="small muted">동일 결산 기간·선택 범위 검증 수치. 비교기업의 공통 산업 평균을 의미하지 않습니다.</p></div></details>';
+ return '<details class="filing-finding"><summary>선택 기업 정밀 지표 비교</summary><div class="finding-detail">'+table(['기업',...keys.map(k=>esc(data.indicators[k].label))],data.companies.map(c=>[esc(c.name),...keys.map(k=>benchmarkPoint(c.company_id,c.series.find(r=>r.year===year)?.metrics[k],data.indicators[k].unit,c.name+' '+data.indicators[k].label))]),true)+'<p class="small muted">동일 결산 기간 · 선택 범위 검증 수치</p></div></details>';
 }
 function benchmarkDrivers(data,year){
  const rows=data.companies.map(company=>{

@@ -91,3 +91,32 @@
 .engine-history small::before{content:"↳ ";opacity:.65}
 @keyframes engine-stage-in{from{opacity:.35;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.engine-activity li[data-activity-state=running]>div>span{animation:none}}
+
+
+/* Fast, layered activity visualization; movement is decorative, not a
+   measured completion percentage. No animated layout or extra API requests. */
+.engine-activity{
+ --engine-glow:color-mix(in srgb,var(--argus-loader-accent) 20%,transparent);
+ border-color:color-mix(in srgb,var(--argus-loader-accent) 28%,var(--argus-reading-border));
+}
+.engine-activity-heading{position:relative;overflow:hidden;padding-block:12px;background:linear-gradient(110deg,var(--engine-glow),transparent 70%)}
+.engine-activity-heading::after{content:"";height:1px;position:absolute;bottom:0;left:0;width:45%;background:linear-gradient(90deg,transparent,var(--argus-loader-accent),transparent);animation:engine-header-trace 1.6s linear infinite}
+.engine-signal{width:86px;height:11px;background:repeating-linear-gradient(90deg,var(--argus-loader-ring) 0 9px,transparent 9px 13px);border-radius:0}
+.engine-signal::before{height:100%;width:65%;background:linear-gradient(90deg,transparent,var(--argus-loader-accent));mask-image:repeating-linear-gradient(90deg,#000 0 9px,transparent 9px 13px);animation-duration:.85s}
+.engine-activity ul{max-height:clamp(128px,35vh,258px);overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--argus-loader-accent) transparent;overflow-anchor:none}
+.engine-activity li{position:relative;margin-inline:-5px;padding:10px 5px;border-radius:5px;isolation:isolate}
+.engine-activity li[data-activity-state=running]{background:linear-gradient(96deg,var(--engine-glow),transparent 75%);box-shadow:inset 2px 0 0 var(--argus-loader-accent)}
+.engine-activity li[data-activity-state=running]::after{content:"";position:absolute;z-index:-1;bottom:1px;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent 2%,var(--argus-loader-accent) 48%,transparent 65%);background-size:230% 100%;opacity:.85;animation:engine-row-trace 1.15s linear infinite;pointer-events:none}
+.engine-activity li[data-activity-state=running] .activity-dot{animation:engine-pulse .85s ease-in-out infinite}
+.engine-activity li[data-activity-state=running]>div>span{animation:none}
+.engine-activity li[data-activity-changed=true]>div{animation:engine-stage-in .35s cubic-bezier(.17,.9,.3,1)}
+.engine-activity li[data-activity-changed=true]::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:5px;background:var(--engine-glow);animation:engine-stage-flash .65s ease-out both;pointer-events:none}
+.engine-history{gap:4px;margin-top:5px;border-left:1px solid color-mix(in srgb,var(--argus-loader-accent) 40%,var(--argus-reading-border))}
+.engine-history small:last-child{color:var(--argus-reading-text);opacity:.75}
+@keyframes engine-header-trace{from{transform:translateX(-100%)}to{transform:translateX(260%)}}
+@keyframes engine-row-trace{from{background-position:150% 0}to{background-position:-80% 0}}
+@keyframes engine-stage-flash{from{opacity:1}to{opacity:0}}
+@media(prefers-reduced-motion:reduce){
+ .engine-activity-heading::after,.engine-activity li[data-activity-state=running]::after,.engine-activity li[data-activity-changed=true]>div,.engine-activity li[data-activity-changed=true]::before,.engine-activity li[data-activity-state=running] .activity-dot{animation:none}
+ .engine-activity li[data-activity-changed=true]::before{opacity:0}
+}
