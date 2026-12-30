@@ -317,14 +317,37 @@ function performancePanel(data, domains=['financial','risk','business','producti
   return unique.length?'<details><summary class="small muted">산식 입력 근거 · '+unique.length+'개</summary>'+table(['항목','기간','원문 수치','원문 위치','접수번호','출처'],filingEvidenceRows(unique,ev),true)+'</details>':''};
  const financial=domains.includes('financial'),risk=domains.includes('risk'),business=domains.includes('business'),production=domains.includes('production');
  const cashNames=['영업현금흐름','FCF','재무활동현금흐름','투자활동현금흐름','순차입금'];
- const selected=(p.bridges||[]).filter(b=>financial&&!cashNames.includes(b.label)||risk&&cashNames.includes(b.label));
+ const domain=b=>b.domain||(cashNames.includes(b.label)?'risk':'financial');
+ const selected=(p.bridges||[]).filter(b=>domains.includes(domain(b))||(financial&&domain(b)==='business'));
+ const input=(e,key)=>e.input?money(e.input[key],e.input.unit):'—';
+ const factorTree=(effects,unit)=>'<div class="variance-tree">'+effects.map(e=>'<details class="filing-finding"><summary><span class="finding-title">'+esc(e.label)+'</span><strong>'+change(e.amount,unit)+'</strong></summary><div class="finding-detail">'+(e.input?'<p class="small">'+input(e,'previous')+' → '+input(e,'current')+' · 변동 '+change(e.input.change,e.input.unit==='%'?'%p':e.input.unit)+(e.input.change_rate==null?'':' · '+change(e.input.change_rate,'%'))+'</p>':'')+(e.child_method?'<p class="small muted">'+esc(e.child_method)+'</p>':'')+(e.children?.length?factorTree(e.children,unit):'')+source(e.evidence_ids)+'</div></details>').join('')+'</div>';
+ const waterfall=b=>{
+   let value=b.previous;
+   const bars=[{label:'전기',start:0,end:value,kind:'total',amount:value}];
+   for(const e of b.effects){bars.push({label:e.label,start:value,end:value+e.amount,kind:e.amount<0?'down':'up',amount:e.amount});value+=e.amount}
+   bars.push({label:'당기',start:0,end:b.current,kind:'total',amount:b.current});
+   const vals=[0,...bars.flatMap(x=>[x.start,x.end])],min=Math.min(...vals),range=Math.max(...vals)-min||1,pos=x=>(x-min)/range*100;
+   return '<div class="bridge-scroll"><div class="filing-bridge" role="group" aria-label="'+esc(b.label)+' 워터폴">'+bars.map(x=>'<div class="bridge-step"><span class="bridge-amount '+x.kind+'">'+(x.kind==='total'?money(x.amount,b.unit):change(x.amount,b.unit))+'</span><div class="bridge-track" aria-hidden="true"><i class="bridge-zero" style="bottom:'+pos(0)+'%"></i><i class="bridge-bar '+x.kind+'" style="bottom:'+pos(Math.min(x.start,x.end))+'%;height:'+Math.abs(x.end-x.start)/range*100+'%"></i></div><div class="bridge-label">'+esc(x.label)+'</div></div>').join('')+'</div></div>';
+ };
  let blocks='';
  if(selected.length)blocks+=selected.map(b=>{
-  const max=Math.max(1e-12,...b.effects.map(e=>Math.abs(e.amount)));
-  const rows=b.effects.map(e=>[esc(e.label),change(e.amount,b.unit),e.contribution==null?'—':num(e.contribution,1)+'%',
+  const ranked=[...b.effects].sort((a,b)=>Math.abs(b.amount)-Math.abs(a.amount));
+  const max=Math.max(1e-12,...ranked.map(e=>Math.abs(e.amount)));
+  const rows=ranked.map(e=>[esc(e.label),input(e,'previous'),input(e,'current'),change(e.amount,b.unit),e.contribution==null?'—':num(e.contribution,1)+'%',
    '<span class="bridge-mini-track" style="display:block;width:100%;min-width:60px;height:6px;background:var(--line,transparent);border-radius:3px"><i style="display:block;height:100%;width:'+Math.min(100,Math.abs(e.amount)/max*100)+'%;background:'+(e.amount<0?'#b86b6b':'#3584e4')+';border-radius:3px"></i></span>']);
-  return '<details class="filing-finding"><summary><span class="finding-title">'+esc(b.label)+'</span><strong class="small">'+change(b.change,b.unit)+'</strong></summary><div class="finding-detail"><p class="small muted">'+money(b.previous,b.unit)+' → '+money(b.current,b.unit)+' · '+esc(b.method)+'</p>'+table(['변동 요인','기여액 / 폭','기여 비중','상대 규모'],rows,true)+'<p class="small muted">실제 변동과 합계 '+(b.reconciles?'일치':'검증 필요')+' · 상쇄효과는 음수 또는 100% 초과 가능 · 미설명 잔차 '+change(b.residual,b.unit)+'</p>'+source(b.evidence_ids)+'</div></details>';
+  const strongest=ranked.find(e=>!e.unexplained&&!e.label.includes('미설명')&&e.amount!==0);
+  return '<details class="filing-finding"><summary><span class="finding-title">'+esc(b.label)+'</span><strong class="small">'+change(b.change,b.unit)+'</strong></summary><div class="finding-detail"><p class="small muted">'+money(b.previous,b.unit)+' → '+money(b.current,b.unit)+(b.change_rate!=null?' · '+change(b.change_rate,'%'):'')+' · '+esc(b.method)+'</p>'+(strongest?'<p><strong>최대 기여 요인: '+esc(strongest.label)+'</strong> '+change(strongest.amount,b.unit)+'</p>':'')+waterfall(b)+table(['변동 요인','전기 입력','당기 입력','기여액 / 폭','기여 비중','상대 규모'],rows,true)+(Math.abs(b.residual)>1e-8?'<p class="small muted">미설명 잔차 '+change(b.residual,b.unit)+'</p>':'')+'<details><summary>하위 요인 및 산출 근거</summary>'+factorTree(ranked,b.unit)+'</details>'+source(b.evidence_ids)+'</div></details>';
  }).join('');
+ const history=(p.variance_history||[]).filter(b=>domains.includes(domain(b)));
+ if(history.some(b=>history.filter(x=>x.label===b.label).length>1)){
+  const labels=[...new Set(history.map(b=>b.label))];
+  blocks+='<details class="filing-finding"><summary>기간별 기여도 변화</summary><div class="finding-detail">'+labels.map(label=>{
+   const bs=history.filter(b=>b.label===label).sort((a,b)=>a.year-b.year);
+   if(bs.length<2)return '';
+   const names=[...new Set(bs.flatMap(b=>b.effects.map(e=>e.label)))];
+   return '<h3>'+esc(label)+'</h3>'+table(['변동 요인',...bs.map(b=>b.year+'년')],names.map(n=>[esc(n),...bs.map(b=>change(b.effects.find(e=>e.label===n)?.amount, b.unit))]),true)+source(bs.flatMap(b=>b.evidence_ids));
+  }).join('')+'</div></details>';
+ }
  const prices=p.prices||[];
  if(business&&prices.length)blocks+='<div class="panel-body"><h3>판가와 원재료 가격 전년비</h3>'+table(['사업부문','판매가격','원재료 가격','스프레드'],prices.map(r=>[esc(r.branch),r.sale?((r.sale.approximate?'약 ':'')+change(r.sale.value,'%')):'미확인',r.input?((r.input.approximate?'약 ':'')+change(r.input.value,'%')):'미확인',change(r.spread,'%p')]),true)+'<p class="small muted">공시 부문 기준 상대 가격 변화이며, 실제 마진 변동폭이나 가격 전가율과 같지 않습니다.</p>'+source(prices.flatMap(r=>[...(r.sale?.evidence_ids||[]),...(r.input?.evidence_ids||[])]))+'</div>';
  const levels=p.price_levels||[];
