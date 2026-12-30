@@ -64,13 +64,23 @@ function benchmarkView(data,key,commonOnly,year){
   <p class="small muted">${checks.map(row=>`${row.year}년 ${row.available}/${data.companies.length}개사`).join(' · ')} · 중단영업 표시가 달라지는 구간은 점선으로 표시합니다.</p>
   ${table(['기업',year+'년 수치','전기 대비','공시 검증'],cells,true)}
   <p class="small muted">선택 기업 중 확인값 ${coverage.available}개${coverage.median==null?'':` · 중앙값 ${benchmarkValue(coverage.median,indicator.unit)}`}</p>`
-  +benchmarkAdvancedMatrix(data,year)+benchmarkDrivers(data,year)+benchmarkOperating(data,year);
+  +benchmarkAdvancedMatrix(data,year)+benchmarkVariance(data,year)+benchmarkDrivers(data,year)+benchmarkOperating(data,year);
 }
 
 function benchmarkAdvancedMatrix(data,year){
  const keys=['revenue_growth','performance_ebitda_margin','gpa','roe','roic_proxy','ppe_turnover','asset_turnover_perf','capex_ocf','net_debt_ebitda_verified'].filter(k=>data.indicators[k]);
  if(!keys.length)return '';
  return '<details class="filing-finding"><summary>선택 기업 정밀 지표 비교</summary><div class="finding-detail">'+table(['기업',...keys.map(k=>esc(data.indicators[k].label))],data.companies.map(c=>[esc(c.name),...keys.map(k=>benchmarkPoint(c.company_id,c.series.find(r=>r.year===year)?.metrics[k],data.indicators[k].unit,c.name+' '+data.indicators[k].label))]),true)+'<p class="small muted">동일 결산 기간 · 선택 범위 검증 수치</p></div></details>';
+}
+function benchmarkVariance(data,year){
+ const labels=[...new Set(data.companies.flatMap(c=>(c.variance||[]).filter(b=>b.year===year).map(b=>b.label)))];
+ const panels=labels.map(label=>{
+  const rows=data.companies.map(c=>({c,b:(c.variance||[]).find(b=>b.year===year&&b.label===label)})).filter(r=>r.b);
+  if(rows.length<2)return '';
+  const names=[...new Set(rows.flatMap(r=>r.b.effects.map(e=>e.label)))];
+  return '<h3>'+esc(label)+'</h3>'+table(['요인',...rows.map(r=>esc(r.c.name))],[['실제 변동',...rows.map(({c,b})=>benchmarkPoint(c.company_id,{value:b.change,evidence_ids:b.evidence_ids},b.unit,label))],...names.map(n=>[esc(n),...rows.map(({c,b})=>{const e=b.effects.find(e=>e.label===n);return benchmarkPoint(c.company_id,e&&{value:e.amount,evidence_ids:e.evidence_ids},b.unit,label+' '+n)})])],true);
+ }).join('');
+ return panels?'<details class="filing-finding"><summary>동일 기간 요인별 기여도 비교</summary><div class="finding-detail">'+panels+'</div></details>':'';
 }
 function benchmarkDrivers(data,year){
  const rows=data.companies.map(company=>{
