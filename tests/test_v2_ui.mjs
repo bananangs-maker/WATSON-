@@ -36,6 +36,20 @@ test('dashboard navigation excludes retired pages but preserves analysis tabs',(
  assert.doesNotMatch(app,/dataStatusCard\(\)|OpenDART 키 적용/);
  assert.doesNotMatch(html,/공시 원문과 수치를 확인하는|모든 판단에는 출처와 기준일/);
 });
+test('retired maturity and liquidation tab falls back to income statement while debt analysis remains',()=>{
+ assert.deepEqual(Array.from(js('V2_TABS["v2-finance"]')),['손익계산서','재무상태표','현금흐름표','공시 원문']);
+ js("state.route='v2-finance';v2State.tabs['v2-finance']='만기·현금화'");
+ const markup=js('v2Subtabs("v2-finance")');
+ assert.doesNotMatch(markup,/만기·현금화/);
+ assert.match(markup,/data-value="손익계산서" aria-pressed="true"/);
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['market']);
+ js("state.route='v2-debt'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['debt']);
+ assert.ok(js('V2_TABS["v2-debt"].includes("만기 일정")'));
+ js("state.route='v2-fundamental';v2State.tabs['v2-fundamental']='유동성 갭'");
+ assert.deepEqual(Array.from(js('v2PrepareKind()')),['debt']);
+ js("state.route='v2-summary';delete v2State.tabs['v2-finance'];delete v2State.tabs['v2-fundamental']");
+});
 test('prepare target follows menu, not provider configuration',()=>{
  js("state.route='v2-business';v2State.tabs['v2-business']='사업부문'");
  assert.deepEqual(Array.from(js('v2PrepareKind()')),['business']);
