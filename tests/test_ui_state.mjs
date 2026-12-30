@@ -65,6 +65,21 @@ test('theme follows OS preference until the user chooses a theme',()=>{
  const a=themeHarness(new Map(),true);assert.equal(a.root.dataset.theme,'dark');a.changeSystem(false);assert.equal(a.root.dataset.theme,'light');
 });
 
+test('logout stays hidden while auth is disabled or pending and returns with authenticated access',async()=>{
+ const html=readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
+ assert.match(html,/<button id="logout-button" class="quiet hidden" data-action="logout"/);
+ const script=readFileSync(new URL('../ci_studio/static/app.js',import.meta.url),'utf8');
+ let hidden=true;
+ const context=vm.createContext({state:{authRequired:false},$:selector=>{assert.equal(selector,'#logout-button');return {classList:{toggle:(cls,value)=>{assert.equal(cls,'hidden');hidden=value}}}}});
+ vm.runInContext(script.slice(script.indexOf('function syncAuthControls('),script.indexOf('async function api(')),context);
+ for(const [required,authenticated,expected] of [[false,true,true],[true,false,true],[true,true,false],[false,true,true],[undefined,undefined,true]]){
+  vm.runInContext('syncAuthControls('+String(required)+','+String(authenticated)+')',context);
+  assert.equal(hidden,expected);assert.equal(context.state.authRequired,required===true);
+ }
+ assert.match(script,/const auth=await api\('\/api\/auth\/status'\);syncAuthControls\(auth.required,auth.authenticated\)/);
+ assert.match(script,/'logout':async\(\)=>\{if\(!state.authRequired\)return;/);
+});
+
 test('filing analysis and collection use the same selected year range',async()=>{
  const html=readFileSync(new URL('../ci_studio/static/index.html',import.meta.url),'utf8');
  const selector=html.match(/<select id="filing-years">([\s\S]*?)<\/select>/)[1];
