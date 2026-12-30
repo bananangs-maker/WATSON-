@@ -37,3 +37,11 @@ test('generated analysis removes redundant caution from cached text but keeps ev
 });
 
 test('unverified-only hypotheses do not create a performance result panel',()=>{const c=context();assert.equal(c.performancePanel({performance:{annual:false,bridges:[],hypotheses:[{title:'검토 필요',status:'근거 부족',reason:'추가 검증 필요'}],gaps:['자료 없음']}},['financial']),'');});
+
+test('variance waterfall, factor drill-down and period history render only supported results',()=>{
+ const c=context();
+ const b={label:'매출원가',unit:'원',domain:'financial',previous:100,current:130,change:30,residual:0,method:'Shapley',effects:[{label:'규모 효과',amount:40,contribution:133.3,input:{previous:100,current:140,change:40,unit:'원'},children:[{label:'하위 효과',amount:40,evidence_ids:[]}],evidence_ids:[]},{label:'비용률 효과',amount:-10,contribution:-33.3,evidence_ids:[]}],evidence_ids:[]};
+ const html=c.performancePanel({performance:{bridges:[b],variance_history:[{...b,year:2024},{...b,year:2025}]},evidence:{}},['financial']);
+ assert.match(html,/워터폴/);assert.match(html,/최대 기여 요인/);assert.match(html,/하위 효과/);assert.match(html,/기간별 기여도 변화/);
+ assert.equal(c.performancePanel({performance:{bridges:[b]},evidence:{}},['production']),'');
+});
