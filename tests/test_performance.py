@@ -71,6 +71,46 @@ class PerformanceTest(unittest.TestCase):
     self.assertEqual(next(e['amount'] for e in b['effects'] if e['label']=='별도 표시 물류비'),1479174530)
    if name.startswith('네이버'):
     self.assertFalse(any('매출총이익'==b['label'] for b in d['bridges']))
+ def test_source_derived_variance_extensions_and_tree(self):
+  d=run()
+  b={x['label']:x for x in d['bridges']}
+  for label in ('매출원가','매출원가율','판관비','판관비율','EBITDA Margin','영업비용률 · 성격별','종업원 급여 · 성격별'):
+   self.assertIn(label,b)
+   self.assertTrue(b[label]['reconciles'])
+   self.assertTrue(all(e['evidence_ids'] for e in b[label]['effects']))
+  cost=b['매출원가']
+  self.assertAlmostEqual(sum(e['amount'] for e in cost['effects']),SOL[2025]['cogs']-SOL[2024]['cogs'],places=3)
+  e=next(e for e in b['영업이익률']['effects'] if e['label']=='매출원가율')
+  self.assertEqual(len(e['children']),2)
+  self.assertAlmostEqual(sum(x['amount'] for x in e['children']),e['amount'])
+  self.assertEqual(e['input']['unit'],'%')
+  nature=next(e for e in b['영업이익 · 성격별 비용']['effects'] if e['label']=='종업원 급여')
+  self.assertAlmostEqual(sum(x['amount'] for x in nature['children']),nature['amount'],places=3)
+  self.assertTrue(any(x['label']=='영업이익률' for x in d['variance_history']))
+ def test_variance_negative_offset_and_tiny_net_movement(self):
+  b=p.bridge('cost',1e10,1e10+1,[('in',2e9,[]),('out',-2e9+1,[])])
+  self.assertTrue(b['reconciles']);self.assertTrue(all(e['contribution'] is None for e in b['effects']))
+  b=p.bridge('cost',100,110,[('in',30,[]),('out',-20,[])])
+  self.assertEqual([e['contribution'] for e in b['effects']],[300,-200])
+ def test_working_capital_missing_is_not_zero(self):
+  values={2024:{'current_assets':100,'current_liabilities':60,'receivables':20,'inventory':10,'payables':5},2025:{'current_assets':130,'current_liabilities':80,'receivables':25,'inventory':12,'payables':8}}
+  get=lambda y,k:values[y].get(k)
+  proof=lambda y,*ks:[f'{y}-{k}' for k in ks if get(y,k) is not None]
+  b={x['label']:x for x in p.variance_extensions(get,proof,2025)}
+  self.assertEqual(b['순운전자본']['change'],10)
+  self.assertEqual(b['순영업운전자본']['change'],4)
+  del values[2025]['payables']
+  self.assertNotIn('순영업운전자본',{x['label'] for x in p.variance_extensions(get,proof,2025)})
+ def test_production_variance_conserves_units_and_scope(self):
+  base={'scope':'CFS','unit':'톤','label':'A','identity':['A','P','site','품목'],'evidence_ids':['a','b']}
+  c=base|{'metric':'생산능력','previous':100,'current':150}
+  o=base|{'metric':'생산실적','previous':80,'current':90}
+  r=p.production_variance([c,o],'CFS')
+  self.assertEqual(len(r),2)
+  self.assertEqual(r[0]['change'],10)
+  self.assertAlmostEqual(r[1]['change'],-20)
+  self.assertEqual(p.production_variance([c,o|{'unit':'kg'}],'CFS'),[])
+  self.assertEqual(p.production_variance([c,o|{'scope':'OFS'}],'CFS'),[])
  def test_financing_explicit_comparatives_and_no_implicit_zero(self):
   rows=[finance_row('재무활동현금흐름',90,2025,'CF',-10),
         finance_row('전환사채의발행',100,2025,'CF',0),
