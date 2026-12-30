@@ -1,7 +1,7 @@
 'use strict';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const state={route:'v2-summary',demo:false,companies:[],company:sessionStorage.getItem('ci-company')||'',report:null,dirty:false,notes:null,activeDataset:null,pending:null};
+const state={route:'v2-summary',demo:false,companies:[],company:sessionStorage.getItem('ci-company')||'',report:null,dirty:false,notes:null,activeDataset:null,pending:null,authRequired:false};
 const colors=['#1557e8','#6c7a92','#8ba7dc','#222c3e','#aab4c5','#ced8eb'];
 const sections=[['overview','기업 개요'],['business','사업 현황'],['financial','재무 현황'],['rd','연구개발 역량'],
  ['technology','기술 경쟁력'],['quality','품질·분석 역량'],['trends','주요 사업동향'],['risks','잠재 위험요인'],
@@ -20,6 +20,10 @@ function filingStartYear(endYear){
  return Math.max(Number($('#year').min),endYear-Number($('#filing-years').value)+1);
 }
 function companyName(){return state.companies.find(c=>c.id===state.company)?.name||''}
+function syncAuthControls(required,authenticated){
+ state.authRequired=required===true;
+ $('#logout-button')?.classList.toggle('hidden',!(state.authRequired&&authenticated===true));
+}
 async function api(path,body,method){
  const verb=method||(body?'POST':'GET'),safe=verb==='GET'||(path==='/api/dart/collect/start'&&typeof body?.request_id==='string')||/^(?:\/api\/companies\/[^/]+\/restore|\/api\/v2\/prepare\/[^?]+)(?:\?|$)/.test(path);
  const timeout=path.startsWith('/api/jobs/')?20000:75000;
@@ -44,7 +48,7 @@ async function api(path,body,method){
    })]):await request;
    const generation=r.headers?.get('X-ARGUS-Generation');
    if(generation&&state.serverGeneration&&generation!==state.serverGeneration&&['/api/v2/','/api/filing-analysis/','/api/risk/','/api/jobs/'].some(prefix=>path.startsWith(prefix))&&r.status!==401){const e=Error('서버가 다시 시작되어 자료를 연결합니다.');e.code='server_changed';throw e}
-   if(r.status===401){window.CIStorageLive?.stop();window.CIProgress.suspend();$('#login').classList.remove('hidden');const e=Error('로그인이 필요합니다.');e.status=401;throw e}
+   if(r.status===401){syncAuthControls(true,false);window.CIStorageLive?.stop();window.CIProgress.suspend();$('#login').classList.remove('hidden');const e=Error('로그인이 필요합니다.');e.status=401;throw e}
    if(!r.ok){const e=Error(typeof payload?.detail==='string'?payload.detail:JSON.stringify(payload?.detail)||'서버 응답을 확인하지 못했습니다.');e.status=r.status;e.code=payload?.code;throw e}
    if(invalidate&&typeof uiInvalidate==='function')uiInvalidate();return payload;
   }catch(e){
@@ -783,7 +787,7 @@ const actions={
  'compare-refresh':async()=>{selectCompareCompanies();await render({refresh:true})},
  'close-modal':async()=>closeModal(),
  'modal-submit':async()=>{if(state.pending)await state.pending()},
- 'logout':async()=>{await api('/api/auth/logout',{});window.CIStorageLive?.stop();++renderId;window.CIProgress.suspend();$('#login').classList.remove('hidden')},
+ 'logout':async()=>{if(!state.authRequired)return;await api('/api/auth/logout',{});syncAuthControls(true,false);window.CIStorageLive?.stop();++renderId;window.CIProgress.suspend();$('#login').classList.remove('hidden')},
  'create-report':()=>createReport(false),
  'collect-create-report':()=>createReport(true),
  'collect-refresh-report':async()=>{
@@ -889,10 +893,10 @@ document.addEventListener('click',async e=>{const el=e.target.closest('button,[d
 document.addEventListener('input',e=>{const el=e.target;if(el.dataset.edit&&state.report){const si=+el.dataset.si,bi=+el.dataset.bi,b=state.report.sections[si].blocks[bi];const text=el.textContent;if(el.dataset.edit==='paragraph')b.text=text;else if(el.dataset.edit==='header')b.headers[+el.dataset.ci]=text;else if(el.dataset.edit==='cell')b.rows[+el.dataset.ri][+el.dataset.ci]=text;b.classification='user_edit';state.report.sections[si].edited=true;markDirty()}});
 document.addEventListener('change',async e=>{try{if(e.target.classList.contains('report-section'))reportSectionCount();
  if(e.target.id==='report-template'){$('#report-section-options').innerHTML=reportSectionOptions();reportSectionCount()}if(e.target.id==='company'){if(state.dirty)await saveReport();rememberCompanyScope();state.company=e.target.value;sessionStorage.setItem('ci-company',state.company);applyCompanyScope();state.report=null;await render()}if(e.target.id==='dataset-select'){state.activeDataset=+e.target.value;await render()}if(e.target.id==='record-cat')$('#record-fields').innerHTML=recordFields(e.target.value);if(e.target.id==='scope')rememberCompanyScope();if(['asof','year','scope','period','quarter','filing-years'].includes(e.target.id))scheduleConditionUpdate()}catch(err){toast(err.message)}});
-$('#login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/auth/login',{password:$('#password').value});$('#password').value='';$('#login').classList.add('hidden');window.CIStorageLive?.start();await loadCompanies();await render()}catch(err){$('#login-error').textContent=err.message}});
+$('#login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/auth/login',{password:$('#password').value});$('#password').value='';$('#login').classList.add('hidden');syncAuthControls(state.authRequired,true);window.CIStorageLive?.start();await loadCompanies();await render()}catch(err){$('#login-error').textContent=err.message}});
 window.addEventListener('beforeunload',e=>{if(state.dirty){e.preventDefault();e.returnValue=''}});
 const todayParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(p=>[p.type,p.value]));$('#asof').value=`${todayParts.year}-${todayParts.month}-${todayParts.day}`;$('#year').value=+todayParts.year-1;
-(async()=>{try{const auth=await api('/api/auth/status');if(auth.required&&!auth.authenticated){$('#login').classList.remove('hidden');return}window.CIStorageLive?.start();await loadCompanies();await render()}catch(e){toast(e.message);const main=$('#main');if(main){main.innerHTML=panel('연결 확인',empty('서버 연결을 확인하지 못했습니다.',e.message,'<button data-action="reload">다시 확인</button>'));main.setAttribute('aria-busy','false')}}})();
+(async()=>{try{const auth=await api('/api/auth/status');syncAuthControls(auth.required,auth.authenticated);if(auth.required&&!auth.authenticated){$('#login').classList.remove('hidden');return}window.CIStorageLive?.start();await loadCompanies();await render()}catch(e){toast(e.message);const main=$('#main');if(main){main.innerHTML=panel('연결 확인',empty('서버 연결을 확인하지 못했습니다.',e.message,'<button data-action="reload">다시 확인</button>'));main.setAttribute('aria-busy','false')}}})();
 
 document.addEventListener('input',e=>{if(e.target.id==='company-search'){cancelCatalogSearch();const box=$('#company-search-results');if(box)box.innerHTML=''}});
 document.addEventListener('keydown',async e=>{if(e.key==='Enter'&&['company-query','company-search'].includes(e.target.id)){e.preventDefault();try{if(e.target.id==='company-query')await actions['search-company']();else await searchCompany()}catch(err){toast(err.message)}}});
