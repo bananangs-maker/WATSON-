@@ -73,11 +73,11 @@ function chartCategoryLabels(labels,x,width,y){
  }).join('');
 }
 function v2Chart(labels,series,title,kind='line'){
- // Scale each explicit unit independently; no interpolation across missing points.
+ // Scale each explicit unit independently; time-series lines do not interpolate missing points.
  const units=[...new Set(series.map(s=>s.unit))];
  if(!series.some(s=>s.values.some(v=>v!=null&&Number.isFinite(v))))return empty('수치 미확인','');
  if(kind==='scatter'){
-  const [a,b]=series;const points=labels.map((l,i)=>({l,x:a.values[i],y:b.values[i]})).filter(p=>p.x!=null&&p.y!=null);
+  const [a,b]=series;const points=labels.map((l,i)=>({l,x:a.values[i],y:b.values[i]})).filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));
   if(!points.length)return empty('수치 미확인','');
   let minX=Math.min(...points.map(p=>p.x)),maxX=Math.max(...points.map(p=>p.x)),minY=Math.min(...points.map(p=>p.y)),maxY=Math.max(...points.map(p=>p.y));
   if(minX===maxX){const pad=Math.max(0.1,Math.abs(minX)*.05);minX-=pad;maxX+=pad}
@@ -87,7 +87,10 @@ function v2Chart(labels,series,title,kind='line'){
   const R=Math.max(35,Math.ceil(chartLabelWidth(xTicks.at(-1).label)/2+12));
   const w=Math.max(700,L+R+280,L+R+4*(Math.max(...xTicks.map(t=>chartLabelWidth(t.label)))+12));
   const x=v=>L+(v-minX)/(maxX-minX)*(w-L-R),y=v=>255-(v-minY)/(maxY-minY)*225;
-  return '<svg class="chart" viewBox="0 0 '+w+' 310" role="img" aria-label="'+esc(title)+'"><path d="M'+L+' 30V255H'+(w-R)+'" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+xTicks.map((t,i)=>'<text class="axis-tick" data-axis="bottom" x="'+x(t.value)+'" y="276" text-anchor="middle">'+t.label+'</text><text class="axis-tick" data-axis="left" x="'+(L-9)+'" y="'+(y(yTicks[i].value)+4)+'" text-anchor="end">'+yTicks[i].label+'</text>').join('')+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="6" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="'+(L+(w-L-R)/2)+'" y="303" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="'+L+'" y="18">'+esc(b.name+' ('+b.unit+')')+'</text></svg>';
+  // XY scatter charts share one chronological trajectory through actual observations.
+  // The connecting path is not a regression line or estimated intermediate data.
+  const trajectory=points.length>1?'<path class="scatter-trajectory" d="'+points.map((p,i)=>(i?'L':'M')+x(p.x)+' '+y(p.y)).join(' ')+'" fill="none" stroke="#1557e8" stroke-width="2" stroke-opacity=".7" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>':'';
+  return '<svg class="chart" viewBox="0 0 '+w+' 310" role="img" aria-label="'+esc(title+(trajectory?' · 확인된 기간순 연결':''))+'"><path d="M'+L+' 30V255H'+(w-R)+'" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+xTicks.map((t,i)=>'<text class="axis-tick" data-axis="bottom" x="'+x(t.value)+'" y="276" text-anchor="middle">'+t.label+'</text><text class="axis-tick" data-axis="left" x="'+(L-9)+'" y="'+(y(yTicks[i].value)+4)+'" text-anchor="end">'+yTicks[i].label+'</text>').join('')+trajectory+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="6" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="'+(L+(w-L-R)/2)+'" y="303" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="'+L+'" y="18">'+esc(b.name+' ('+b.unit+')')+'</text></svg>'+(trajectory?'<div class="legend"><span><i class="legend-dot" style="background:#1557e8"></i>확인된 기간순 연결</span></div>':'');
  }
  if(kind==='pie'){
    const values=series[0]?.values||[],total=values.reduce((a,b)=>a+(b??0),0);if(total<=0)return empty('구성비 미확인','');

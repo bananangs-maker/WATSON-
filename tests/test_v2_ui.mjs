@@ -470,3 +470,32 @@ test('existing job poll displays verified stages and shared jobs preserve the cu
  assert.equal(h.progress.active.size,0);
  assert.equal(h.calls.filter(c=>c.path==='/api/jobs/81').length,2);
 });
+
+test('all XY scatter charts connect actual observations in period order behind their markers',()=>{
+ const run=axisHarness();
+ for(const title of ['ROE–PBR','EPS Growth–PER','다른 지표']){
+  const markup=run(`v2Chart(['2021','2022','2023','2024','2025'],[{name:'X',unit:'%',values:[8,1,null,5,0]},{name:'Y',unit:'배',values:[2,6,4,NaN,1]}],${JSON.stringify(title)},'scatter')`);
+  const points=[...markup.matchAll(/<circle cx="([^"]+)" cy="([^"]+)" r="6"/g)].map(([,x,y])=>x+' '+y);
+  assert.equal(points.length,3);
+  const trajectory=markup.match(/<path class="scatter-trajectory" d="([^"]+)"[^>]*>/);
+  assert.ok(trajectory);
+  assert.equal(trajectory[1],'M'+points[0]+' L'+points[1]+' L'+points[2]);
+  assert.ok(markup.indexOf('scatter-trajectory')<markup.indexOf('<circle'));
+  assert.match(trajectory[0],/stroke-width="2"/);
+  assert.doesNotMatch(trajectory[0],/stroke-dasharray/);
+  assert.match(markup,/2021: X 8 \/ Y 2/);
+  assert.match(markup,/2022: X 1 \/ Y 6/);
+  assert.match(markup,/2025: X 0 \/ Y 1/);
+  assert.doesNotMatch(markup,/2023:|2024:|NaN/);
+  assert.match(markup,/확인된 기간순 연결/);
+ }
+});
+test('a single scatter observation stays a dot and missing data never creates fake points',()=>{
+ const run=axisHarness();
+ const single=run("v2Chart(['2024','2025'],[{name:'X',unit:'%',values:[1,null]},{name:'Y',unit:'배',values:[2,4]}],'scatter','scatter')");
+ assert.equal((single.match(/<circle /g)||[]).length,1);
+ assert.doesNotMatch(single,/scatter-trajectory/);
+ const missing=run("v2Chart(['2024','2025'],[{name:'X',unit:'%',values:[1,null]},{name:'Y',unit:'배',values:[null,4]}],'scatter','scatter')");
+ assert.match(missing,/수치 미확인/);
+ assert.doesNotMatch(missing,/<circle|scatter-trajectory/);
+});
