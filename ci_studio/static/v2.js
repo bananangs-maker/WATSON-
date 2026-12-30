@@ -5,7 +5,7 @@ const V2_ROUTES=['v2-summary','v2-business','v2-people','v2-patents','v2-disclos
 const V2_NAMES={'v2-summary':'기업 요약','v2-business':'사업정보','v2-people':'인력·경영진','v2-patents':'기술 동향','v2-disclosures':'공시 자료','v2-finance':'재무정보','v2-fundamental':'펀더멘탈','v2-valuation':'밸류에이션','v2-debt':'채무상환'};
 const V2_TABS={'v2-business':['사업부문','사업지역','업황','가동률','연구개발비','자회사·출자','지분구조','생산시설'],
  'v2-patents':['기술 개요','기술 분야·비교','특허 목록'], 'v2-people':['인력 구성','급여·생산성','경영진 구성','학력·경력','임원 보수','임원 명단'], 'v2-disclosures':['사업의 내용','매출 상세','수주·투자','생산·연구개발','정정 이력','임직원 원문'], 'v2-debt':['상환 개요','만기 일정','계약·풋옵션','현금흐름 시나리오','위험·검증'],
- 'v2-finance':['손익계산서','재무상태표','현금흐름표','만기·현금화','공시 원문'],'v2-fundamental':['수익성','성장성','안정성','효율성','유동성 갭']};
+ 'v2-finance':['손익계산서','재무상태표','현금흐름표','공시 원문'],'v2-fundamental':['수익성','성장성','안정성','효율성','유동성 갭']};
 const v2State={tabs:{},mode:'chart',hidden:new Set(),edit:false,feed:false,forecast:false,industryResults:[],industryData:[],category:'',reportSection:'',reportContext:null,jobs:{},prepared:new Map(),researchPeers:new Map()};
 const V2_GROUPS={
  'v2-summary':[['실적',['revenue','operating_profit','sga','cogs','market_cap'],'bar'],['재무현황',['equity','liabilities','debt_ratio'],'bar'],['현금흐름',['fcf','cfo','cfi','cff'],'bar'],['이익률',['gross_margin','operating_margin','net_margin','revenue']],['매출 성장률',['revenue_growth','gross_profit_growth','price_return']],['ROE 듀퐁 분석',['roe','dupont_margin','asset_turnover','leverage']]],
@@ -42,7 +42,7 @@ function v2Context(){const c=ctx(),base={company_id:state.company,as_of:c.as_of,
  }return base}
 function v2ReportBase(){const c=ctx();return {company_id:state.company,as_of:c.as_of,year:c.year,quarter:c.quarter,period:c.period,scope:c.scope,demo:c.demo,start_year:filingStartYear(c.year)}}
 function v2Query(){const {company_id,...query}=v2Context();return qs(query)}
-function v2Subtabs(route){let tabs=V2_TABS[route]||[];return tabs.length?'<div class="v2-tabs" role="group" aria-label="분석 분야">'+tabs.map(t=>'<button data-v2="tab" data-value="'+esc(t)+'" aria-pressed="'+((v2State.tabs[route]||tabs[0])===t)+'" class="'+((v2State.tabs[route]||tabs[0])===t?'selected':'')+'">'+esc(t)+'</button>').join('')+'</div>':''}
+function v2Subtabs(route){let tabs=V2_TABS[route]||[],active=tabs.includes(v2State.tabs[route])?v2State.tabs[route]:tabs[0];return tabs.length?'<div class="v2-tabs" role="group" aria-label="분석 분야">'+tabs.map(t=>'<button data-v2="tab" data-value="'+esc(t)+'" aria-pressed="'+(active===t)+'" class="'+((v2State.tabs[route]||tabs[0])===t?'selected':'')+'">'+esc(t)+'</button>').join('')+'</div>':''}
 function v2Tools(){return '<div class="v2-controls"><button data-v2="mode" class="'+(v2State.mode==='chart'?'selected':'')+'">차트</button><button data-v2="mode" class="'+(v2State.mode==='table'?'selected':'')+'">표</button><button data-v2="edit">'+(v2State.edit?'편집 완료':'화면 편집')+'</button><button data-v2="reset">기본 배열</button><button data-v2="feed">'+(v2State.feed?'공시 피드 닫기':'공시 피드')+'</button></div>'}
 // Reserve room for the formatted tick labels before laying out the SVG.
 // The chart uses 12px text; conservative glyph widths avoid clipping without
@@ -482,7 +482,7 @@ async function v2Page(preparation=""){
  let html=v2Shell()+preparation;
  if(route==='v2-patents'){const body=await patentPage(tab);return html+body+(tab==='기술 개요'&&typeof deepOptional==='function'?await deepOptional(['research']):'')}
  if(PUBLIC_GROUP_TABS[tab])return html+await publicDataPanel(PUBLIC_GROUP_TABS[tab]);
- if((route==='v2-finance'&&tab==='만기·현금화')||(route==='v2-fundamental'&&tab==='유동성 갭')){const d=await uiRead('/api/v2/debt/'+encodeURIComponent(state.company)+'?'+new URLSearchParams({as_of:v2Context().as_of,demo:state.demo}));return html+liquidityPanel(d.dynamic,route==='v2-finance'?'structure':'analysis')}
+ if(route==='v2-fundamental'&&tab==='유동성 갭'){const d=await uiRead('/api/v2/debt/'+encodeURIComponent(state.company)+'?'+new URLSearchParams({as_of:v2Context().as_of,demo:state.demo}));return html+liquidityPanel(d.dynamic,'analysis')}
  if(route==='v2-debt'){let d=await uiRead('/api/v2/debt/'+encodeURIComponent(state.company)+'?'+new URLSearchParams({as_of:v2Context().as_of,demo:state.demo}));return html+debtPanel(d,tab)}
  if(v2State.forecast&&tab!=='연구인력'&&!['v2-people','v2-disclosures','v2-debt'].includes(route))html+=panel('예상실적',empty('확정 공시만 표시','검증된 회사 전망 수치 또는 별도 컨센서스 제공자의 이용 권한이 필요합니다. 현재 추정값을 생성하지 않습니다.'));
  if(v2State.feed&&!['v2-people','v2-disclosures','v2-debt'].includes(route)){let docs=await api('/api/documents?company_id='+encodeURIComponent(state.company)+'&'+qs());html+=panel('공시 피드',table(['공개일','공시 제목','원문'],docs.slice(-15).reverse().map(d=>[esc(d.published_at.slice(0,10)),esc(d.title),sourceBtn(d.id)]),true))}
@@ -599,7 +599,7 @@ function v2PrepareKind(){
   if(tab==='사업의 내용')return ['narrative'];
   return ['business'];
  }
- if(route==='v2-debt'||route==='v2-finance'&&tab==='만기·현금화'||route==='v2-fundamental'&&tab==='유동성 갭')return ['debt'];
+ if(route==='v2-debt'||route==='v2-fundamental'&&tab==='유동성 갭')return ['debt'];
  if(route==='v2-summary')return ['business','market','debt'];
  if(route==='v2-finance'&&['현금흐름표','공시 원문'].includes(tab))return ['business','market'];
  if(['v2-valuation','v2-finance','v2-fundamental'].includes(route))return ['market'];
