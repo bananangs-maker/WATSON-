@@ -80,6 +80,64 @@ class PatentTests(unittest.TestCase):
             self.assertEqual(out['known_count'],1)
             self.assertEqual(out['ipc_top'][0]['code'],'B01D')
 
+    def test_legal_name_and_short_name_with_same_key_are_distinct_queries(self):
+        c={**self.c,'name':'예시전자'}
+        self.assertEqual(p.applicant_key('예시전자'),p.applicant_key('예시전자 주식회사'))
+        profile={'status':'000','corp_code':c['corp_code'],'corp_name':'예시전자 주식회사','corp_name_eng':'Example Electronics Co., Ltd.','stock_name':'예시전자'}
+        row=p.parse(xml(item(applicant='예시전자주식회사'),1))[0][0]
+        calls=[]
+        async def request(client,name,*args):
+            calls.append(name)
+            return ([row],1) if name=='예시전자주식회사' else ([],0)
+        with patch.dict(os.environ,{'DART_API_KEY':'fixture'}),patch('ci_studio.dart.DartClient.request',AsyncMock(return_value=profile)),patch.object(p,'request',AsyncMock(side_effect=request)):
+            result=asyncio.run(p.collect(self.ctx,c))
+        self.assertEqual(result['collected'],1)
+        self.assertIn('예시전자 주식회사',calls);self.assertIn('예시전자',calls);self.assertIn('예시전자주식회사',calls)
+        self.assertEqual(p.summarize(c,2021,2025,'2026-12-28',p.rule_list())['known_count'],1)
+
+    def test_round_robin_probes_names_before_large_query_pages(self):
+        p.save_aliases('a',p.AliasesIn(aliases=['예시전상호']))
+        r1=p.parse(xml(item('1020230000001'),1))[0][0]
+        r2=p.parse(xml(item('1020230000002','예시전상호'),1))[0][0]
+        calls=[]
+        async def request(client,name,lo,hi,page):
+            calls.append((name,page))
+            return ([r2],1) if name=='예시전상호' else ([r1],10000)
+        with patch.object(p,'MAX_CALLS',2),patch.object(p,'request',AsyncMock(side_effect=request)):
+            out=asyncio.run(p.collect(self.ctx,self.c))
+        self.assertEqual(calls,[('예시',1),('예시전상호',1)])
+        self.assertEqual(out['collected'],2)
+        self.assertFalse(self.summary()['complete'])
+
+    def test_later_api_failure_keeps_successful_partial_results_and_retries_legacy_zero(self):
+        p.save_aliases('a',p.AliasesIn(aliases=['예시전상호']))
+        row=p.parse(xml(item(),1))[0][0]
+        async def request(client,name,*args):
+            if name=='예시':return [row],1
+            raise p.PatentError('KIPRIS 자체 호출 상한에 도달했습니다.')
+        with patch.object(p,'request',AsyncMock(side_effect=request)):
+            result=asyncio.run(p.collect(self.ctx,self.c))
+        self.assertEqual(result['collected'],1);self.assertTrue(result['errors'])
+        self.assertEqual(self.summary()['known_count'],1);self.assertFalse(self.summary()['complete'])
+        public_data.setting_set(p.snapshot_key('a',2021,2025),{'collected_at':db.now(),'names':p.applicant_names(self.c),'rows':[],'complete':True,'parser_version':2})
+        self.assertIsNone(p.auto_reuse(self.ctx,self.c));self.assertIsNone(self.summary()['known_count'])
+
+    def test_portfolio_uses_one_ipc_per_patent_mature_periods_and_exact_joint_applicants(self):
+        rows=[]
+        for y,code in [(2021,'B01D'),(2022,'B01D'),(2023,'H01L'),(2024,'H01L'),(2025,'C07C')]:
+            for i in range(10):
+                rows.append({'application_number':f'10{y}{i:07d}','filed':f'{y}-01-01','published':f'{y}-09-01','registered':f'{y}-12-01','title':'예시 기술','applicant':'예시|공동기관|공동기관','ipc':[code,'C01B']})
+        out=p.portfolio_analysis(rows,['예시'],2021,2025,'2026-12-28',True)
+        self.assertEqual(out['covered'],50)
+        self.assertNotIn('C01B',out['ipc_counts'])
+        self.assertEqual(out['coapplication_count'],50);self.assertEqual(out['collaborators'][0]['count'],50)
+        self.assertEqual(out['registration_count'],50)
+        self.assertEqual(out['trend']['previous_years'],[2021,2022]);self.assertEqual(out['trend']['recent_years'],[2023,2024])
+        self.assertEqual({r['code']:r['share_change'] for r in out['trend']['changes']},{'B01D':-100.0,'H01L':100.0})
+        partial=p.portfolio_analysis(rows,['예시'],2021,2025,'2026-12-28',False)
+        self.assertIsNone(partial['trend']);self.assertTrue(all(r['share'] is None for r in partial['ipc_profiles']))
+        self.assertIsNone(next(r for r in partial['ipc_profiles'] if r['code']=='H01L')['annual'][0])
+
     def test_nonmatching_search_and_incomplete_zero_are_not_patent_absence(self):
         row=p.parse(xml(item(applicant='다른회사'),1))[0][0]
         with patch.object(p,'request',AsyncMock(return_value=([row],1))):
