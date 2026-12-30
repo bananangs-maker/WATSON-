@@ -61,7 +61,7 @@ function benchmarkView(data,key,commonOnly,year){
  const graph=available?chart(data.years.map(String),lines,indicator.label+' 추이',displayUnit):
   '<p class="small muted">선택한 조건의 공통 관측값이 없습니다. 기업별 확보값 보기에서 보유한 구간을 확인할 수 있습니다.</p>';
  return `<p class="small">${esc(indicator.definition)}</p>${graph}
-  <p class="small muted">${checks.map(row=>`${row.year}년 ${row.available}/${data.companies.length}개사`).join(' · ')} · 중단영업 표시가 달라지는 구간은 옅은 선으로 표시합니다.</p>
+  <p class="small muted">${checks.map(row=>`${row.year}년 ${row.available}/${data.companies.length}개사`).join(' · ')} · 중단영업 표시가 달라지는 구간은 점선으로 표시합니다.</p>
   ${table(['기업',year+'년 수치','전기 대비','공시 검증'],cells,true)}
   <p class="small muted">선택 기업 중 확인값 ${coverage.available}개${coverage.median==null?'':` · 중앙값 ${benchmarkValue(coverage.median,indicator.unit)}`}</p>`
   +benchmarkAdvancedMatrix(data,year)+benchmarkDrivers(data,year)+benchmarkOperating(data,year);

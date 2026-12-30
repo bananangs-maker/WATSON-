@@ -486,7 +486,8 @@ function businessTrend(group, key) {
  const value = (row) => key === 'margin' ? row?.margin : row?.[key]?.value;
  const available = names.filter(name => years.some(item => value(item.rows.find(row => row.name === name)) != null));
  const unit = key === 'margin' ? '%' : '억원';
- const lines = available.slice(0,6).map(name => ({name, breaks: years.map(item => !(key === 'revenue' ? item.joined : item.profit_joined)),
+ const nameLinks = chartBusinessNameLinks(years);
+ const lines = available.slice(0,6).map(name => ({name, referenceLinks: nameLinks.get(name)||[], breaks: years.map(item => !(key === 'revenue' ? item.joined : item.profit_joined)),
   values:years.map(item => {
    const amount = value(item.rows.find(row => row.name === name));
    return amount == null ? null : amount / (unit === '%' ? 1 : 1e8);
@@ -494,7 +495,7 @@ function businessTrend(group, key) {
  }));
  if (!lines.length) return '';
  return chart(years.map(item => item.year),lines,group.label + ' 추이',unit) +
-  '<p class="small muted">동일 항목의 확인된 수치를 연결합니다. 옅은 선은 비교 기준 또는 중간 기간이 확인되지 않은 구간입니다.' +
+  '<p class="small muted">확인된 수치를 연결합니다. 점선은 중간 기간 또는 비교 기준이 미확인되었거나 명칭이 유사한 분류 사이의 참고 연결입니다.' +
   (available.length > 6 ? ' 그래프에는 최대 6개 분류를 표시합니다. 표에서 전체 항목을 확인할 수 있습니다.' : '') + '</p>';
 }
 

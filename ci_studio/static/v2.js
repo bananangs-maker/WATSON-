@@ -73,7 +73,7 @@ function chartCategoryLabels(labels,x,width,y){
  }).join('');
 }
 // Shared by both chart renderers. Connect observed values of each individual
-// series; a missing period or unverified comparison remains a lighter stroke.
+// series; a missing period or unverified comparison uses a dotted connector.
 // The connectors never create a data point, change a value or merge series.
 function chartObservationPaths(values,x,y,breaks){
  let confirmed='',caution='',previous=null;
@@ -89,10 +89,63 @@ function chartObservationPaths(values,x,y,breaks){
 }
 function chartObservationStrokes(paths,color,width=2){
  return (paths.confirmed?'<path class="series-confirmed" d="'+paths.confirmed+'" fill="none" stroke="'+color+'" stroke-width="'+width+'" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>':'')+
- (paths.caution?'<path class="series-caution" d="'+paths.caution+'" fill="none" stroke="'+color+'" stroke-width="'+width+'" stroke-opacity=".7" stroke-linecap="round" pointer-events="none"/>':'');
+ (paths.caution?'<path class="series-caution" d="'+paths.caution+'" fill="none" stroke="'+color+'" stroke-width="'+width+'" stroke-opacity=".85" stroke-dasharray="2 5" stroke-linecap="round" pointer-events="none"/>':'');
 }
 function chartCautionLegend(visible){
- return visible?'<span class="muted" title="동일 항목의 확인된 관측값을 연결한 선이며, 중간 기간 값 또는 비교 기준은 확인되지 않았습니다.">옅은 실선: 결측·비교 주의</span>':'';
+ return visible?'<span class="muted" title="동일 항목의 확인된 관측값을 연결한 선이며, 중간 기간 값 또는 비교 기준은 확인되지 않았습니다.">점선: 결측·비교 주의</span>':'';
+}
+// The original labels, values and reconciliation status are never changed.
+// A unique superficial label change is a visual candidate, not a verified
+// business reclassification. Do not equate an "other" bucket with its parent.
+function chartBusinessNameKey(name){
+ let key=String(name??'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,'');
+ const other=/(?:기타|등|외)$/.test(key);
+ if(other)key=key.replace(/(?:기타|등|외)$/,'');
+ key=key.replace(/(?:사업부문|사업부|부문|사업|소재)$/,'');
+ return key.length>=2?key+(other?'|other':'|main'):'';
+}
+function chartBusinessNameLinks(years){
+ const links=new Map();
+ const index=rows=>{
+  const grouped=new Map();
+  for(const {name} of rows){
+   const key=chartBusinessNameKey(name);
+   if(key)grouped.set(key,[...(grouped.get(key)||[]),name]);
+  }
+  return grouped;
+ };
+ for(let i=1;i<years.length;i++){
+  const before=years[i-1],after=years[i];
+  // Compare adjacent annual snapshots only, with the same disclosed basis.
+  if(Number(after.year)-Number(before.year)!==1||before.basis!==after.basis)continue;
+  const a=index(before.rows),b=index(after.rows);
+  const priorNames=new Set(before.rows.map(r=>r.name)),nextNames=new Set(after.rows.map(r=>r.name));
+  for(const [key,oldNames] of a){
+   const newNames=b.get(key);
+   if(oldNames.length!==1||newNames?.length!==1)continue;
+   const [fromName]=oldNames,[toName]=newNames;
+   if(fromName===toName||nextNames.has(fromName)||priorNames.has(toName))continue;
+   links.set(toName,[...(links.get(toName)||[]),{fromName,fromIndex:i-1,toIndex:i}]);
+  }
+ }
+ return links;
+}
+function chartReferenceStrokes(series,x,y,isLine=()=>true){
+ const paths=[];
+ for(const target of series){
+  if(!isLine(target))continue;
+  for(const link of target.referenceLinks||[]){
+   const sources=series.filter(s=>s.name===link.fromName&&s.unit===target.unit&&isLine(s));
+   if(sources.length!==1||sources[0]===target||link.toIndex!==link.fromIndex+1)continue;
+   const a=sources[0].values[link.fromIndex],b=target.values[link.toIndex];
+   if(!Number.isFinite(a)||!Number.isFinite(b))continue;
+   paths.push('<path class="series-name-reference" d="M'+x(link.fromIndex)+' '+y(a,sources[0])+' L'+x(link.toIndex)+' '+y(b,target)+'" fill="none" stroke="currentColor" stroke-width="2.4" stroke-opacity=".65" stroke-dasharray="2 5" stroke-linecap="round" aria-label="'+esc(link.fromName+' → '+target.name+' · 명칭 유사, 동일 분류 미확인')+'" pointer-events="none"/>');
+  }
+ }
+ return paths;
+}
+function chartReferenceLegend(visible){
+ return visible?'<span class="muted" title="원문 명칭이 유사한 분류 사이의 참고 연결입니다. 사업 범위의 동일 여부는 확인되지 않았으며 증감 비교에 사용할 수 없습니다.">점선: 명칭 유사·동일 분류 미확인</span>':'';
 }
 function v2Chart(labels,series,title,kind='line'){
  // Scale each explicit unit independently; connect observations without filling missing periods.
@@ -111,8 +164,8 @@ function v2Chart(labels,series,title,kind='line'){
   const x=v=>L+(v-minX)/(maxX-minX)*(w-L-R),y=v=>255-(v-minY)/(maxY-minY)*225;
   // XY scatter charts share one chronological trajectory through actual observations.
   // The connecting path is not a regression line or estimated intermediate data.
-  const trajectory=points.length>1?'<path class="scatter-trajectory" d="'+points.map((p,i)=>(i?'L':'M')+x(p.x)+' '+y(p.y)).join(' ')+'" fill="none" stroke="#1557e8" stroke-width="2" stroke-opacity=".7" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>':'';
-  return '<svg class="chart" viewBox="0 0 '+w+' 310" role="img" aria-label="'+esc(title+(trajectory?' · 확인된 기간순 연결':''))+'"><path d="M'+L+' 30V255H'+(w-R)+'" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+xTicks.map((t,i)=>'<text class="axis-tick" data-axis="bottom" x="'+x(t.value)+'" y="276" text-anchor="middle">'+t.label+'</text><text class="axis-tick" data-axis="left" x="'+(L-9)+'" y="'+(y(yTicks[i].value)+4)+'" text-anchor="end">'+yTicks[i].label+'</text>').join('')+trajectory+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="6" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="'+(L+(w-L-R)/2)+'" y="303" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="'+L+'" y="18">'+esc(b.name+' ('+b.unit+')')+'</text></svg>'+(trajectory?'<div class="legend"><span><i class="legend-dot" style="background:#1557e8"></i>확인된 기간순 연결</span></div>':'');
+  const trajectory=points.length>1?'<path class="scatter-trajectory" d="'+points.map((p,i)=>(i?'L':'M')+x(p.x)+' '+y(p.y)).join(' ')+'" fill="none" stroke="#1557e8" stroke-width="2" stroke-opacity=".85" stroke-dasharray="2 5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>':'';
+  return '<svg class="chart" viewBox="0 0 '+w+' 310" role="img" aria-label="'+esc(title+(trajectory?' · 확인된 기간순 연결':''))+'"><path d="M'+L+' 30V255H'+(w-R)+'" stroke="currentColor" fill="none" stroke-opacity=".4"/>'+xTicks.map((t,i)=>'<text class="axis-tick" data-axis="bottom" x="'+x(t.value)+'" y="276" text-anchor="middle">'+t.label+'</text><text class="axis-tick" data-axis="left" x="'+(L-9)+'" y="'+(y(yTicks[i].value)+4)+'" text-anchor="end">'+yTicks[i].label+'</text>').join('')+trajectory+points.map(p=>'<circle cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="6" fill="#1557e8"><title>'+esc(p.l+': '+a.name+' '+num(p.x)+' / '+b.name+' '+num(p.y))+'</title></circle>').join('')+'<text x="'+(L+(w-L-R)/2)+'" y="303" text-anchor="middle">'+esc(a.name+' ('+a.unit+')')+'</text><text x="'+L+'" y="18">'+esc(b.name+' ('+b.unit+')')+'</text></svg>'+(trajectory?'<div class="legend"><span><i class="legend-dot" style="background:#1557e8"></i>점선: 확인된 기간순 연결</span></div>':'');
  }
  if(kind==='pie'){
    const values=series[0]?.values||[],total=values.reduce((a,b)=>a+(b??0),0);if(total<=0)return empty('구성비 미확인','');
@@ -134,6 +187,7 @@ function v2Chart(labels,series,title,kind='line'){
  let p=[];units.forEach((u,j)=>{p.push('<text x="'+(j?w-R:L)+'" y="12" text-anchor="'+(j?'end':'start')+'">'+esc(u)+'</text>');for(const t of ticks[u]){const yy=y(t.value,u);if(!j)p.push('<line class="gridline" x1="'+L+'" x2="'+(w-R)+'" y1="'+yy+'" y2="'+yy+'"/>');p.push('<text class="axis-tick" data-axis="'+(j?'right':'left')+'" x="'+(j?w-R+8:L-8)+'" y="'+(yy+4)+'" text-anchor="'+(j?'start':'end')+'">'+t.label+'</text>')}});
  p.push(chartCategoryLabels(labels,x,w,h-15));
  const barSeries=series.filter((s,i)=>kind==='stack'||kind==='bar'&&s.unit===units[0]);
+ const references=chartReferenceStrokes(series,x,(v,s)=>y(v,s.unit),s=>!barSeries.includes(s));p.push(...references);
  const stacks={};let hasCaution=false;
  series.forEach((s,j)=>{const color=s.color||colors[j%colors.length],isBar=barSeries.includes(s);
   if(!isBar){
@@ -146,7 +200,7 @@ function v2Chart(labels,series,title,kind='line'){
    }else{p.push('<circle cx="'+x(i)+'" cy="'+y(v,s.unit)+'" r="3" fill="'+color+'"><title>'+titleText+'</title></circle>')}
   });
  });
- return '<svg class="chart" viewBox="0 0 '+w+' '+h+'" role="img" aria-label="'+esc(title)+'">'+p.join('')+'</svg><div class="legend">'+series.map((s,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(s.name)+' ('+esc(s.unit)+')</span>').join('')+chartCautionLegend(hasCaution)+'</div>';
+ return '<svg class="chart" viewBox="0 0 '+w+' '+h+'" role="img" aria-label="'+esc(title)+'">'+p.join('')+'</svg><div class="legend">'+series.map((s,i)=>'<span><i class="legend-dot" style="background:'+colors[i%colors.length]+'"></i>'+esc(s.name)+' ('+esc(s.unit)+')</span>').join('')+chartCautionLegend(hasCaution)+chartReferenceLegend(references.length>0)+'</div>';
 }
 function v2Card(title,labels,series,kind='line',foot='',key=title){
  const hidden=v2State.hidden.has(key);if(hidden&&!v2State.edit)return '';
@@ -170,7 +224,8 @@ function v2BusinessGroup(data,key){
  let names=[...new Set(years.flatMap(y=>y.rows.map(r=>r.name)))],labels=years.map(y=>String(y.year));
  if(v2State.category&&names.includes(v2State.category))names=names.filter(n=>n===v2State.category);
  const signed=latest.rows.some(r=>r.contribution_share!=null),shareValue=r=>signed?r?.contribution_share:r?.share;
- const lines=field=>names.map(n=>({name:n,unit:field==='share'?'%':'억원',breaks:years.map(y=>!y.joined),values:years.map(y=>{let r=y.rows.find(x=>x.name===n),v=field==='share'?shareValue(r):r?.revenue?.value;return v==null?null:field==='share'?v:v/1e8})}));
+ const nameLinks=chartBusinessNameLinks(years);
+ const lines=field=>names.map(n=>({name:n,unit:field==='share'?'%':'억원',referenceLinks:nameLinks.get(n)||[],breaks:years.map(y=>!y.joined),values:years.map(y=>{let r=y.rows.find(x=>x.name===n),v=field==='share'?shareValue(r):r?.revenue?.value;return v==null?null:field==='share'?v:v/1e8})}));
  const latestRows=latest.rows.filter(r=>names.includes(r.name));const share=latestRows.map(shareValue),amount=latestRows.map(r=>r.revenue?.value==null?null:r.revenue.value/1e8);
  if(!names.length)return empty('사업별 수치 미확인',latest.status||'공시 표와 재무 매출 합계 검증 필요');
  const title=group.label,proof='<p>'+esc(latest.basis||'')+' · '+esc(latest.status||'')+'</p>'+v2Evidence(latest.total,data);

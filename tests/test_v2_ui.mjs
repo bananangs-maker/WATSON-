@@ -482,7 +482,7 @@ test('all XY scatter charts connect actual observations in period order behind t
   assert.equal(trajectory[1],'M'+points[0]+' L'+points[1]+' L'+points[2]);
   assert.ok(markup.indexOf('scatter-trajectory')<markup.indexOf('<circle'));
   assert.match(trajectory[0],/stroke-width="2"/);
-  assert.doesNotMatch(trajectory[0],/stroke-dasharray/);
+  assert.match(trajectory[0],/stroke-dasharray="2 5"/);
   assert.match(markup,/2021: X 8 \/ Y 2/);
   assert.match(markup,/2022: X 1 \/ Y 6/);
   assert.match(markup,/2025: X 0 \/ Y 1/);
@@ -513,19 +513,21 @@ test('all time-series renderers connect observed points even across a gap or unv
   const caution=markup.match(/class="series-caution" d="([^"]+)"/)[1];
   assert.equal(normal,'M'+points[0]+' M'+points[1]+' M'+points[2]+' L'+points[3]+' ');
   assert.equal(caution,'M'+points[0]+' L'+points[1]+' M'+points[1]+' L'+points[2]+' ');
-  assert.match(markup,/옅은 실선: 결측·비교 주의/);
-  assert.doesNotMatch(markup,/실적 2022:|NaN|Infinity|stroke-dasharray/);
+  assert.match(markup,/점선: 결측·비교 주의/);
+  assert.match(markup,/class="series-caution"[^>]*stroke-dasharray="2 5"/);
+  assert.doesNotMatch(markup,/class="series-confirmed"[^>]*stroke-dasharray/);
+  assert.doesNotMatch(markup,/실적 2022:|NaN|Infinity/);
  }
 });
 
-test('business revenue and share trend cards connect the same original classification only',()=>{
+test('business trends connect unique similar labels with dotted reference lines without changing values',()=>{
  const makeRow=(name,value,share)=>({name,revenue:{value:value*1e8},share});
  ctx.businessTrendFixture={business:[{key:'segment',label:'영업부문',years:[
-  {year:2021,rows:[makeRow('반도체소재',630,63),makeRow('디스플레이소재',170,17),makeRow('기타',200,20)],joined:false,total:{value:1000e8}},
-  {year:2022,rows:[makeRow('반도체소재',650,65),makeRow('디스플레이소재',150,15),makeRow('기타',200,20)],joined:false,total:{value:1000e8}},
-  {year:2023,rows:[makeRow('반도체',700,70),makeRow('디스플레이',100,10),makeRow('기타',200,20)],joined:false,total:{value:1000e8}},
-  {year:2024,rows:[makeRow('반도체',750,75),makeRow('디스플레이',120,12),makeRow('기타',130,13)],joined:false,total:{value:1000e8}},
-  {year:2025,rows:[makeRow('반도체',800,80),makeRow('디스플레이',100,10),makeRow('기타',100,10)],joined:true,total:{value:1000e8}}
+  {year:2021,rows:[makeRow('반도체소재',630,63),makeRow('디스플레이소재',170,17),makeRow('2차전지소재등',200,20)],joined:false,total:{value:1000e8}},
+  {year:2022,rows:[makeRow('반도체소재',650,65),makeRow('디스플레이소재',150,15),makeRow('2차전지소재외',200,20)],joined:false,total:{value:1000e8}},
+  {year:2023,rows:[makeRow('반도체',700,70),makeRow('디스플레이',100,10),makeRow('2차전지외',200,20)],joined:false,total:{value:1000e8}},
+  {year:2024,rows:[makeRow('반도체',750,75),makeRow('디스플레이',120,12),makeRow('2차전지외',130,13)],joined:false,total:{value:1000e8}},
+  {year:2025,rows:[makeRow('반도체',800,80),makeRow('디스플레이',100,10),makeRow('2차전지외',100,10)],joined:true,total:{value:1000e8}}
  ]}],evidence:{}};
  js("v2State.category=''");
  const markup=js("v2BusinessGroup(businessTrendFixture,'segment')");
@@ -534,10 +536,39 @@ test('business revenue and share trend cards connect the same original classific
   assert.match(card,/class="series-caution"/);
   assert.match(card,/class="series-confirmed"/);
   assert.equal((card.match(/<circle /g)||[]).length,15);
+  const links=[...card.matchAll(/<path class="series-name-reference" d="M([^"]+) L([^"]+)"[^>]*>/g)];
+  const points=new Set([...card.matchAll(/<circle cx="([^"]+)" cy="([^"]+)"/g)].map(([,x,y])=>x+' '+y));
+  assert.equal(links.length,4);
+  for(const [tag,a,b] of links){assert.ok(points.has(a)&&points.has(b));assert.match(tag,/stroke-dasharray="2 5"/)}
+  assert.match(card,/반도체소재 → 반도체/);
+  assert.match(card,/디스플레이소재 → 디스플레이/);
+  assert.match(card,/2차전지소재등 → 2차전지소재외/);
+  assert.match(card,/2차전지소재외 → 2차전지외/);
+  assert.match(card,/점선: 명칭 유사·동일 분류 미확인/);
   assert.match(card,/반도체소재 2021:/);
   assert.match(card,/반도체소재 2022:/);
   assert.doesNotMatch(card,/반도체소재 2023:|반도체 2022:/);
  }
  const bars=markup.split('<h3>영업부문 매출액 합계</h3>')[1].split('</section>')[0];
- assert.doesNotMatch(bars,/series-caution|series-confirmed/);
+ assert.doesNotMatch(bars,/series-caution|series-confirmed|series-name-reference/);
+});
+
+
+test('reference links reject ambiguous candidates, different bases, unrelated categories and gaps',()=>{
+ const run=axisHarness();
+ for(const expression of [
+  "[{year:2021,rows:[{name:'전자소재'},{name:'전자사업'}]},{year:2022,rows:[{name:'전자'}]}]",
+  "[{year:2021,rows:[{name:'전자소재'}]},{year:2022,rows:[{name:'전자'},{name:'전자사업'}]}]",
+  "[{year:2021,rows:[{name:'전자소재외'}]},{year:2022,rows:[{name:'전자'}]}]",
+  "[{year:2021,basis:'외부매출',rows:[{name:'전자소재'}]},{year:2022,basis:'총매출',rows:[{name:'전자'}]}]",
+  "[{year:2021,rows:[{name:'전자소재'}]},{year:2022,rows:[{name:'바이오'}]}]",
+  "[{year:2021,rows:[{name:'전자소재'}]},{year:2023,rows:[{name:'전자'}]}]"
+ ])assert.equal(run('chartBusinessNameLinks('+expression+').size'),0);
+ const legacy=run("chart(['2021','2022'],[{name:'전자소재',values:['12',null]},{name:'전자',values:[null,'16'],referenceLinks:[{fromName:'전자소재',fromIndex:0,toIndex:1}]}],'사업별 추이','억원')");
+ assert.match(legacy,/class="series-name-reference"[^>]*stroke-dasharray="2 5"/);
+ assert.equal((legacy.match(/<circle /g)||[]).length,2);
+ const absent=run("v2Chart(['2021','2022'],[{name:'전자소재',unit:'억원',values:[null,null]},{name:'전자',unit:'억원',values:[null,16],referenceLinks:[{fromName:'전자소재',fromIndex:0,toIndex:1}]}],'사업별 추이')");
+ assert.doesNotMatch(absent,/series-name-reference|명칭 유사/);
+ const separateUnits=run("v2Chart(['2021','2022'],[{name:'전자소재',unit:'억원',values:[12,null]},{name:'전자',unit:'%',values:[null,16],referenceLinks:[{fromName:'전자소재',fromIndex:0,toIndex:1}]}],'사업별 추이')");
+ assert.doesNotMatch(separateUnits,/series-name-reference/);
 });
