@@ -26,9 +26,9 @@ test('only sourced results appear; no placeholder cards, unverified hypotheses o
  const html=run(`deepPanel({scope:'CFS',year:2025,cases:{
   financial:{domain:'financial',title:'성과',phenomenon:[{text:'영업익 증가',classification:'확인된 사실 및 원인',sources:[{document_id:1,locator:'row',title:'공시'}]}],direct_causes:[{text:'공시 설명: 판가 상승',classification:'확인된 사실 및 원인',sources:[{document_id:1,locator:'row',title:'공시'}]},{text:'근거 미확인',classification:'미확인 사항',sources:[]}],gaps:[{text:'추가 원문을 확인하십시오.',classification:'미확인 사항',sources:[]}]},
   production:{domain:'production',title:'설비',phenomenon:[{text:'자료 없음',classification:'미확인 사항',sources:[]}]}
- }},['financial','production'],false,{performance:{hypotheses:[{title:'확인 필요 가설',status:'근거 부족',reason:'원인 확인 필요',evidence_ids:[]}]}})`);
+ }},['financial','production'],false,{performance:{hypotheses:[{title:'확인 필요 가설',status:'근거 부족',reason:'원인 확인 필요',evidence_ids:[]},{title:'부분 확인 가설',status:'부분 확인',reason:'일부 확인',evidence_ids:['E1']}]}})`);
  assert.match(html,/핵심 변화/);assert.match(html,/공시 설명: 판가 상승/);assert.match(html,/원인 및 근거/);assert.match(html,/source1/);
- assert.doesNotMatch(html,/원인 확인 필요|근거 미확인|추가 원문을 확인하십시오|자료 없음|확인 필요 가설|<h3>설비<\/h3>/);
+ assert.doesNotMatch(html,/원인 확인 필요|근거 미확인|추가 원문을 확인하십시오|자료 없음|확인 필요 가설|부분 확인 가설|교차 검증 결과|<h3>설비<\/h3>/);
 });
 test('no result still allows silent automatic source discovery',()=>{
  const html=run(`deepPanel({version:2,scope:'CFS',year:2025,quarter:4,discovery_needed:true,cases:{financial:{domain:'financial',title:'성과',phenomenon:[]}}},['financial'],true,{})`);

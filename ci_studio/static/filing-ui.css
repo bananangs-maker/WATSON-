@@ -86,8 +86,4 @@
 .deep-result-overview .deep-kpi strong{font-size:clamp(23px,2.7vw,34px);letter-spacing:-.04em;overflow-wrap:anywhere}
 .deep-result-overview .deep-margin{margin-bottom:0}
 .deep-cause-result p{border-left:2px solid var(--argus-loader-accent,#3979de);padding:5px 9px;margin:6px 0}
-.deep-hypothesis-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px}
-.deep-hypothesis-grid .deep-hypothesis{border:1px solid var(--border);border-radius:7px;padding:10px;min-width:0}
-.deep-hypothesis-grid .deep-hypothesis:last-child{border-bottom:1px solid var(--border)}
-.deep-hypothesis-grid .deep-hypothesis p{margin-top:7px}
 @media(max-width:720px){.deep-result-overview.deep-has-bridge{grid-template-columns:1fr}}

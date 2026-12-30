@@ -360,8 +360,6 @@ function performancePanel(data, domains=['financial','risk','business','producti
  }
 
  if(production&&p.production_changes?.length)blocks+='<details class="filing-finding"><summary>생산·가동률 동기간 변화</summary><div class="finding-detail">'+table(['동일 분류','항목','전기','당기','증감','기준'],p.production_changes.map(r=>[esc(r.label),esc(r.metric),num(r.previous,2)+' '+esc(r.unit),num(r.current,2)+' '+esc(r.unit),change(r.change,r.unit==='%'?'%p':r.unit),esc(r.scope+' · '+r.basis)]),true)+source(p.production_changes.flatMap(r=>r.evidence_ids))+'</div></details>';
- const hs=(p.hypotheses||[]).filter(h=>['확인','부분 확인','반증'].includes(h.status)&&h.evidence_ids?.some(id=>ev[id])&&compactAnalysisText(h.reason)&&(financial||risk&&/자금조달/.test(h.title)||production&&/상각|설비|회수/.test(h.title)||business&&/전가|산업|원가/.test(h.title)));
- if(hs.length)blocks+='<div class="panel-body"><h3>가설 검증 및 반증</h3>'+hs.map(h=>'<details class="filing-finding"><summary><span class="finding-title">'+esc(h.title)+'</span>'+badge(h.status,h.status==='근거 부족'?'amber':'')+'</summary><div class="finding-detail"><p>'+esc(compactAnalysisText(h.reason))+'</p>'+source(h.evidence_ids)+'</div></details>').join('')+'</div>';
  if(!blocks&&p.bank&&!financial)return '';
  if(blocks&&p.gaps?.length)blocks+='<details class="filing-finding"><summary>근거·기준</summary><div class="finding-detail">'+p.gaps.map(compactAnalysisText).filter(Boolean).map(g=>'<p class="small muted">'+esc(g)+'</p>').join('')+'</div></details>';
  return blocks?panel('재무성과 요인분해 · 교차 검증','<p class="panel-body small muted">'+esc(p.scope||data.scope||'')+' · 기준일 '+esc(p.as_of||data.as_of||'')+'</p>'+blocks):'';
@@ -703,17 +701,15 @@ function deepPanel(data,domains=['financial'],refresh=false,analysis=null){
   const unique=items=>[...new Map(items.map(i=>[compactAnalysisText(i.text),i])).values()];
   const causes=unique([...opLines,...confirmed(c.root_causes)]).slice(0,3);
   const root=causes.map(line).join('');
-  const hypotheses=isFinancial?(analysis?.performance?.hypotheses||[]).filter(h=>['확인','부분 확인','반증'].includes(h.status)&&h.evidence_ids?.length&&compactAnalysisText(h.reason)).slice(0,3):[];
-  const validation=hypotheses.length?'<section class="deep-focus deep-validated"><h4>교차 검증 결과</h4><div class="deep-hypothesis-grid">'+hypotheses.map(h=>'<div class="deep-hypothesis"><strong>'+esc(h.title)+'</strong>'+badge(h.status,h.status==='반증'?'':'amber')+'<p>'+esc(compactAnalysisText(h.reason))+'</p></div>').join('')+'</div></section>':'';
   const next=unique([...confirmed(c.impacts),...confirmed(c.prospects),...confirmed(c.structural)]).slice(0,3);
   const watch=next.map(line).join('');
-  const refs=[...new Set([...(b?.total_evidence_ids||[]),...effects.flatMap(e=>e.evidence_ids||[]),...(margin?.evidence_ids||[]),...hypotheses.flatMap(h=>h.evidence_ids||[])])].filter(id=>analysis?.evidence?.[id]);
+  const refs=[...new Set([...(b?.total_evidence_ids||[]),...effects.flatMap(e=>e.evidence_ids||[]),...(margin?.evidence_ids||[])])].filter(id=>analysis?.evidence?.[id]);
   const numericProof=refs.length?'<details class="deep-proof"><summary>정량 근거 및 산식 · '+refs.length+'개</summary>'+table(['항목','기간','원문 수치','원문 위치','접수번호','출처'],filingEvidenceRows(refs,analysis.evidence),true)+'</details>':'';
-  if(!lead&&!quantified&&!root&&!validation&&!watch&&!blocks)return '';
+  if(!lead&&!quantified&&!root&&!watch&&!blocks)return '';
   const highlights=(lead?'<section class="deep-focus deep-headline"><h4>핵심 변화</h4>'+lead+'</section>':'')+quantified;
   return '<article class="deep-case"><h3>'+esc(c.title)+'</h3>'+
     (highlights?'<div class="deep-result-overview '+(lead&&quantified?'deep-has-bridge':'')+'">'+highlights+'</div>':'')+
-    (root?'<section class="deep-focus deep-cause-result"><h4>원인 및 근거</h4>'+root+'</section>':'')+validation+
+    (root?'<section class="deep-focus deep-cause-result"><h4>원인 및 근거</h4>'+root+'</section>':'')+
     (watch?'<section class="deep-focus"><h4>파급효과·회복 변수</h4>'+watch+'</section>':'')+numericProof+
     (blocks||proof?'<details class="deep-proof deep-details"><summary>세부 검증 결과 및 근거</summary><div class="deep-stages">'+blocks+'</div>'+proof+'</details>':'')+'</article>';
  }).join('');

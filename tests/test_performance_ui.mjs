@@ -31,9 +31,9 @@ test('generated analysis removes redundant caution from cached text but keeps ev
  assert.equal(c.compactAnalysisText('매출원가 증가율이 매출 증가율을 상회하여 매출원가율이 상승했습니다. 원가 성장률 둔화만으로 원가 구조 개선을 판단하지 않습니다.'),'매출원가 증가율이 매출 증가율을 상회하여 매출원가율이 상승했습니다.');
  assert.equal(c.compactAnalysisText('공시 설명: '+reason),'공시 설명: '+reason);
  assert.equal(c.compactAnalysisText('손익 반영 감가·무형상각비 비교 미확인.'),'손익 반영 감가·무형상각비 비교 미확인.');
- const html=c.performancePanel({performance:{annual:false,bridges:[],hypotheses:[{title:'제조·판매 단계 원가 부담',status:'부분 확인',reason,next_step:'관련 주석 및 원문 확인',evidence_ids:['E1']}],gaps:['손익 반영 감가·무형상각비 비교 미확인.']},evidence:{E1:{label:'매출원가율',year:2025,value:3,document_id:1,locator:'공시 표'}}},['financial']);
- assert.match(html,/매출원가율이 상승했습니다/);assert.match(html,/부분 확인/);assert.match(html,/손익 반영 감가·무형상각비 비교 미확인/);
- assert.doesNotMatch(html,/별도 검증해야|다음 검증|관련 주석 및 원문 확인/);
+ const html=c.performancePanel({performance:{annual:false,bridges:[{label:'영업이익',unit:'원',change:1,previous:2,current:3,residual:0,reconciles:true,method:'공시 손익',effects:[{label:'매출 증가',amount:1,contribution:100,evidence_ids:[]}],evidence_ids:[]}],hypotheses:[{title:'제조·판매 단계 원가 부담',status:'부분 확인',reason,next_step:'관련 주석 및 원문 확인',evidence_ids:['E1']}],gaps:['손익 반영 감가·무형상각비 비교 미확인.']},evidence:{E1:{label:'매출원가율',year:2025,value:3,document_id:1,locator:'공시 표'}}},['financial']);
+ assert.match(html,/매출 증가/);assert.match(html,/손익 반영 감가·무형상각비 비교 미확인/);
+ assert.doesNotMatch(html,/가설 검증 및 반증|제조·판매 단계 원가 부담|부분 확인|별도 검증해야|다음 검증|관련 주석 및 원문 확인/);
 });
 
 test('unverified-only hypotheses do not create a performance result panel',()=>{const c=context();assert.equal(c.performancePanel({performance:{annual:false,bridges:[],hypotheses:[{title:'검토 필요',status:'근거 부족',reason:'추가 검증 필요'}],gaps:['자료 없음']}},['financial']),'');});

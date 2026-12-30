@@ -326,11 +326,6 @@ def draft_sections(ctx,template_sections=None):
             linked.append(report_evidence.sourced(analysis,table(['설비 관련 비용','전기(억원)','당기(억원)','변동(억원)','범위'],
                 [[r['label'],round(r['previous']/1e8,2),round(r['current']/1e8,2),round(r['change']/1e8,2),r['classification']] for r in costs],'calculated'),
                 [e for r in costs for e in r['evidence_ids']]))
-        hypotheses=performance.get('hypotheses',[])
-        if hypotheses:
-            linked.append(report_evidence.sourced(analysis,table(['원인 가설','검증 상태','검증·반증 및 후속 확인'],
-                [[h['title'],h['status'],h['reason']+' '+h['next_step']] for h in hypotheses],'interpretation'),
-                [ref for h in hypotheses for ref in h['evidence_ids']]))
     if 'financial' in chosen:
         lookup['financial']['blocks'].extend(linked)
         lookup['financial']['missing']+=performance.get('gaps',[])
