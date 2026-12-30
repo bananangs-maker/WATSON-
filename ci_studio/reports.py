@@ -310,8 +310,16 @@ def draft_sections(ctx,template_sections=None):
         for b in performance.get('bridges',[]):
             unit='억원' if b['unit']=='원' else b['unit']
             scale=1e8 if b['unit']=='원' else 1
-            item=table(['요인 · '+b['label'],'기여 ('+unit+')','기여 비중(%)'],
-                       [[e['label'],round(e['amount']/scale,2),'미확인' if e['contribution'] is None else round(e['contribution'],2)] for e in b['effects']], 'calculated')
+            def input_value(e,key):
+                i=e.get('input') or {};v=i.get(key)
+                if v is None:return '—'
+                u=i['unit'];return str(round(v/(1e8 if u=='원' else 1),2))+('억원' if u=='원' else u)
+            def factor_rows(e,depth=0):
+                row=[('↳ '*depth)+e['label'],input_value(e,'previous'),input_value(e,'current'),round(e['amount']/scale,2),
+                     '—' if depth or e['contribution'] is None else round(e['contribution'],2)]
+                return [row]+[r for child in e.get('children',[]) for r in factor_rows(child,depth+1)]
+            item=table(['요인 · '+b['label'],'전기 입력','당기 입력','기여 ('+unit+')','기여 비중(%)'],
+                       [row for e in sorted(b['effects'],key=lambda e:-abs(e['amount'])) for row in factor_rows(e)], 'calculated')
             item['description']=b['method']+' · 실제 변동 '+str(round(b['change']/scale,2))+unit
             linked.append(report_evidence.sourced(analysis,item,b['evidence_ids']))
         advanced=performance.get('advanced') or {}
