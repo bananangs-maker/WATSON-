@@ -20,7 +20,7 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.23-consistent-performance'
+VERSION='filings-2.24-receipt-period'
 _RESULT_CACHE=OrderedDict()
 _RESULT_CACHE_LOCK=threading.Lock()
 _RESULT_CACHE_LIMIT=16*1024*1024

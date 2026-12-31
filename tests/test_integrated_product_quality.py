@@ -24,7 +24,7 @@ class IntegratedQuality(unittest.TestCase):
                     parse_notes=bool(content)))
             document(receipt,'OpenDART','2026-03-16','2025-12-31',[(y,k,v) for y,row in SOL.items() for k,v in row.items()])
             content='<h2>비용의 성격별 분류</h2><p>(단위 : 천원)</p><table><thead><tr><th>구분</th><th>당기</th><th>전기</th></tr></thead>'+''.join(f'<tr><td>{n}</td><td>{b:,}</td><td>{a:,}</td></tr>' for n,a,b in COST)+'</table>'
-            document(receipt+':viewer-notes','OpenDART 원문','2026-03-16','2025-12-31',content=content)
+            document(receipt+':viewer-notes','OpenDART 원문','2026-03-16','2026-03-16',content=content)
             cutoff='2026-03-17'
             fin=store.financials('soulbrain',cutoff,'CFS',True,False,True)
             a=fin.report(2025,4,'annual');b=fin.report(2024,4,'annual')

@@ -141,22 +141,25 @@ def supplement_da(company_id,as_of,scope,facts_list,demo=False,docs=None):
     latest={}
     for d in source:
         if d['provider'] not in ('DART 공시 버전','OpenDART','DART 감사보고서','DART 정기보고서 재무제표'):continue
-        ref=d['reference_date'];key=(int(ref[:4]),(int(ref[5:7])+2)//3)
+        ref=d['reference_date'];key=(int(ref[:4]),4 if d['provider']=='DART 감사보고서' else (int(ref[5:7])+2)//3)
         if key not in missing and key not in annual:continue
         receipt=d['external_id'].split(':')[0]
         stamp=(d['published_at'],receipt)
         if key not in latest or stamp>latest[key][0]:latest[key]=(stamp,receipt)
     if not latest:return facts_list
+    # Original note documents often use the publication date as their
+    # reference_date. Only the anchored statement/filing receipt identifies
+    # the actual report period. Never interpret its publication year as FY.
+    periods={receipt:key for key,(_,receipt) in latest.items()}
     byid={d['id']:d for d in source if d['provider'] in ('OpenDART 원문','DART 감사보고서','DART 정기보고서 재무제표')
-          and (int(d['reference_date'][:4]),(int(d['reference_date'][5:7])+2)//3) in latest
-          and d['external_id'].split(':')[0]==latest[(int(d['reference_date'][:4]),(int(d['reference_date'][5:7])+2)//3)][1]}
+          and d['external_id'].split(':')[0] in periods}
     if not byid:return facts_list
     viewer_receipts={d['external_id'].split(':')[0] for d in byid.values() if d['external_id'].endswith(':viewer-notes')}
     byid={i:d for i,d in byid.items() if d['provider']!='OpenDART 원문' or d['external_id'].endswith(':viewer-notes') or d['external_id'].split(':')[0] not in viewer_receipts}
     candidates={}
     with connection() as conn:
         for row in rows(conn,"SELECT * FROM notes WHERE scope=? AND document_id IN ("+','.join('?' for _ in byid)+") AND (title LIKE '%부문%' OR title LIKE '%감가상각%')", (scope,*byid)):
-            d=byid[row['document_id']];ref=d['reference_date'];y,q=int(ref[:4]),(int(ref[5:7])+2)//3
+            d=byid[row['document_id']];y,q=periods[d['external_id'].split(':')[0]]
             if (y,q) not in missing and (y,q) not in annual:continue
             cell=cached_combined_da(row,d,y,q,fin.get('revenue',y,q,'ytd'),fin.get('operating_profit',y,q,'ytd'))
             if cell:candidates.setdefault((y,q),[]).append(cell)
@@ -175,23 +178,26 @@ def supplement_da(company_id,as_of,scope,facts_list,demo=False,docs=None):
     from .performance import cost_nature,nature_da
     from .disclosure_detail import filing_terms
     nature={}
-    with connection() as conn:
-        notes=rows(conn,"SELECT * FROM notes WHERE scope=? AND document_id IN ("+','.join('?' for _ in byid)+") AND title LIKE '%성격%'",(scope,*byid))
-    grouped={}
-    for note in notes:
-        d=byid[note['document_id']];ref=d['reference_date'];y,q=int(ref[:4]),(int(ref[5:7])+2)//3
-        if (y,q) not in annual:continue
-        note['tables']=json.loads(note.pop('tables_json'))
-        note.update(receipt=d['external_id'].split(':')[0],url=d['url'])
-        grouped.setdefault(y,[]).append(note)
-    for y,notes in grouped.items():
+    from .filing_analysis import read_receipt
+    by_receipt={}
+    for d in source:
+        receipt=d['external_id'].split(':')[0]
+        if receipt in periods and (d['provider']=='OpenDART' or d['id'] in byid):
+            by_receipt.setdefault(receipt,[]).append(d)
+    for receipt,selected in by_receipt.items():
+        y,q=periods[receipt]
+        if (y,q) not in annual or not any(d['id'] in byid for d in selected):continue
         values={z:{k:fin.get(k,z,4,'ytd') for k in ('revenue','operating_profit')} for z in (y-1,y)}
-        key=('nature',tuple((byid[n['document_id']]['checksum'],n['locator']) for n in notes),y,
+        key=('nature-v2',tuple(sorted(d['checksum'] for d in selected)),y,
              tuple(tuple(v.values()) for v in values.values()))
         with _DA_LOCK:cached=_DA_CACHE.get(key,False)
         if cached is False:
+            # Same reader as deep analysis: old stored tables are re-parsed
+            # and explicit reporting-term headers inherit statement metadata.
+            with connection() as conn:
+                notes,statements=read_receipt(conn,selected,receipt,y,scope)
             evidence={}
-            n=cost_nature(notes,y,values,evidence,filing_terms(notes,[],y))
+            n=cost_nature(notes,y,values,evidence,filing_terms(notes,statements,y))
             cached={}
             if n:
                 for z,side in ((y-1,'previous'),(y,'current')):
@@ -210,7 +216,7 @@ def supplement_da(company_id,as_of,scope,facts_list,demo=False,docs=None):
             # correction. A verified later comparative may supersede an
             # older value, but not a correction published after that table.
             own=latest.get((z,4))
-            doc=next((byid[n['document_id']] for n in notes if byid[n['document_id']]['checksum']==checksum),None)
+            doc=next((d for d in selected if d['checksum']==checksum),None)
             if doc is None:continue
             receipt=doc['external_id'].split(':')[0]
             if own and own[0]>(doc['published_at'],receipt):continue
