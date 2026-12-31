@@ -388,7 +388,7 @@ function performancePanel(data, domains=['financial','risk','business','producti
  return blocks?panel('재무성과 요인분해 · 교차 검증','<p class="panel-body small muted">'+esc(p.scope||data.scope||'')+' · 기준일 '+esc(p.as_of||data.as_of||'')+'</p>'+blocks):'';
 }
 
-function filingCore(data) {
+function filingCore(data, secondary=false) {
  const riskCount = data.findings.filter(row => row.tone === 'negative').length;
  const improvements = data.findings.filter(row => row.tone === 'positive').length;
  const checks = panel('주요 변화와 확인 사항', `<div class="panel-body filing-filters"><label>보기
@@ -403,7 +403,9 @@ function filingCore(data) {
  </details>`;
  const narrative = data.narratives.length ? panel('함께 확인할 공시 문장', data.narratives.slice(0, 5).map(note =>
   `<details class="filing-finding"><summary><span class="finding-title">${esc(note.title)}</span></summary><div class="finding-detail"><p>${esc(note.excerpt)}</p><p class="small muted">${esc(note.status)}</p>${sourceBtn(note.document_id)}</div></details>`).join('')) : '';
- return deepPanel(data.deep_analysis,['financial','risk'],true,data) + filingScorecard(data) + performancePanel(data,['financial','risk','business','production']) + checks + filingBridge(data) + trend + narrative + coverage;
+ const detail=performancePanel(data,['financial','risk','business','production']) + checks + trend + coverage;
+ if(secondary)return uiDeferred('상세 요인분해·추이·공시 근거',detail);
+ return filingScorecard(data)+deepPanel(data.deep_analysis,['financial','risk'],true,data)+detail+filingBridge(data)+narrative;
 }
 
 function filingEvidencePeriod(cell) {
@@ -724,7 +726,7 @@ function deepPanel(data,domains=['financial'],refresh=false,analysis=null){
   const unique=items=>[...new Map(items.map(i=>[compactAnalysisText(i.text),i])).values()];
   const causes=unique([...opLines,...confirmed(c.root_causes)]).slice(0,3);
   const root=causes.map(line).join('');
-  const next=unique([...confirmed(c.impacts),...confirmed(c.prospects),...confirmed(c.structural)]).slice(0,3);
+  const next=unique([...confirmed(c.impacts),...confirmed(c.prospects),...confirmed(c.structural)]).filter(i=>!isFinancial||/영업이익|영업손익|현금흐름|차입|수익성|원가율|판관비|설비투자/.test(i.text)).slice(0,2);
   const watch=next.map(line).join('');
   const refs=[...new Set([...(b?.total_evidence_ids||[]),...effects.flatMap(e=>e.evidence_ids||[]),...(margin?.evidence_ids||[])])].filter(id=>analysis?.evidence?.[id]);
   const numericProof=refs.length?'<details class="deep-proof"><summary>정량 근거 및 산식 · '+refs.length+'개</summary>'+table(['항목','기간','원문 수치','원문 위치','접수번호','출처'],filingEvidenceRows(refs,analysis.evidence),true)+'</details>':'';

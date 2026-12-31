@@ -310,6 +310,17 @@ def cost_nature(notes,year,values,evidence,terms=None):
     return dict(rows=rows,previous=total0['value'],current=total1['value'],evidence_ids=ids(*(t['evidence_ids'] for t in totals)),method='동일 공시의 비교 열 · 매출−영업이익 및 비용 합계 대조')
 
 
+def nature_da(nature,side):
+    """Select exactly one combined row or two disjoint expense rows."""
+    rows=nature['rows'];combined=[r for r in rows if r['label']=='감가·무형상각']
+    separate=[r for r in rows if r['label'] in ('감가상각','무형자산상각')]
+    if len(combined)==1 and not separate:da=combined
+    elif not combined and len(separate)==2 and {r['label'] for r in separate}=={'감가상각','무형자산상각'}:da=separate
+    else:return None
+    if not all(r[side]>=0 for r in da):return None
+    return dict(value=sum(r[side] for r in da),evidence_ids=ids(*(r[side+'_evidence_ids'] for r in da)))
+
+
 PRICE_PATTERN=re.compile(r'(?:또한\s*)?([가-힣A-Za-z0-9][가-힣A-Za-z0-9·ㆍ ()/\-]{0,38}?)의\s*(판매가격|판매단가|원재료\s*(?:매입)?가격|매입가격)(?:은|는|이|가)?\s*전년(?:\s*\(제\s*\d+기\))?\s*대비\s*(약\s*)?(\d+(?:\.\d+)?)\s*%\s*(상승|하락)')
 
 
@@ -320,6 +331,9 @@ def price_changes(notes,year,evidence):
         for line in n['body'].splitlines():
             for m in PRICE_PATTERN.finditer(line):
                 name=re.sub(r'^또한\s*','',m[1]).strip()
+                # The flattened document may prefix prose with a section heading.
+                name=re.sub(r'^주요\s*(?:제품|원재료)\s*(?:등의|의)?\s*가격\s*(?:변동\s*)?추이\s*','',name).strip()
+                if not name:continue
                 kind='sale' if m[2].startswith('판매') else 'input'
                 val=float(m[4])*(-1 if m[5]=='하락' else 1)
                 cell=dict(value=val,raw=m[0],original_unit='%',year=year,note_title=n['title'],
@@ -620,11 +634,10 @@ def build(result,fin,notes_by_year,statements_by_year,business_by_year,docs,evid
             if n:nature_by_year[z]=n
     for z,n in nature_by_year.items():
         for zz,side in ((z-1,'previous'),(z,'current')):
-            rows=n['rows'];labels={r['label'] for r in rows}
-            da=[r for r in rows if r['label']=='감가·무형상각'] if '감가·무형상각' in labels else [r for r in rows if r['label'] in ('감가상각','무형자산상각')]
-            if (len(da)==1 and da[0]['label']=='감가·무형상각') or (len(da)==2 and {r['label'] for r in da}=={'감가상각','무형자산상각'}):
-                if all(r[side]>=0 for r in da):
-                    put(zz,'pnl_da',sum(r[side] for r in da),*(r[side+'_evidence_ids'] for r in da))
+            if get(zz,'pnl_da') is not None:continue
+            da=nature_da(n,side)
+            if da:
+                put(zz,'pnl_da',da['value'],da['evidence_ids'])
     if annual and not bank:
         for z in years:
             if get(z,'pnl_da') is None and z not in pending:

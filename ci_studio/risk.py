@@ -172,7 +172,7 @@ def evaluate(fin,year,quarter,records,config=None,*,analysis=None):
       'areas':area,'rules':rules,'signals':signals,'urgent_codes':urgent,
       'credit_timeline':timeline,'event_state':event_state,'headline':headline,
       'liquidity':liquidity,'config':config,'note_coverage':{'evaluated':sum(r['evaluable'] for r in annual_notes),'total':len(annual_notes)},'context':{'year':year,'quarter':quarter,'scope':fin.facts[0]['scope'] if fin.facts else None},
-      'statement_profile':r.get('statement_profile','general'),
+      'statement_profile':r.get('statement_profile','general'),'ebitda_basis':r.get('ebitda_basis'),
       'limitations':(['금융업 공시 구조 확인: 일반기업 재무 위험등급 산출 유보. 규제 자본·유동성·건전성 지표 별도 검증 필요.'] if banking else [])+['실증 검증 전 초기 규칙 모델', '위험점수는 부도확률이 아닙니다.',
         '미확인·추정·사용자 입력·뉴스 자료는 확정 재무위험 산식에서 제외됩니다.',
         '표본 기반 오경보율·탐지율·업종 임계값 검증은 아직 수행하지 않았습니다.']}

@@ -475,6 +475,31 @@ def comparable(current, previous):
             and current['revenue'].keys() == previous['revenue'].keys())
 
 
+def _series_name_key(name):
+    # Only superficial label suffixes. Keep a distinct "other" bucket.
+    key=clean(name).lower()
+    other=bool(re.search(r'(?:기타|등|외)$',key))
+    if other:key=re.sub(r'(?:기타|등|외)$','',key)
+    key=re.sub(r'(?:사업부문|사업부|부문|사업|소재)$','',key)
+    return (key,other) if len(key)>=2 else None
+
+
+def _snapshot_mapping(snapshot, breakdown, kind):
+    """Verify renames by a complete one-to-one same-period comparison."""
+    names={r['name']:r['revenue']['value'] for r in snapshot['rows']}
+    reference={k:v['value'] for k,v in breakdown['revenue'].items()}
+    if names==reference:return {k:k for k in names}
+    if kind!='segment' or len(names)!=len(reference):return None
+    out={}
+    for name,value in names.items():
+        key=_series_name_key(name)
+        matches=[k for k,v in reference.items() if v==value and (k==name or key is not None and key==_series_name_key(k))]
+        if len(matches)!=1:return None
+        out[name]=matches[0]
+    if len(set(out.values()))!=len(reference):return None
+    return out
+
+
 def breakdown_series(history, reports, totals_evidence, evidence):
     groups = []
     for kind, label in [('segment', '영업부문'), ('product', '제품·사업별 매출'), ('geography', '지역별 매출')]:
@@ -512,7 +537,7 @@ def breakdown_series(history, reports, totals_evidence, evidence):
                 share = div(cell['value'], total['value'], 100) if show_share else None
                 contribution_share=div(cell['value'],total['value'],100) if selected['gross'] and selected['reconciled'] else None
                 margin = div(profit['value'], cell['value'], 100) if profit and name != '내부거래 조정' else None
-                points.append({'name': name, 'revenue': sale, 'share': share, 'contribution_share':contribution_share, 'profit': op, 'margin': margin})
+                points.append({'name': name, 'series_name':name, 'revenue': sale, 'share': share, 'contribution_share':contribution_share, 'profit': op, 'margin': margin})
             profit_total = selected['profit_total']
             if profit_total and not selected['profit_complete']:
                 status += ' · 부문 영업손익 합계와 연결 영업이익에 차이 있음'
@@ -531,11 +556,14 @@ def breakdown_series(history, reports, totals_evidence, evidence):
             after = select_breakdown(this_filing, kind, y, reports[y])
             if not comparable(after, before):
                 continue
-            def matches(snapshot, breakdown):
-                return {item['name']: item['revenue']['value'] for item in snapshot['rows']} == {
-                    key: cell['value'] for key, cell in breakdown['revenue'].items()}
-            current['joined'] = (previous.get('basis') == current.get('basis')
-                                 and matches(previous, before) and matches(current, after))
+            old_map=_snapshot_mapping(previous,before,kind)
+            new_map=_snapshot_mapping(current,after,kind)
+            current['joined'] = bool(previous.get('basis') == current.get('basis')
+                                 and old_map and new_map)
+            if current['joined']:
+                previous_series={old_map[r['name']]:r['series_name'] for r in previous['rows']}
+                for row in current['rows']:
+                    row['series_name']=previous_series[new_map[row['name']]]
             current['profit_joined'] = bool(current['joined'] and before['profit'] and after['profit']
                 and all({item['name']: item['profit']['value'] for item in snapshot['rows'] if item['profit']}
                         == {key: cell['value'] for key, cell in snapshot_profit.items() if key in breakdown['revenue']}

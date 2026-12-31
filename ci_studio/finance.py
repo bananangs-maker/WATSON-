@@ -6,7 +6,7 @@ METRICS = {
  'revenue': ('매출액','flow'), 'operating_profit': ('영업이익','flow'),
  'net_income': ('당기순이익(전체)','flow'), 'continuing_income': ('계속영업순이익','flow'), 'discontinued_income': ('중단영업순이익','flow'), 'cfo': ('영업현금흐름','flow'),
  'cfi': ('투자현금흐름','flow'), 'cff': ('재무현금흐름','flow'),
- 'capex': ('CAPEX 현금지출','flow'), 'da': ('감가·상각비','flow'),
+ 'capex': ('CAPEX 현금지출','flow'), 'da': ('감가·상각비','flow'), 'pnl_da': ('손익 반영 감가·무형상각비','flow'),
  'capex_ppe': ('유형자산 취득','flow'), 'capex_intangible': ('무형자산 취득','flow'),
  'capex_advance': ('유무형자산 취득대금 선급','flow'),
  'interest': ('이자비용','flow'), 'cogs': ('매출원가','flow'),
@@ -27,7 +27,7 @@ METRICS.update(BANK_METRICS)
 FLOW = {k for k,v in METRICS.items() if v[1]=='flow'}
 
 FORMULAS = {
- 'ebitda':'영업이익 + 감가·상각비(동일 범위 전체 합계 확인 시)',
+ 'ebitda':'영업이익 + 손익 반영 감가·무형상각비 (미확인 시 기존 동일 범위 상각비 기준)',
  'operating_margin':'영업이익 ÷ 매출액 × 100',
  'net_margin':'계속영업순이익(확인 시 우선, 없으면 전체 순이익) ÷ 매출액 × 100. 중단영업·수익범위 원문 확인 필요',
  'ebitda_margin':'EBITDA ÷ 매출액 × 100',
@@ -147,7 +147,7 @@ class Financials:
         self.used = set()
         vals = {m:self.value(m,year,quarter,period) for m in METRICS}
         v = vals
-        v['ebitda'] = plus(v['operating_profit'],v['da'])
+        v['ebitda'] = plus(v['operating_profit'],v['pnl_da'] if v['pnl_da'] is not None else v['da'])
         v['operating_margin'] = div(v['operating_profit'],v['revenue'],100)
         v['net_margin'] = div(v['continuing_income'] if v['continuing_income'] is not None else v['net_income'],v['revenue'],100)
         v['ebitda_margin'] = div(v['ebitda'],v['revenue'],100)
@@ -192,6 +192,7 @@ class Financials:
         return {'values':v, 'source_ids':provenance, 'checks':errors,
                 'coverage':round(sum(x is not None for k,x in v.items() if banking or k not in BANK_METRICS)/sum(banking or k not in BANK_METRICS for k in v)*100,1),
                 'statement_profile':'financial_institution' if banking else 'general',
+                'ebitda_basis': ('손익 반영 상각' if v['pnl_da'] is not None else '기존 공시 상각 기준 · 손익 반영 미검증') if v['ebitda'] is not None else None,
                 'year':year,'quarter':quarter,'period':period,
                 'formulas':FORMULAS, 'labels':LABELS}
 

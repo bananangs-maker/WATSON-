@@ -126,7 +126,9 @@ def supplement_da(company_id,as_of,scope,facts_list,demo=False,docs=None):
     missing={(y,q) for (k,y,q,b),f in fin.index.items() if k=='revenue' and b=='ytd'
              and f['value'] is not None and fin.get('da',y,q,'ytd') is None
              and fin.get('operating_profit',y,q,'ytd') is not None}
-    if not missing:return facts_list
+    annual={(y,q) for (k,y,q,b),f in fin.index.items() if k=='revenue' and q==4 and b=='ytd'
+            and f['value'] is not None and fin.get('operating_profit',y,q,'ytd') is not None}
+    if not (missing or annual):return facts_list
     if docs is None:
         with connection() as conn:
             docs=rows(conn,"""SELECT id,scope,source_type,external_id,reference_date,published_at,
@@ -140,7 +142,7 @@ def supplement_da(company_id,as_of,scope,facts_list,demo=False,docs=None):
     for d in source:
         if d['provider'] not in ('DART 공시 버전','OpenDART','DART 감사보고서','DART 정기보고서 재무제표'):continue
         ref=d['reference_date'];key=(int(ref[:4]),(int(ref[5:7])+2)//3)
-        if key not in missing:continue
+        if key not in missing and key not in annual:continue
         receipt=d['external_id'].split(':')[0]
         stamp=(d['published_at'],receipt)
         if key not in latest or stamp>latest[key][0]:latest[key]=(stamp,receipt)
@@ -149,10 +151,13 @@ def supplement_da(company_id,as_of,scope,facts_list,demo=False,docs=None):
           and (int(d['reference_date'][:4]),(int(d['reference_date'][5:7])+2)//3) in latest
           and d['external_id'].split(':')[0]==latest[(int(d['reference_date'][:4]),(int(d['reference_date'][5:7])+2)//3)][1]}
     if not byid:return facts_list
+    viewer_receipts={d['external_id'].split(':')[0] for d in byid.values() if d['external_id'].endswith(':viewer-notes')}
+    byid={i:d for i,d in byid.items() if d['provider']!='OpenDART 원문' or d['external_id'].endswith(':viewer-notes') or d['external_id'].split(':')[0] not in viewer_receipts}
     candidates={}
     with connection() as conn:
         for row in rows(conn,"SELECT * FROM notes WHERE scope=? AND document_id IN ("+','.join('?' for _ in byid)+") AND (title LIKE '%부문%' OR title LIKE '%감가상각%')", (scope,*byid)):
             d=byid[row['document_id']];ref=d['reference_date'];y,q=int(ref[:4]),(int(ref[5:7])+2)//3
+            if (y,q) not in missing and (y,q) not in annual:continue
             cell=cached_combined_da(row,d,y,q,fin.get('revenue',y,q,'ytd'),fin.get('operating_profit',y,q,'ytd'))
             if cell:candidates.setdefault((y,q),[]).append(cell)
     derived=[]
@@ -160,9 +165,71 @@ def supplement_da(company_id,as_of,scope,facts_list,demo=False,docs=None):
         cell=unique_cell(cells)
         if not cell:continue
         d=byid[cell['document_id']]
+        if (y,q) not in missing:continue
         derived.append({'id':-d['id'],'company_id':company_id,'document_id':d['id'],'metric':'da',
             'fiscal_year':y,'quarter':q,'basis':'ytd','scope':scope,'currency':'KRW','value':cell['value'],
             'unit':'KRW 원','state':'산출','locator':cell['locator'],'method':'동일 공시 기업 전체 합계 감가·상각비; 매출·영업이익 대조',
+            **{k:d[k] for k in ('published_at','provider','title','url','source_type','reference_date')}})
+    # The expense-nature reconciliation is the same one used by the
+    # performance engine. Keep operating P&L D&A separate from legacy D&A.
+    from .performance import cost_nature,nature_da
+    from .disclosure_detail import filing_terms
+    nature={}
+    with connection() as conn:
+        notes=rows(conn,"SELECT * FROM notes WHERE scope=? AND document_id IN ("+','.join('?' for _ in byid)+") AND title LIKE '%성격%'",(scope,*byid))
+    grouped={}
+    for note in notes:
+        d=byid[note['document_id']];ref=d['reference_date'];y,q=int(ref[:4]),(int(ref[5:7])+2)//3
+        if (y,q) not in annual:continue
+        note['tables']=json.loads(note.pop('tables_json'))
+        note.update(receipt=d['external_id'].split(':')[0],url=d['url'])
+        grouped.setdefault(y,[]).append(note)
+    for y,notes in grouped.items():
+        values={z:{k:fin.get(k,z,4,'ytd') for k in ('revenue','operating_profit')} for z in (y-1,y)}
+        key=('nature',tuple((byid[n['document_id']]['checksum'],n['locator']) for n in notes),y,
+             tuple(tuple(v.values()) for v in values.values()))
+        with _DA_LOCK:cached=_DA_CACHE.get(key,False)
+        if cached is False:
+            evidence={}
+            n=cost_nature(notes,y,values,evidence,filing_terms(notes,[],y))
+            cached={}
+            if n:
+                for z,side in ((y-1,'previous'),(y,'current')):
+                    da=nature_da(n,side)
+                    if da:
+                        ev=[evidence[i] for i in da['evidence_ids']]
+                        if len({e['document_id'] for e in ev})==1:
+                            source_doc=byid[ev[0]['document_id']]
+                            cached[z]=(da['value'],source_doc['checksum'],' / '.join(e['locator'] for e in ev))
+            with _DA_LOCK:
+                _DA_CACHE[key]=cached
+                while len(_DA_CACHE)>128:_DA_CACHE.popitem(last=False)
+        for z,(value,checksum,locator) in cached.items():
+            if (z,4) not in annual:continue
+            # Never fill an annual period whose latest receipt is a pending
+            # correction. A verified later comparative may supersede an
+            # older value, but not a correction published after that table.
+            own=latest.get((z,4))
+            doc=next((byid[n['document_id']] for n in notes if byid[n['document_id']]['checksum']==checksum),None)
+            if doc is None:continue
+            receipt=doc['external_id'].split(':')[0]
+            if own and own[0]>(doc['published_at'],receipt):continue
+            if own and own[1]!=receipt and not any(d['external_id'].split(':')[0]==own[1] and d['provider'] in ('OpenDART','DART 감사보고서','DART 정기보고서 재무제표') for d in source):continue
+            stamp=(doc['published_at'],receipt)
+            if z not in nature or stamp>nature[z][0]:nature[z]=(stamp,value,doc,locator)
+    for y,q in annual:
+        if fin.get('pnl_da',y,q,'ytd') is not None:continue
+        if y in nature:
+            _,value,d,locator=nature[y]
+            method='비용의 성격별 분류 · 당기/비교 비용합계 및 매출−영업이익 대조'
+        else:
+            cell=unique_cell(candidates.get((y,q),[]))
+            if not cell:continue
+            d=byid[cell['document_id']];value=cell['value'];locator=cell['locator']
+            method='동일 공시 기업 전체 합계 감가·상각비; 매출·영업이익 대조'
+        derived.append({'id':-((d['id']+1)*10000+y),'company_id':company_id,'document_id':d['id'],'metric':'pnl_da',
+            'fiscal_year':y,'quarter':q,'basis':'ytd','scope':scope,'currency':'KRW','value':value,
+            'unit':'KRW 원','state':'산출','locator':locator,'method':method,
             **{k:d[k] for k in ('published_at','provider','title','url','source_type','reference_date')}})
     return facts_list+derived
 

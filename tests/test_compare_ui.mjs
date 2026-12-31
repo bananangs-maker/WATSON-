@@ -72,13 +72,16 @@ test('annual comparison uses fiscal ending year while preserving actual dates an
  h.context.all[0].financial.period=h.context.all[1].financial.period='quarter';
  assert.deepEqual(Array.from(h.run('compareLabels(all)')),['2024','2024.03','2025','2025.03']);
 });
-test('unverified debt job does not discard the financial series',async()=>{
+test('financial comparison skips debt, and failure in optional risk is isolated',async()=>{
  const h=harness();
  h.context.api=async path=>{h.calls.push(path);return {period:'annual',rows:[{year:2025,values:{revenue:3e8}}]}};
  h.run("v2PrepareRequest=async kind=>{if(kind==='debt')throw Error('작업을 찾지 못했습니다');return {status:'completed'}}");
  const out=await h.run("compareLoad({id:'a',name:'A'},'summary',v2Context(),false)");
  assert.equal(out.financial.rows[0].values.revenue,3e8);assert.equal(out.risk,undefined);
- assert.match(out.errors[0],/채무상환 수집 확인 실패/);assert.equal(h.calls.length,1);assert.match(h.calls[0],/financial/);
+ assert.deepEqual(Array.from(out.errors),[]);assert.equal(h.calls.length,1);assert.match(h.calls[0],/financial/);
+ h.run("compareState.summaryView='risk'");
+ const risk=await h.run("compareLoad({id:'a',name:'A'},'summary',v2Context(),false)");
+ assert.match(risk.errors[0],/채무상환 수집 확인 실패/);assert.equal(h.calls.length,1);
 });
 
 test('company comparison refuses to combine results across server generations',async()=>{

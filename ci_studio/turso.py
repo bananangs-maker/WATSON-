@@ -287,8 +287,16 @@ class Checkpoints:
                         if self.source.execute('PRAGMA page_count').fetchone()[0] * self.source.execute(
                                 'PRAGMA page_size').fetchone()[0] > MAX_SIZE:
                             raise StorageError('size')
-                        with closing(sqlite3.connect(target)) as dest:
-                            self.source.backup(dest, pages=256, progress=progress, sleep=0.05)
+                        # Hold a WAL read snapshot only during the local copy.
+                        # Without it, concurrent collection writes repeatedly
+                        # restart incremental backup from page one.
+                        self.source.execute('BEGIN')
+                        try:
+                            self.source.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+                            with closing(sqlite3.connect(target)) as dest:
+                                self.source.backup(dest, pages=256, progress=progress, sleep=0.05)
+                        finally:
+                            self.source.rollback()
                         self.save(target)
                     self.version = version
                 self.state['error'] = None

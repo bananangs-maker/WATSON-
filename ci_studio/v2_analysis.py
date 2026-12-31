@@ -202,7 +202,7 @@ def build(cid,as_of,year,quarter,period,scope,demo,start_year):
         valuation={k:tv.get(k) if end<=cutoff and not(non_calendar and period!='annual') else None for k in ('parent_income','revenue','cfo','ebitda')}
         rows.append({'year':y,'quarter':q,'label':(f'{y}.{end.month:02d}' if end.month!=12 else str(y)) if period=='annual' else f'{y}.{q*3:02d}','valuation_inputs':valuation,
                      'date':end.isoformat(),'values':v,'source_ids':sources,'transitions':transitions,
-                     'statement_profile':r.get('statement_profile','general'),
+                     'statement_profile':r.get('statement_profile','general'),'ebitda_basis':r.get('ebitda_basis'),
                      'market':None,'period_status':'비12월 결산 · 연간 조회 필요' if non_calendar and period!='annual' else '기준일 이후' if end>cutoff else '확인' if any(x is not None for x in v.values()) else '미수집'})
     return {'rows':rows,'metrics':METADATA,'period':period,'scope':scope,'as_of':as_of,
             'year':year,'quarter':quarter,'start_year':start_year,'demo':demo,'non_calendar_fiscal_year':non_calendar,

@@ -6,7 +6,7 @@ const COMPARE_METRICS={
  fundamental:[...new Set(['수익성','성장성','안정성','효율성'].flatMap(t=>V2_GROUPS[t].flatMap(g=>g[1])))].filter(k=>!['per','pbr','price_return','revenue','gross_profit','equity','liabilities','current_assets','current_liabilities','cfo','net_income'].includes(k)),
  valuation:['market_cap','close','per','pbr','psr','pcr','ev_ebitda','ev','roe','eps_growth','price_return']
 };
-const compareState={ids:null,tab:'summary',metrics:{},common:false,data:null,businessView:'segment',peopleView:'employee'};
+const compareState={ids:null,tab:'summary',metrics:{},common:false,data:null,businessView:'segment',peopleView:'employee',summaryView:'financial'};
 function compareCompanies(){
  const known=new Set(state.companies.map(c=>c.id));
  if(compareState.ids===null){
@@ -42,9 +42,9 @@ function compareControls(companies){
 }
 function compareContext(company){return {...v2Context(),company_id:company.id}}
 function compareQuery(context){const {company_id,...rest}=context;return new URLSearchParams(rest).toString()}
-function compareKey(companies,tab,context=v2Context()){return JSON.stringify([companies.map(c=>c.id),tab,tab==='business'?compareState.businessView:tab==='people'?compareState.peopleView:null,context])}
+function compareKey(companies,tab,context=v2Context()){return JSON.stringify([companies.map(c=>c.id),tab,tab==='business'?compareState.businessView:tab==='people'?compareState.peopleView:tab==='summary'?compareState.summaryView:null,context])}
 function compareSubtabs(group,options,active){return '<nav class="v2-tabs ui-section-tabs" aria-label="세부 비교 분야">'+options.map(([key,label])=>'<button data-compare-subgroup="'+group+'" data-compare-subview="'+key+'" class="'+(key===active?'selected':'')+'" aria-pressed="'+(key===active)+'">'+label+'</button>').join('')+'</nav>'}
-function compareTypes(tab){return tab==='business'?[compareState.businessView==='production'?'production':'business']:tab==='people'?(compareState.peopleView==='executive'?['staff-executives']:['staff-employees','staff-financial']):tab==='valuation'?['market']:tab==='summary'?['financial','debt']:['financial']}
+function compareTypes(tab){return tab==='business'?[compareState.businessView==='production'?'production':'business']:tab==='people'?(compareState.peopleView==='executive'?['staff-executives']:['staff-employees','staff-financial']):tab==='valuation'?['market']:tab==='summary'&&compareState.summaryView==='risk'?['debt']:['financial']}
 async function compareLoad(company,tab,context,refresh){
  if(!context.demo&&typeof ensureCompanyReady==='function'){const restored=await ensureCompanyReady(company.id);if(restored?.id&&restored.id!==company.id){company=restored;context={...context,company_id:restored.id}}}
  const tasks=compareTypes(tab),peopleView=compareState.peopleView,businessView=compareState.businessView;
@@ -65,13 +65,14 @@ async function compareLoad(company,tab,context,refresh){
  }
  const id=encodeURIComponent(company.id),q=compareQuery(context);
  const out={company,errors};
- const get=async(key,path,kind)=>{if(unverified.has(kind))return;try{out[key]=await (typeof uiRead==='function'?uiRead(path):api(path))}catch(e){if(compareFatal(e))throw e;errors.push((names[kind]||key)+' 조회 실패: '+e.message)}};
+ const get=async(key,path,kind)=>{if(unverified.has(kind)&&kind!=='financial')return;try{out[key]=await (typeof uiRead==='function'?uiRead(path):api(path))}catch(e){if(compareFatal(e))throw e;errors.push((names[kind]||key)+' 조회 실패: '+e.message)}};
  if(tab==='business'){
   await get('business','/api/v2/business/'+id+'?'+q+'&view='+(businessView==='production'?'production':'overview'),businessView==='production'?'production':'business');
  }else if(tab==='people'){
   await Promise.all([get('staff','/api/v2/disclosures/'+id+'?'+compareQuery(staff)+'&view='+(peopleView==='executive'?'executives':'employees'),peopleView==='executive'?'staff-executives':'staff-employees'),...(tasks.includes('staff-financial')?[get('staffFinancial','/api/v2/financial/'+id+'?'+compareQuery(staff),'staff-financial')]:[])]);
  }else{
-  await Promise.all([get('financial','/api/v2/financial/'+id+'?'+q,tab==='valuation'?'market':'financial'),...(tab==='summary'?[get('risk','/api/risk/'+id+'?'+q,'debt')]:[])]);
+  if(tasks.includes('debt'))await get('risk','/api/risk/'+id+'?'+q,'debt');
+  else await get('financial','/api/v2/financial/'+id+'?'+q,tab==='valuation'?'market':'financial');
  }
  return out;
 }
@@ -129,7 +130,7 @@ function compareMetricView(all,tab){
  '<details class="panel v2-proof"><summary>기업별 재무 공시 근거</summary><div class="panel-body">'+all.map(item=>'<h3>'+esc(item.company.name)+'</h3>'+[...new Set((item.financial?.rows||[]).flatMap(r=>r.source_ids||[]))].map(sourceBtn).join(' ')).join('')+'</div></details>';
 }
 function compareRisk(all){
- return panel('재무위험 및 채무상환 비교',table(['기업','통합 위험등급','우선 확인','30일 현금 충당률','30일 확인분 부족액','단일 사채 즉시상환 가정 부족액','최초 부족 예상 (부분)','최대 부족액 (부분)','근거'],all.map(({company,risk})=>{const b=risk?.debt_intelligence?.bands?.[0]||{},d=risk?.debt_intelligence?.dynamic||{};return [esc(company.name),risk?badge(risk.integrated_grade||risk.grade):'—',esc(risk?.headline?.label||'미확인'),b.coverage==null?'미확인':num(b.coverage,2)+'%',b.cash_gap==null?'미확인':num(b.cash_gap/1e8,2)+'억원',b.scenarios?.at(-1)?.gap==null?'미확인':num(b.scenarios.at(-1).gap/1e8,2)+'억원',esc(d.first_gap||'미탐지 / 미확인'),debtMoney(d.max_gap),[...new Set([...(d.source_ids||[]),...(b.source_ids||[]),...(risk?.headline?.document_id?[risk.headline.document_id]:[])])].map(sourceBtn).join(' ')]}),true));
+ return panel('재무위험 및 채무상환 비교',table(['기업','통합 위험등급','근거 확보율','우선 확인','30일 현금 충당률','30일 확인분 부족액','단일 사채 즉시상환 가정 부족액','최초 부족 예상 (부분)','최대 부족액 (부분)','근거'],all.map(({company,risk})=>{const b=risk?.debt_intelligence?.bands?.[0]||{},d=risk?.debt_intelligence?.dynamic||{};return [esc(company.name),risk?badge(risk.integrated_grade||risk.grade):'—',Number.isFinite(risk?.coverage)?num(risk.coverage,1)+'%':'—',esc(risk?.headline?.label||'미확인'),b.coverage==null?'미확인':num(b.coverage,2)+'%',b.cash_gap==null?'미확인':num(b.cash_gap/1e8,2)+'억원',b.scenarios?.at(-1)?.gap==null?'미확인':num(b.scenarios.at(-1).gap/1e8,2)+'억원',esc(d.first_gap||'미탐지 / 미확인'),debtMoney(d.max_gap),[...new Set([...(d.source_ids||[]),...(b.source_ids||[]),...(risk?.headline?.document_id?[risk.headline.document_id]:[])])].map(sourceBtn).join(' ')]}),true));
 }
 function compareValuationSources(all){
  return panel('시세 기준일',table(['기업','기준기간','실제 거래일','시세 출처','확인 상태'],all.flatMap(({company,financial})=>(financial?.rows||[]).slice(-5).map(row=>[company.name,row.label,row.market?.date||'—',row.market?.provider==='FSC'?'금융위원회':row.market?'KRX':'—',row.market?'확인':row.market_error||row.period_status||'미확인']))));
@@ -234,6 +235,7 @@ function compareFatal(e){return e?.status===401||['server_changed','company_not_
 async function comparePage(refresh=false,isCurrent=()=>true){
  const companies=compareCompanies(),tab=compareState.tab,base=v2Context(),key=compareKey(companies,tab,base);
  let html=compareShell()+'<div class="compare-basis">'+esc(compareBasis(base))+'</div>';
+ if(tab==='summary')html+=compareSubtabs('summary',[['financial','핵심 재무 비교'],['risk','재무위험 비교']],compareState.summaryView);
  if(tab==='business')html+=compareSubtabs('business',[['segment','사업부문'],['geography','사업지역'],['rd','연구개발'],['production','생산·가동률']],compareState.businessView);
  if(tab==='people')html+=compareSubtabs('people',[['employee','직원·생산성'],['executive','경영진 비교']],compareState.peopleView);
  if(companies.length<2)return html+empty('비교 기업을 2개 이상 지정하십시오.','');
@@ -254,9 +256,9 @@ async function comparePage(refresh=false,isCurrent=()=>true){
  if(issues.length)html+='<details class="panel v2-proof"><summary>자료 확인 필요: '+esc(issues.map(i=>i.company.name).join(', '))+'</summary><div class="panel-body">'+issues.map(item=>'<p>'+esc(item.company.name+': '+item.errors.join(' · '))+'</p>').join('')+'</div></details>';
  if(tab==='business')html+=compareBusiness(all,base,compareState.businessView);
  else if(tab==='people')html+=comparePeople(all,base,compareState.peopleView);
- else {if(tab==='summary')html+=compareRisk(all);html+=compareMetricView(all,tab);if(tab==='valuation')html+=compareValuationSources(all)}
+ else {if(tab==='summary'&&compareState.summaryView==='risk')html+=compareRisk(all);else html+=compareMetricView(all,tab);if(tab==='valuation')html+=compareValuationSources(all)}
  // Legacy audit-grade annual benchmarking remains available for report creation.
- if(tab==='summary'&&base.period==='annual')html+='<details class="panel compare-legacy"><summary>연간 정밀 비교 · 보고서 작성</summary>'+benchmarkForm()+'</details>';
+ if(tab==='summary'&&compareState.summaryView==='financial'&&base.period==='annual')html+='<details class="panel compare-legacy"><summary>연간 정밀 비교 · 보고서 작성</summary>'+benchmarkForm()+'</details>';
  return html;
 }
 document.addEventListener('change',event=>{

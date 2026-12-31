@@ -11,7 +11,8 @@ import math
 import re
 import time
 import threading
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
+import zlib
 from . import benchmark, business_metrics, db, disclosure_detail, filing_risk, store, supplemental
 from .finance import Financials, LABELS, PERCENT
 from .models import timestamp
@@ -19,7 +20,11 @@ from .parsing import number, parse_notes, period_of
 from .note_analysis import TOPICS, UNITS, classify
 from .dart_viewer import audit_statements
 
-VERSION='filings-2.22-variance-tree'
+VERSION='filings-2.23-consistent-performance'
+_RESULT_CACHE=OrderedDict()
+_RESULT_CACHE_LOCK=threading.Lock()
+_RESULT_CACHE_LIMIT=16*1024*1024
+_RESULT_CACHE_BYTES=0
 # Bounded striped locks prevent duplicate expensive parsing on simultaneous reads.
 _BUILD_LOCKS=tuple(threading.Lock() for _ in range(64))
 
@@ -198,6 +203,7 @@ def load_evidence(facts,docs,years,quarter,scope):
     anchors={};latest={}
     byid={d['id']:d for d in docs}
     for f in facts:
+        if f.get('id',0)<0:continue  # derived values cannot define a filing's own period
         d=byid.get(f['document_id'])
         if not d:continue
         receipt=d['external_id'].split(':')[0]
@@ -316,9 +322,14 @@ def build(cid,as_of,year,quarter=4,period='annual',scope='CFS',demo=False,start_
     fingerprint=hashlib.sha256(json.dumps([VERSION,cid,as_of,start_year,year,quarter,period,scope,verified,[(d['id'],d['checksum']) for d in docs]],sort_keys=True).encode()).hexdigest()
     cache_key='filing-analysis:'+fingerprint
     def lookup():
-        with db.connection() as conn:
-            cached=conn.execute('SELECT content FROM cache WHERE key=? AND expires_at>?',(cache_key,time.time())).fetchone()
-            return json.loads(cached[0]) if cached else None
+        global _RESULT_CACHE_BYTES
+        with _RESULT_CACHE_LOCK:
+            cached=_RESULT_CACHE.pop(cache_key,None)
+            if not cached:return None
+            if cached[0]<=time.monotonic():
+                _RESULT_CACHE_BYTES-=len(cached[1]);return None
+            _RESULT_CACHE[cache_key]=cached
+        return json.loads(zlib.decompress(cached[1]))
     cached=lookup()
     if cached is not None:return cached
     with _BUILD_LOCKS[int(fingerprint[:8],16)%len(_BUILD_LOCKS)]:
@@ -556,10 +567,12 @@ def _build_uncached(cid,as_of,year,quarter,period,scope,demo,start_year,c,docs,v
         'limits':['분석 해석은 수치 관계에 대한 조건부 설명입니다. 원인·사업 전망을 확정하지 않습니다.',
                   '분기·누적·TTM 선택 시 재무제표는 해당 기준, 주석 비교는 동일 분기 공시의 당기·전기 표시 기준입니다.']}
     from . import deep_analysis, performance
+    performance_failed=False
     try:
         result['performance']=performance.build(result,fin,notes_by_year,statements_by_year,business_by_year,docs,fact_evidence)
         result['source_ids']=sorted({e['document_id'] for e in evidence.values()})
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError) as exc:
+        performance_failed=True
         logging.getLogger(__name__).warning('Performance analysis unavailable: %s',type(exc).__name__)
         result['performance']={'status':'unverified','gaps':['재무성과 검증 실패 · 기존 재무 데이터 유지']}
     try:
@@ -569,7 +582,18 @@ def _build_uncached(cid,as_of,year,quarter,period,scope,demo,start_year,c,docs,v
         logging.getLogger(__name__).warning('Deep filing analysis unavailable: %s',type(exc).__name__)
         result['deep_analysis']={'status':'unverified','message':'심층 원인 구조화 실패 · 기존 분석 유지','as_of':as_of,'scope':scope}
         return result
-    with db.connection() as conn:
-        conn.execute('DELETE FROM cache WHERE key LIKE ? AND expires_at<?',('filing-analysis:%',time.time()))
-        conn.execute('INSERT OR REPLACE INTO cache(key,expires_at,content) VALUES(?,?,?)',(cache_key,time.time()+3600,json.dumps(result,ensure_ascii=False)))
+    # Disposable, bounded read cache: never checkpoint a generated report
+    # into the persistent Turso snapshot on every cache miss.
+    if not performance_failed:
+        raw=zlib.compress(json.dumps(result,ensure_ascii=False).encode(),level=3)
+        if len(raw)<=_RESULT_CACHE_LIMIT:
+            global _RESULT_CACHE_BYTES
+            with _RESULT_CACHE_LOCK:
+                prior=_RESULT_CACHE.pop(cache_key,None)
+                if prior:_RESULT_CACHE_BYTES-=len(prior[1])
+                _RESULT_CACHE[cache_key]=(time.monotonic()+3600,raw)
+                _RESULT_CACHE_BYTES+=len(raw)
+                while len(_RESULT_CACHE)>20 or _RESULT_CACHE_BYTES>_RESULT_CACHE_LIMIT:
+                    _,evicted=_RESULT_CACHE.popitem(last=False)
+                    _RESULT_CACHE_BYTES-=len(evicted[1])
     return result
